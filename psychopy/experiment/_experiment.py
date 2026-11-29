@@ -526,7 +526,7 @@ class Experiment:
 
         Parameters
         ----------
-        version : packaging.Version, str
+        targetVersion : packaging.Version, str
             Version of PsychoPy to sanitize for.
 
         Returns
