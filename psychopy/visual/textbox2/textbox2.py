@@ -1748,24 +1748,31 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 class Caret(ColorMixin):
     """
     Class to handle the caret (cursor) within a textbox. Do **not** call without a textbox.
+
     Parameters
-        ----------
-        textbox : psychopy.visual.TextBox2
-            Textbox which caret corresponds to
-        visible : bool
-            Whether the caret is visible
-        row : int
-            Textbox row which caret is on
-        char : int
-            Text character within row which caret is on
-        index : int
-            Index of character which caret is on
-        vertices : list, tuple
-            Coordinates of each corner of caret
-        width : int, float
-            Width of caret line
-        color : list, tuple, str
-            Caret colour
+    ----------
+    textbox : psychopy.visual.TextBox2
+        Textbox which caret corresponds to
+    color : list, tuple, str
+        Caret colour
+    width : int, float
+        Width of caret line
+    colorSpace : str
+        Sets the colorspace, changing how values passed to `color` are
+        interpreted.
+
+    Attributes
+    ----------
+    visible : bool
+        Whether the caret is visible
+    row : int
+        Textbox row which caret is on
+    char : int
+        Text character within row which caret is on
+    index : int
+        Index of character which caret is on
+    vertices : list, tuple
+        Coordinates of each corner of caret
     """
 
     def __init__(self, textbox, color, width, colorSpace='rgb'):
