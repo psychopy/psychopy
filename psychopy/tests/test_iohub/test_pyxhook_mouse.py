@@ -52,11 +52,14 @@ def _load_pyxhook_with_stubs(monkeypatch):
     ]:
         monkeypatch.setitem(sys.modules, mod_name, mod_obj)
 
-    monkeypatch.delitem(sys.modules, "psychopy.iohub.devices.pyXHook", raising=False)
     import psychopy.iohub.devices as devices_pkg
 
-    pyxhook = importlib.import_module("psychopy.iohub.devices.pyXHook")
     monkeypatch.setattr(devices_pkg, "xlib", dev_xlib, raising=False)
+    monkeypatch.setitem(sys.modules, "psychopy.iohub.devices.pyXHook", None)
+    del sys.modules["psychopy.iohub.devices.pyXHook"]
+
+    pyxhook = importlib.import_module("psychopy.iohub.devices.pyXHook")
+    monkeypatch.setattr(pyxhook, "_xlib", dev_xlib)
     return pyxhook
 
 
@@ -92,34 +95,41 @@ def _make_x_event(evt_type, detail, state=0):
 def test_pyxhook_unmapped_mouse_button_does_not_crash(monkeypatch):
     """Verify extra/unmapped X11 mouse buttons (e.g. detail=8) and scroll-wheel release events
     default currentButtonID to 0 without raising TypeError or corrupting pressedMouseButtons."""
-    pyxhook = _load_pyxhook_with_stubs(monkeypatch)
-    hm = _make_hook_manager(pyxhook)
+    prev_pyxhook = sys.modules.get("psychopy.iohub.devices.pyXHook")
+    try:
+        pyxhook = _load_pyxhook_with_stubs(monkeypatch)
+        hm = _make_hook_manager(pyxhook)
 
-    # Mapped left button press updates pressedMouseButtons
-    press_left = hm.makemousehookevent(_make_x_event(evt_type=4, detail=1))[0]
-    assert press_left[4] == EventConstants.MOUSE_BUTTON_PRESS
-    assert press_left[12] is True
-    assert press_left[13] == MouseConstants.MOUSE_BUTTON_LEFT
-    assert hm.pressedMouseButtons == MouseConstants.MOUSE_BUTTON_LEFT
+        # Mapped left button press updates pressedMouseButtons
+        press_left = hm.makemousehookevent(_make_x_event(evt_type=4, detail=1))[0]
+        assert press_left[4] == EventConstants.MOUSE_BUTTON_PRESS
+        assert press_left[12] is True
+        assert press_left[13] == MouseConstants.MOUSE_BUTTON_LEFT
+        assert hm.pressedMouseButtons == MouseConstants.MOUSE_BUTTON_LEFT
 
-    # Unmapped side button press (detail=8) while left button is held
-    press_extra = hm.makemousehookevent(_make_x_event(evt_type=4, detail=8))[0]
-    assert press_extra[4] == EventConstants.MOUSE_BUTTON_PRESS
-    assert press_extra[13] == MouseConstants.MOUSE_BUTTON_NONE
-    assert hm.pressedMouseButtons == MouseConstants.MOUSE_BUTTON_LEFT
+        # Unmapped side button press (detail=8) while left button is held
+        press_extra = hm.makemousehookevent(_make_x_event(evt_type=4, detail=8))[0]
+        assert press_extra[4] == EventConstants.MOUSE_BUTTON_PRESS
+        assert press_extra[13] == MouseConstants.MOUSE_BUTTON_NONE
+        assert hm.pressedMouseButtons == MouseConstants.MOUSE_BUTTON_LEFT
 
-    # Unmapped side button release (detail=8) and scroll wheel release (detail=4, type=5)
-    release_extra = hm.makemousehookevent(_make_x_event(evt_type=5, detail=8))[0]
-    assert release_extra[4] == EventConstants.MOUSE_BUTTON_RELEASE
-    assert release_extra[13] == MouseConstants.MOUSE_BUTTON_NONE
-    assert hm.pressedMouseButtons == MouseConstants.MOUSE_BUTTON_LEFT
+        # Unmapped side button release (detail=8) and scroll wheel release (detail=4, type=5)
+        release_extra = hm.makemousehookevent(_make_x_event(evt_type=5, detail=8))[0]
+        assert release_extra[4] == EventConstants.MOUSE_BUTTON_RELEASE
+        assert release_extra[13] == MouseConstants.MOUSE_BUTTON_NONE
+        assert hm.pressedMouseButtons == MouseConstants.MOUSE_BUTTON_LEFT
 
-    release_scroll = hm.makemousehookevent(_make_x_event(evt_type=5, detail=4))[0]
-    assert release_scroll[13] == MouseConstants.MOUSE_BUTTON_NONE
-    assert hm.pressedMouseButtons == MouseConstants.MOUSE_BUTTON_LEFT
+        release_scroll = hm.makemousehookevent(_make_x_event(evt_type=5, detail=4))[0]
+        assert release_scroll[13] == MouseConstants.MOUSE_BUTTON_NONE
+        assert hm.pressedMouseButtons == MouseConstants.MOUSE_BUTTON_LEFT
 
-    # Mapped left button release clears pressedMouseButtons back to 0
-    release_left = hm.makemousehookevent(_make_x_event(evt_type=5, detail=1))[0]
-    assert release_left[12] is False
-    assert release_left[13] == MouseConstants.MOUSE_BUTTON_LEFT
-    assert hm.pressedMouseButtons == 0
+        # Mapped left button release clears pressedMouseButtons back to 0
+        release_left = hm.makemousehookevent(_make_x_event(evt_type=5, detail=1))[0]
+        assert release_left[12] is False
+        assert release_left[13] == MouseConstants.MOUSE_BUTTON_LEFT
+        assert hm.pressedMouseButtons == 0
+    finally:
+        if prev_pyxhook is None:
+            sys.modules.pop("psychopy.iohub.devices.pyXHook", None)
+        else:
+            sys.modules["psychopy.iohub.devices.pyXHook"] = prev_pyxhook
