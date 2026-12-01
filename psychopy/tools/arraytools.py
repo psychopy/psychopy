@@ -109,10 +109,10 @@ def extendArr(inArray, newSize):
     array([1, 2, 3, 0, 0])
 
     """
-    if type(inArray) in (tuple, list):
-        inArray = numpy.asarray(inArray)
-
+    inArray = numpy.asarray(inArray)
     newArr = numpy.zeros(newSize, inArray.dtype)
+    if inArray.ndim == 0:
+        inArray = inArray.reshape((1,) * newArr.ndim)
     newArr[tuple(slice(0, thisDim) for thisDim in inArray.shape)] = inArray
     return newArr
 
