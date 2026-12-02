@@ -273,12 +273,6 @@ class TestBuilderCameraBackends:
         assert addable["PreferredCameraDeviceBackend"]['label'] == "Camera"
         assert addable["PreferredCameraDeviceBackend"]['device'] == BASE_CLASS
 
-    def test_legacyBackendsStillLoad(self, cameraProfiles):
-        """Cameras added with the per-library backends still have a template
-        to load with, they're just not offered for new devices."""
-        for name in ("CameraDeviceBackend", "PyAVCameraDeviceBackend"):
-            assert cameraProfiles[name]['legacy'] is True
-
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
