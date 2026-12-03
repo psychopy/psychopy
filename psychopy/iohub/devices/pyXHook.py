@@ -579,13 +579,15 @@ class HookManager(threading.Thread):
 
             currentButton = self.ioHubMouseButtonMapping.get(event.detail)
             currentButtonID = MouseConstants.getID(currentButton)
-
-            pressed = event.type == 4
-
-            if pressed is True:
-                self.pressedMouseButtons += currentButtonID
+            if currentButtonID is None:
+                currentButtonID = 0
             else:
-                self.pressedMouseButtons -= currentButtonID
+                pressed = event.type == 4
+
+                if pressed is True:
+                    self.pressedMouseButtons += currentButtonID
+                else:
+                    self.pressedMouseButtons -= currentButtonID
 
         return [[0,
                  0,

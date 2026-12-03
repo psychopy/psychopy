@@ -11,11 +11,11 @@
 import numpy as np
 
 import psychopy  # so we can get the __path__
-from psychopy.visual.shape import BaseShapeStim
+from psychopy.visual.shape import ShapeStim
 from psychopy.tools.attributetools import attributeSetter, setAttribute, undefined
 
 
-class Rect(BaseShapeStim):
+class Rect(ShapeStim):
     """Creates a rectangle of given width and height as a special case of a
     :class:`~psychopy.visual.ShapeStim`. This is a lazy-imported class,
     therefore import using full path `from psychopy.visual.rect import Rect`
@@ -193,3 +193,9 @@ class Rect(BaseShapeStim):
         but use this method if you need to suppress the log message
         """
         setAttribute(self, 'height', height, log, operation)
+
+    def _updateVertices(self):
+        if hasattr(self, "_vertices"):
+            self._vertices._size = self._size
+            self._vertices._pos = self._pos
+        super()._updateVertices()

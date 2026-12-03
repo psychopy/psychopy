@@ -10,10 +10,7 @@
 #
 # -----------------------------------------------------------------------------
 
-from psychopy.tools.pygletgl import (GLuint, glEnable, GL_TEXTURE_2D, glBindTexture, glTexParameteri,
-                       GL_TEXTURE_WRAP_S, GL_CLAMP, GL_TEXTURE_WRAP_T, glTexImage2D,
-                       GL_TEXTURE_MIN_FILTER, GL_LINEAR, GL_TEXTURE_MAG_FILTER, GL_ALPHA,
-                       GL_UNSIGNED_BYTE, GL_RGB, GL_RGBA, glGenTextures)
+import psychopy.tools.opengl as GL
 import ctypes
 import math
 import numpy as np
@@ -73,32 +70,32 @@ class TextureAtlas:
         '''
         Upload atlas data into video memory.
         '''
-        glEnable(GL_TEXTURE_2D)
+        GL.glEnable(GL.GL_TEXTURE_2D)
         if self.texid is None:
-            self.texid = GLuint(0)
-            glGenTextures(1, ctypes.byref(self.texid))
-        glBindTexture(GL_TEXTURE_2D, self.texid)
-        glTexParameteri(GL_TEXTURE_2D,
-                        GL_TEXTURE_WRAP_S, GL_CLAMP)
-        glTexParameteri(GL_TEXTURE_2D,
-                        GL_TEXTURE_WRAP_T, GL_CLAMP)
-        glTexParameteri(GL_TEXTURE_2D,
-                        GL_TEXTURE_MAG_FILTER, GL_LINEAR)
-        glTexParameteri(GL_TEXTURE_2D,
-                        GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+            self.texid = GL.GLuint(0)
+            GL.glGenTextures(1, ctypes.byref(self.texid))
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self.texid)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D,
+                           GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D,
+                           GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D,
+                           GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D,
+                           GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
         if self.depth == 1:
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA,
-                         self.width, self.height, 0,
-                         GL_ALPHA, GL_UNSIGNED_BYTE, self.data.ctypes)
+            GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_ALPHA,
+                            self.width, self.height, 0,
+                            GL.GL_ALPHA, GL.GL_UNSIGNED_BYTE, self.data.ctypes)
         elif self.depth == 3:
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB,
-                         self.width, self.height, 0,
-                         GL_RGB, GL_UNSIGNED_BYTE, self.data.ctypes)
+            GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGB,
+                            self.width, self.height, 0,
+                            GL.GL_RGB, GL.GL_UNSIGNED_BYTE, self.data.ctypes)
         else:
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA,
-                         self.width, self.height, 0,
-                         GL_RGBA, GL_UNSIGNED_BYTE, self.data.ctypes)
-        glBindTexture(GL_TEXTURE_2D, 0)
+            GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA,
+                            self.width, self.height, 0,
+                            GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, self.data.ctypes)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
 
     def resize(self, new_height):
         # np.zeros((self.height, self.width, self.depth),
