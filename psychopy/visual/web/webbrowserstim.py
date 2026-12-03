@@ -19,7 +19,7 @@ from psychopy import core, layout, logging
 from psychopy.visual.basevisual import BaseVisualStim, ContainerMixin
 from psychopy.visual.helpers import callOnGLThread
 from psychopy.visual.backends import _events
-import psychopy.tools.pygletgl as GL
+import psychopy.tools.opengl as GL
 
 from . import _geometry, _glext, _gpushare, _host, _protocol
 from ._shm import FrameRing

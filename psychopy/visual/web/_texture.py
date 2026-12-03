@@ -11,7 +11,7 @@ its `_setupTextureBuffers` and `_pixelTransfer`).
 
 import ctypes
 
-import psychopy.tools.pygletgl as GL
+import psychopy.tools.opengl as GL
 
 __all__ = ['StreamingTexture']
 
