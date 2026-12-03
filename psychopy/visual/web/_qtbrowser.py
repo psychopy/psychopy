@@ -728,7 +728,7 @@ class ViewHost(QtCore.QObject):
         try:
             compositor.makeCurrent()
             for capture in captures:
-                capture.destroy(compositor)
+                capture.destroy()
             compositor.doneCurrent()
         except Exception:
             traceback.print_exc()
