@@ -345,3 +345,21 @@ def test_supports(win):
     assert _lib.supports(('OpenGL 9.9', extension))
     assert not _lib.supports(('OpenGL 9.9', 'GL_PSYCHOPY_not_an_extension'))
     assert not _lib.supports(('GL_PSYCHOPY_not_an_extension',))
+
+
+def test_linkedInOtherNamespaces(win):
+    """Linking a function replaces its placeholder in every namespace it's
+    published in, so calls through `psychopy.tools.pygletgl` go straight to the
+    `ctypes` function too, whichever module it's first called through."""
+    pytest.importorskip('pyglet', minversion='2.0')
+    import psychopy.tools.pygletgl as pygletgl
+
+    # placeholders of functions PsychoPy doesn't use, so not yet linked
+    assert isinstance(pygletgl.glPolygonOffset, _lib.GLFunction)
+    assert isinstance(GL.glSampleCoverage, _lib.GLFunction)
+
+    pygletgl.glPolygonOffset(0., 0.)
+    GL.glSampleCoverage(1., 0)
+    for name in ('glPolygonOffset', 'glSampleCoverage'):
+        assert not isinstance(getattr(pygletgl, name), _lib.GLFunction)
+        assert getattr(pygletgl, name) is getattr(GL, name)
