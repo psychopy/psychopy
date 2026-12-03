@@ -322,18 +322,32 @@ class Param():
                 # Otherwise, treat as string
                 return repr(val)
         elif self.valType == 'list':
+            from psychopy.data.utils import listFromString
+            import json
             if self.inputType == "fileList":
                 # treat each item as a string-type param
                 output = []
-                from psychopy import data
-                for item in data.utils.listFromString(self.val):
+                for item in listFromString(self.val):
                     item = str(Param(item, "file"))
                     output.append(item)
                 return "[{}]".format(",".join(output))
             else:
                 valid, val = self.dollarSyntax()
-                val = toList(val)
-                return "{}".format(val)
+                # use function for code which respects $
+                if self.codeWanted:
+                    return "{}".format(toList(val))
+                # otherwise assume values are strings
+                items = []
+                if (str(val).strip()):
+                    items = listFromString(val, excludeEmpties=True)
+                # wrap single items
+                if not isinstance(items, list):
+                    items = [items]
+                # stringify according to target language
+                if utils.scriptTarget == "PsychoJS": 
+                    return json.dumps(items)
+                else:
+                    return repr(items)
         elif self.valType == 'fixedList':
             return "{}".format(self.val)
         elif self.valType == 'bool':
