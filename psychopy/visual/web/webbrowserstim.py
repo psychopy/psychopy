@@ -78,8 +78,8 @@ def _gpuSupportFor(win):
     Returns
     -------
     tuple
-        `(gl, uuids)`, the context's OpenGL functions and its device and
-        driver UUIDs, or `(None, reason)` if it can't.
+        `(uuids, None)`, the device and driver UUIDs of the window's
+        context, or `(None, reason)` if it can't.
 
     """
     try:
@@ -96,9 +96,8 @@ def _gpuSupportFor(win):
     else:
         try:
             win._setCurrent()
-            gl = _glext.GLFunctions(_glext.platformGetProcAddress())
-            if gl.supportsSharing():
-                result = (gl, gl.uuids())
+            if _glext.supportsSharing():
+                result = (_glext.uuids(), None)
             else:
                 result = (None, "the graphics driver can't import memory "
                                 "and semaphores ({})".format(
@@ -362,13 +361,13 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
             cfg.update(url=url)
         if gpuSharing:
             if host.info.get('gpu') != 'auto':
-                gl, info = None, "it is turned off for the web browser"
+                uuids, reason = None, "it is turned off for the web browser"
             else:
-                gl, info = _gpuSupportFor(win)
-            if gl is not None:
-                cfg['gpu'] = dict(deviceUUID=info[0], driverUUID=info[1])
+                uuids, reason = _gpuSupportFor(win)
+            if uuids is not None:
+                cfg['gpu'] = dict(deviceUUID=uuids[0], driverUUID=uuids[1])
             else:
-                self._gpuUnavailable(info)
+                self._gpuUnavailable(reason)
         self._channel.send('create', **cfg)
 
         self._pump_ = _host.WindowPump.forWindow(win)
@@ -1028,7 +1027,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
             for frame in gpuFrames:
                 slots.waitReady(frame['slot'])
                 slots.signalDone(frame['slot'])
-            slots.gl.glFlush()  # signalled before the server hears
+            GL.glFlush()  # signalled before the server hears
         for frame in frames:
             self._release(frame)
 
@@ -1038,11 +1037,11 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         msg, self._gpuPending = self._gpuPending, None
         fds = list(msg.pop('fds', ()))
         n = msg['slots']
-        gl, info = _gpuSupportFor(self.win)
+        uuids, reason = _gpuSupportFor(self.win)
         slots = None
         problem = None
-        if gl is None:
-            problem = info
+        if uuids is None:
+            problem = reason
         elif len(fds) != 3 * n:
             problem = "expected {} handles, got {}".format(
                 3 * n, len(fds))
@@ -1051,7 +1050,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         else:
             try:
                 slots = _gpushare.GLSlots(
-                    gl, msg['w'], msg['h'], msg['memSize'], fds[:n],
+                    msg['w'], msg['h'], msg['memSize'], fds[:n],
                     fds[n:2 * n], fds[2 * n:], self._interpolate)
                 colors = slots.readCheckColors()
                 expected = [_gpushare.checkColor(i) for i in range(n)]
@@ -1059,7 +1058,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
                        for color, want in zip(colors, expected)):
                     problem = "frames read back wrong ({} rather than " \
                               "{})".format(colors, expected)
-            except _gpushare.GPUShareError as err:
+            except (_gpushare.GPUShareError, GL.GLException) as err:
                 problem = str(err)
         if problem is not None:
             if slots is not None:
@@ -1156,7 +1155,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
             return
         if slots is self._gpuSlots:
             slots.signalDone(slot)
-            slots.gl.glFlush()  # signalled before the server hears
+            GL.glFlush()  # signalled before the server hears
             self._send('release', slot=slot, gen=gen)
         elif self._shown is None or slots is not self._shown[1]:
             slots.delete()
