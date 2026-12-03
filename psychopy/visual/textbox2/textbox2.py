@@ -20,9 +20,10 @@ from ast import literal_eval
 import numpy as np
 import sys
 from arabic_reshaper import ArabicReshaper
-import psychopy.tools.pygletgl as gl
+import psychopy.tools.opengl as gl
 from bidi import algorithm as bidi
 import re
+import weakref
 
 from ..aperture import Aperture
 from ..basevisual import (
@@ -388,12 +389,16 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self.__dict__['font'] = fontName.name
         else:
             self.__dict__['font'] = fontName
+            # Glyphs are rendered at the resolution of the framebuffer, which
+            # is higher than 'pix' units on high DPI (e.g. Retina) displays,
+            # so the text is drawn sharply. They're still measured in 'pix'.
             self.glFont = allFonts.getFont(
                     fontName,
                     size=self.letterHeightPix,
                     bold=self.bold,
                     italic=self.italic,
-                    lineSpacing=self.lineSpacing)
+                    lineSpacing=self.lineSpacing,
+                    rasterScale=self.win.pixScaleFactor)
 
     @attributeSetter
     def overflow(self, value):
@@ -1772,11 +1777,28 @@ class Caret(ColorMixin):
         self.colorSpace = colorSpace
         self.color = color
 
+    @property
+    def textbox(self):
+        """Textbox which caret corresponds to, or `None` if it has since been
+        deleted.
+
+        Only a weak reference to it is kept, as the textbox holds its caret and
+        a strong reference back would form a reference cycle, keeping deleted
+        textboxes (and their textures etc.) alive until the cyclic garbage
+        collector happens to run, see
+        https://github.com/psychopy/psychopy/issues/7459.
+        """
+        return self._textboxRef()
+
+    @textbox.setter
+    def textbox(self, value):
+        self._textboxRef = weakref.ref(value)
+
     def _drawLegacyGL(self):
         """Legacy drawing code for older GL versions.
         """
         # If no override and conditions are met, or override is True, draw
-        gl.glLineWidth(self.width)
+        gl.glLineWidth(self.width * self.textbox.win.pixScaleFactor)
         gl.glColor4f(
             *self._foreColor.rgba1
         )

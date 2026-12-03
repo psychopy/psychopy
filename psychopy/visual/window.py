@@ -8,6 +8,7 @@
 # Distributed under the terms of the GNU General Public License (GPL).
 
 import ctypes
+import inspect
 import os
 import sys
 import threading
@@ -30,7 +31,7 @@ import math
 from ..colors import Color, colorSpaces
 from .textbox2 import TextBox2
 
-import psychopy.tools.pygletgl as pygletgl
+import psychopy.tools.opengl as GL
 
 
 haveAvbin = False
@@ -76,10 +77,11 @@ if sys.platform == 'win32':
             haveAvbin = False
 
 import psychopy  # so we can get the __path__
-from psychopy import core, platform_specific, logging, prefs, monitors
+from psychopy import core, platform_specific, logging, prefs, monitors, layout
 import psychopy.event
 from . import backends, image
 from .backends._base import closeOnInitError
+from .backends._events import WindowEvent, WINDOW_CLOSE
 
 # tools must only be imported *after* event or MovieStim breaks on win32
 # (JWP has no idea why!)
@@ -105,7 +107,6 @@ from psychopy.core import rush
 
 reportNDroppedFrames = 5  # stop raising warning after this
 
-# import pyglet.gl, pyglet.window, pyglet.image, pyglet.font, pyglet.event
 from . import shaders as _shaders
 try:
     from pyglet import media
@@ -118,15 +119,14 @@ lazy_import(globals(), "import pygame")
 
 DEBUG = False
 IOHUB_ACTIVE = False
-retinaContext = None  # only needed for retina-ready displays
 IDENTITY_MATRIX4 = numpy.identity(4, dtype=numpy.float32)  # 4x4 identity matrix to copy
 
 # values for `Window.depthFunc`
 _DEPTH_FUNCS = {
-    'never': pygletgl.GL_NEVER, 'less': pygletgl.GL_LESS,
-    'equal': pygletgl.GL_EQUAL, 'lequal': pygletgl.GL_LEQUAL,
-    'greater': pygletgl.GL_GREATER, 'notequal': pygletgl.GL_NOTEQUAL,
-    'gequal': pygletgl.GL_GEQUAL, 'always': pygletgl.GL_ALWAYS}
+    'never': GL.GL_NEVER, 'less': GL.GL_LESS,
+    'equal': GL.GL_EQUAL, 'lequal': GL.GL_LEQUAL,
+    'greater': GL.GL_GREATER, 'notequal': GL.GL_NOTEQUAL,
+    'gequal': GL.GL_GEQUAL, 'always': GL.GL_ALWAYS}
 
 # File extensions `Window.saveMovieFrames()` encodes with a `MovieWriter` from
 # `psychopy.tools.movietools`. Anything else is written by Pillow, either as an
@@ -271,7 +271,10 @@ class Window():
     project (we won't be fixing pygame-specific bugs).
 
     """
-    USE_LEGACY_GL = pygletgl.USE_LEGACY_GL
+    USE_LEGACY_GL = GL.USE_LEGACY_GL
+    # framebuffer the multisampled `frameBuffer` is resolved into, if there is
+    # one, see `_setupFrameBuffer()`
+    _frameBufferResolve = None
 
     @closeOnInitError
     def __init__(self,
@@ -312,7 +315,8 @@ class Window():
                  depthBits=8,
                  stencilBits=8,
                  backendConf=None,
-                 infoMsg=None):
+                 infoMsg=None,
+                 outOfGamut='noise'):
         """
         These attributes can only be set at initialization. See further down
         for a list of attributes which can be changed after initialization
@@ -344,6 +348,35 @@ class Window():
             overridden by each stimulus). Values can be *None*, 'height' (of the
             window), 'norm' (normalised), 'deg', 'cm', 'pix'. See :ref:`units`
             for explanation of options.
+        blendMode : str
+            How the colors of stimuli are combined with what has already been
+            drawn to the window. Either 'avg' (default) or 'add':
+
+            * 'avg' - Each stimulus is blended with what is behind it,
+              weighted by the stimulus' opacity (i.e., an opaque stimulus
+              replaces what is behind it).
+            * 'add' - The (signed) color of each stimulus, scaled by its
+              opacity, is added to what is behind it. For example, drawing two
+              overlapping stimuli of color 0.5 on a background of 0.0 yields
+              1.0 where they overlap, and negative colors darken whatever they
+              are drawn over. This requires ``useFBO=True``, otherwise a
+              warning is logged and 'avg' is used instead. How pixels that end
+              up outside the displayable range are shown is set by
+              `outOfGamut`.
+
+            Can be changed after the window is created by setting
+            :py:attr:`~Window.blendMode`. See :ref:`blendMode` for more
+            details.
+        outOfGamut : str
+            How pixels whose color is outside the displayable range are shown
+            when ``useFBO=True``, either 'noise' (default) or 'clip'. With
+            'noise', pixels which are too high are shown as red noise and those
+            too low as blue noise, making it obvious that the stimuli requested
+            cannot be displayed as specified. With 'clip', each channel of the
+            pixel is clipped to the nearest displayable value instead. Has no
+            effect if `useFBO` is `False`, since colors are always clipped in
+            that case. Can be changed after the window is created by setting
+            :py:attr:`~Window.outOfGamut`.
         screen : int
             Specifies the physical screen that stimuli will appear on ('pyglet'
             and 'glfw' `winType` only). Values can be >0 if more than one screen
@@ -377,7 +410,10 @@ class Window():
             multiple color samples will be taken per-pixel, providing an
             anti-aliased image through spatial filtering. This setting cannot
             be changed after opening a window. Only works with 'pyglet' and
-            'glfw' `winTypes`, and `useFBO` is `False`.
+            'glfw' `winTypes`. With ``useFBO=True``, the FBO is multisampled
+            too, if the graphics driver supports multisampling floating point
+            buffers (otherwise a warning is logged and stimuli drawn to the FBO
+            are not anti-aliased).
         numSamples : int
             A single value specifying the number of samples per pixel if
             multisample is enabled. The higher the number, the better the
@@ -392,6 +428,21 @@ class Window():
         title : str
             Name of the Window according to your Operating System. This is
             the text which appears on the title sash.
+        useFBO : bool
+            If `True`, stimuli are drawn to an off-screen framebuffer object
+            (FBO) with floating point color precision instead of directly to
+            the back buffer. The FBO is then copied to the back buffer when
+            :py:attr:`~Window.flip()` is called. Since colors in the FBO are
+            not clipped to the displayable range while drawing, intermediate
+            results can go out of range and back again, which is required for
+            ``blendMode='add'``. When copied to the back buffer, any pixels
+            still out of range are shown as noise or clipped, depending on
+            `outOfGamut`. Requires a graphics driver supporting floating point
+            framebuffers, otherwise a warning is logged and the window is
+            created with `useFBO` set to `False`. Note that reading the 'back'
+            buffer (e.g., with :py:attr:`~Window.getMovieFrame()`) returns the
+            contents of the FBO before it is copied to the back buffer. Default
+            is `False`.
         useRetina : bool
             In PsychoPy >1.85.3 this should always be `True` as pyglet
             (or Apple) no longer allows us to create a non-retina display.
@@ -453,6 +504,9 @@ class Window():
         # from other threads to run on it, see `_callOnGLThread`
         self._glThread = threading.current_thread()
         self._glThreadCalls = deque()
+        # weak references to the functions given each input event, see
+        # `addEventListener` (made before the backend, which can send events)
+        self._eventListeners = []
         self.backend = None  # this will be set later
         for unecess in ['self', 'checkTiming', 'rgb', 'dkl', ]:
             self._initParams.remove(unecess)
@@ -472,6 +526,8 @@ class Window():
         # this will get overridden once the window is created
         self.winHandle = None
         self.useFBO = useFBO
+        # `useFBO` is set to False if an FBO turns out not to be supported
+        self._requestedFBO = useFBO
         self.useRetina = useRetina and sys.platform == 'darwin'
 
         if gammaErrorPolicy not in ['raise', 'warn', 'ignore']:
@@ -568,6 +624,7 @@ class Window():
         else:
             self.__dict__['blendMode'] = blendMode
             # then set up gl context and then call self.setBlendMode
+        self.outOfGamut = outOfGamut
 
         # Only one kind of `winType` can be used at a time, so new windows must
         # use the same `winType` as those already open. Another `winType` can
@@ -637,13 +694,15 @@ class Window():
         # now that we have a window handle, set title
         self.title = title
 
+        # scaling factor for HiDPI displays, `None` until initialized (this is
+        # done before `viewPos` is set, since converting it to framebuffer
+        # pixels needs the scaling factor)
+        self._contentScaleFactor = None
+
         # parameters for transforming the overall view
         self.viewScale = val2array(viewScale)
         self.viewPos = val2array(viewPos, withScalar=False)
         self.viewOri = float(viewOri)
-
-        # scaling factor for HiDPI displays, `None` until initialized
-        self._contentScaleFactor = None
 
         # Code to allow iohub to know id of any psychopy windows created
         # so kb and mouse event filtering by window id can be supported.
@@ -897,10 +956,26 @@ class Window():
 
         See :ref:`units` for explanation of options.
 
+        Changing units does not move the view either, so if
+        :py:attr:`~Window.viewPos` is set it is given in the new units.
+
         """
         if value is None:
             value = prefs.general['units']
+        oldUnits = self.__dict__.get('units')
         self.__dict__['units'] = value
+
+        # leave the view where it is, giving its position in the new units
+        viewPos = self.__dict__.get('viewPos')
+        if viewPos is not None and oldUnits not in (None, value):
+            try:
+                self.__dict__['viewPos'] = getattr(
+                    layout.Position(viewPos, oldUnits, self), value)
+            except Exception as err:
+                logging.warning(
+                    "Window: the view has not moved, but its position could "
+                    "not be given in '{}' units ({}), so `viewPos` is still "
+                    "{} in '{}' units.".format(value, err, viewPos, oldUnits))
 
     def setUnits(self, value, log=True):
         setAttribute(self, 'units', value, log=log)
@@ -917,6 +992,11 @@ class Window():
             win.viewPos[0] = new_xval  # DO NOT DO THIS! Errors will result.
 
         """
+        if value is not None:
+            # kept as an array, as `__init__` does, whatever it was given as
+            # (`list` first, since a generator would otherwise be stored after
+            # being used up)
+            value = val2array(list(value), withScalar=False)
         self.__dict__['viewPos'] = value
         if value is not None:
             # let setter take care of normalisation
@@ -925,9 +1005,9 @@ class Window():
     @attributeSetter
     def _viewPosNorm(self, value):
         """Normalised value of viewPos, hidden from user view."""
-        # first convert to pixels, then normalise to window units
-        viewPos_pix = convertToPix([0, 0], list(value),
-                                   units=self.units, win=self)[:2]
+        # first convert to framebuffer pixels, then normalise to window units
+        # ('pix' units are bigger than framebuffer pixels on high DPI displays)
+        viewPos_pix = self._windowUnitsToBufferPix(list(value))
         viewPos_norm = viewPos_pix / (self.size / 2.0)
         # Clip to +/- 1; should going out-of-window raise an exception?
         viewPos_norm = numpy.clip(viewPos_norm, a_min=-1., a_max=1.)
@@ -1555,6 +1635,7 @@ class Window():
         flipThisFrame = self._startOfFlip()
         if self.useFBO and flipThisFrame:
             self.draw3d = False  # disable 3d drawing
+            self._resolveFrameBuffer()  # into `frameTexture`, if multisampled
             self._prepareFBOrender()
             # need blit the framebuffer object to the actual back buffer
 
@@ -1683,6 +1764,13 @@ class Window():
         if self._showPilotingIndicator:
             self._pilotingIndicator.draw()
 
+        # raise any OpenGL errors from this frame, after the timing-sensitive
+        # work above since reading them may wait for the graphics card (the
+        # `GL` of a backend from a plugin may not check)
+        checkErrors = getattr(GL, 'checkErrors', None)
+        if checkErrors is not None:
+            checkErrors('during the last frame')
+
         #    If self.waitBlanking is True, then return the time that
         # GL.glFinish() returned, set as the 'now' variable. Otherwise
         # return None as before
@@ -1729,6 +1817,107 @@ class Window():
                 logging.debug(
                     "Error in {} called on the OpenGL thread: {}".format(
                         func, err))
+
+    def addEventListener(self, listener):
+        """Add a function to be called with each input event this window
+        receives.
+
+        Listeners get every key press and release, typed text, mouse button,
+        movement, scroll and enter/leave event as the backend receives it,
+        described the same way for every backend (see `WindowEvent`), and a
+        `'window_close'` event when the window starts closing. Events still
+        reach the `event` module, keyboards and editable stimuli as usual.
+
+        Only a weak reference to the listener is kept, so it is removed once
+        nothing else refers to it (e.g. when the stimulus whose method it is is
+        deleted). Keep a reference to functions made just to listen, such as
+        lambdas, for as long as they should be called.
+
+        The pygame backend doesn't send events to listeners.
+
+        Parameters
+        ----------
+        listener : callable
+            Function (or method) to call with each event, taking the
+            `WindowEvent` as its only argument. Exceptions it raises are logged
+            and otherwise ignored.
+
+        Examples
+        --------
+        Print where the mouse is clicked::
+
+            def onEvent(evt):
+                if evt.type == 'mouse_press':
+                    print(evt.button, evt.pos)
+
+            win.addEventListener(onEvent)
+
+        """
+        if self._findEventListener(listener) is not None:
+            return
+
+        if inspect.ismethod(listener):
+            ref = weakref.WeakMethod(listener)
+        else:
+            ref = weakref.ref(listener)
+        self._eventListeners.append(ref)
+
+    def removeEventListener(self, listener):
+        """Stop calling a function added with `addEventListener`.
+
+        Parameters
+        ----------
+        listener : callable
+            Function (or method) to stop calling.
+
+        Returns
+        -------
+        bool
+            `True` if the listener was removed, `False` if it wasn't added.
+
+        """
+        ref = self._findEventListener(listener)
+        if ref is None:
+            return False
+
+        self._eventListeners.remove(ref)
+        return True
+
+    def _findEventListener(self, listener):
+        """Get the weak reference to a listener, or `None` if it wasn't
+        added."""
+        for ref in self._eventListeners:
+            if ref() == listener:
+                return ref
+
+        return None
+
+    def _dispatchWindowEvent(self, evt):
+        """Call each listener with an input event, see `addEventListener`.
+
+        Parameters
+        ----------
+        evt : WindowEvent
+            Event to pass to the listeners.
+
+        """
+        # a copy, as listeners may add or remove listeners
+        for ref in list(self._eventListeners):
+            listener = ref()
+            if listener is None:  # nothing else refers to it any more
+                try:
+                    self._eventListeners.remove(ref)
+                except ValueError:
+                    pass
+                continue
+            try:
+                listener(evt)
+            except Exception as err:
+                # an error here would otherwise end up in the backend's event
+                # loop, so the event would not reach anything else
+                logging.error(
+                    "Error in window event listener {}: {}".format(
+                        listener, err))
 
     def update(self):
         """Deprecated: use Window.flip() instead
@@ -2229,8 +2418,18 @@ class Window():
         # for redundancy checks because several places (the legacy `TextBox`,
         # the backend resize handler, `gltools`) call `glViewport` directly.
         x, y, w, h = (int(i) for i in value)
+        # (the backend may set the viewport before `__init__` has made this)
+        lastViewport = getattr(self, '_viewport', None)
+        resized = lastViewport is None or \
+            (lastViewport[2], lastViewport[3]) != (w, h)
         self._viewport = numpy.array((x, y, w, h), int)
         GL.glViewport(x, y, w, h)
+
+        # The view is offset in normalised units, which depend on the size of
+        # the window, so the offset is worked out again to keep `viewPos`
+        # meaning the same thing in the window's units.
+        if resized and self.__dict__.get('viewPos') is not None:
+            self._viewPosNorm = self.viewPos
 
     @property
     def scissor(self):
@@ -2385,6 +2584,32 @@ class Window():
         if oldDepthMask is False:   # return to old state if needed
             GL.glDepthMask(GL.GL_FALSE)
 
+    def _getFrustumScreen(self):
+        """Get the physical size of the area being drawn to, for computing
+        perspective projections.
+
+        Returns
+        -------
+        tuple
+            Distance to the screen and width of the area being drawn to in
+            meters, and the aspect ratio of the area.
+
+        """
+        scrDistM = 0.5 if self.scrDistCM is None else self.scrDistCM / 100.0
+        scrWidthM = 0.5 if self.scrWidthCM is None else self.scrWidthCM / 100.0
+
+        # Not in full screen mode? Need to compute the dimensions of the display
+        # area to ensure disparities are correct even when in windowed-mode.
+        # The width of the screen in pixels is in 'pix' units, which are bigger
+        # than the framebuffer pixels `size` is in on high DPI (e.g. Retina)
+        # displays. If it isn't known, the window is taken to fill the screen.
+        aspect = self.size[0] / self.size[1]
+        if not self._isFullScr and self.scrWidthPIX:
+            widthPix = self.size[0] / self.pixScaleFactor
+            scrWidthM = (widthPix / self.scrWidthPIX) * scrWidthM
+
+        return scrDistM, scrWidthM, aspect
+
     def setOffAxisView(self, applyTransform=True, clearDepth=True):
         """Set an off-axis projection.
 
@@ -2407,14 +2632,7 @@ class Window():
             Clear the depth buffer.
 
         """
-        scrDistM = 0.5 if self.scrDistCM is None else self.scrDistCM / 100.0
-        scrWidthM = 0.5 if self.scrWidthCM is None else self.scrWidthCM / 100.0
-
-        # Not in full screen mode? Need to compute the dimensions of the display
-        # area to ensure disparities are correct even when in windowed-mode.
-        aspect = self.size[0] / self.size[1]
-        if not self._isFullScr:
-            scrWidthM = (self.size[0] / self.scrWidthPIX) * scrWidthM
+        scrDistM, scrWidthM, aspect = self._getFrustumScreen()
 
         frustum = viewtools.computeFrustum(
             scrWidthM,  # width of screen
@@ -2470,14 +2688,7 @@ class Window():
           something the viewer can look around the screen comfortably.
 
         """
-        scrDistM = 0.5 if self.scrDistCM is None else self.scrDistCM / 100.0
-        scrWidthM = 0.5 if self.scrWidthCM is None else self.scrWidthCM / 100.0
-
-        # Not in full screen mode? Need to compute the dimensions of the display
-        # area to ensure disparities are correct even when in windowed-mode.
-        aspect = self.size[0] / self.size[1]
-        if not self._isFullScr:
-            scrWidthM = (self.size[0] / self.scrWidthPIX) * scrWidthM
+        scrDistM, scrWidthM, aspect = self._getFrustumScreen()
 
         frustum = viewtools.computeFrustum(
             scrWidthM,  # width of screen
@@ -2528,14 +2739,7 @@ class Window():
         # NB - we should eventually compute these matrices lazily since they may
         # not change over the course of an experiment under most circumstances.
         #
-        scrDistM = 0.5 if self.scrDistCM is None else self.scrDistCM / 100.0
-        scrWidthM = 0.5 if self.scrWidthCM is None else self.scrWidthCM / 100.0
-
-        # Not in full screen mode? Need to compute the dimensions of the display
-        # area to ensure disparities are correct even when in windowed-mode.
-        aspect = self.size[0] / self.size[1]
-        if not self._isFullScr:
-            scrWidthM = (self.size[0] / self.scrWidthPIX) * scrWidthM
+        scrDistM, scrWidthM, aspect = self._getFrustumScreen()
 
         frustum = viewtools.computeFrustum(
             scrWidthM,  # width of screen
@@ -2889,6 +3093,34 @@ class Window():
         # 'pix' units are window coordinates on high DPI (e.g. Retina) displays
         return pix * self.pixScaleFactor
 
+    def _pixRectToBufferRect(self, pos, size):
+        """Convert a region given in 'pix' units to the framebuffer pixels it
+        covers, as needed by :py:attr:`~Window._getPixels()`.
+
+        These differ from 'pix' units on high DPI (e.g. Retina) displays.
+
+        Parameters
+        ----------
+        pos : array_like
+            Position `(x, y)` of the center of the region in 'pix' units.
+        size : array_like
+            Size `(w, h)` of the region in 'pix' units.
+
+        Returns
+        -------
+        tuple
+            The region as `(left, bottom, w, h)` in framebuffer pixels, with
+            the origin at the bottom left of the window.
+
+        """
+        # 'pix' units are window coordinates on high DPI (e.g. Retina) displays
+        left, bottom = \
+            numpy.asarray(pos, dtype=float) * self.pixScaleFactor + \
+            numpy.asarray(self.size) / 2.0
+        w, h = numpy.asarray(size, dtype=float) * self.pixScaleFactor
+
+        return int(left - w / 2), int(bottom - h / 2), int(w), int(h)
+
     def getMovieFrame(self, buffer='front'):
         """Capture the current Window as an image.
 
@@ -3085,6 +3317,11 @@ class Window():
         try:
             # do the reading of the pixels
             if buffer == 'back' and self.useFBO:
+                # a multisampled framebuffer can't be read from directly
+                if self._frameBufferResolve is not None:
+                    self._resolveFrameBuffer()
+                    GL.glBindFramebuffer(
+                        GL.GL_READ_FRAMEBUFFER, self._frameBufferResolve)
                 GL.glReadBuffer(GL.GL_COLOR_ATTACHMENT0)
             elif buffer == 'back':
                 GL.glReadBuffer(GL.GL_BACK)
@@ -3497,6 +3734,12 @@ class Window():
     def close(self):
         """Close the window (and reset the Bits++ if necess).
         """
+        # let listeners free what they have in the window while it's still open
+        if not self._closed and self._eventListeners:
+            self._dispatchWindowEvent(
+                WindowEvent(WINDOW_CLOSE, core.getTime()))
+        self._eventListeners.clear()
+
         self._closed = True
 
         # make any calls still waiting for the OpenGL thread while there is a
@@ -3674,7 +3917,15 @@ class Window():
 
     @attributeSetter
     def blendMode(self, blendMode):
-        """Blend mode to use."""
+        """Blend mode to use (`str`), either 'avg' or 'add'.
+
+        With 'avg', stimuli are blended with what is behind them according to
+        their opacity. With 'add', the color of each stimulus is added to what
+        is behind it, which requires the window to have been created with
+        ``useFBO=True``. See the `blendMode` argument of
+        :class:`~psychopy.visual.Window` for details.
+
+        """
         self.__dict__['blendMode'] = blendMode
         if blendMode == 'avg':
             GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
@@ -3703,6 +3954,22 @@ class Window():
         but use this method if you need to suppress the log message.
         """
         setAttribute(self, 'blendMode', blendMode, log)
+
+    @attributeSetter
+    def outOfGamut(self, value):
+        """How pixels outside the displayable range are shown (`str`), either
+        'noise' or 'clip'.
+
+        Only applies when the window was created with ``useFBO=True``. See the
+        `outOfGamut` argument of :class:`~psychopy.visual.Window` for details.
+        Takes effect from the next :py:attr:`~Window.flip()`.
+
+        """
+        if value not in ('noise', 'clip'):
+            raise ValueError(
+                "Window outOfGamut should be set to 'noise' or 'clip' but we "
+                "received the value {}".format(repr(value)))
+        self.__dict__['outOfGamut'] = value
 
     @property
     def colorSpace(self):
@@ -3854,7 +4121,10 @@ class Window():
 
         # If value is scaleDown or alias, set to None or "contain" based on relative size
         if value in ("scaleDown", "scale-down", "scaledown"):
-            overflow = numpy.asarray(self._backgroundImage._origSize) > numpy.asarray(self.size)
+            # the image's own size is drawn in 'pix' units, which are bigger
+            # than framebuffer pixels on high-DPI (e.g. Retina) displays
+            overflow = numpy.asarray(self._backgroundImage._origSize) > \
+                numpy.asarray(self.size) / self.pixScaleFactor
             if overflow.any():
                 value = "contain"
             else:
@@ -4043,6 +4313,18 @@ class Window():
         self.color = self.color  # call attributeSetter
         GL.glClearDepth(1.0)
 
+        # widest line the driver draws, in framebuffer pixels, since wider
+        # lines are drawn this wide instead (e.g. Apple's drivers cap them at
+        # 16), smoothed or not
+        self._maxLineWidth = None
+        for name in (GL.GL_ALIASED_LINE_WIDTH_RANGE,
+                     GL.GL_SMOOTH_LINE_WIDTH_RANGE):
+            widthRange = (GL.GLfloat * 2)()
+            GL.glGetFloatv(name, widthRange)
+            if widthRange[1] > 0:
+                self._maxLineWidth = widthRange[1] if self._maxLineWidth is None \
+                    else min(self._maxLineWidth, widthRange[1])
+
         # viewport or drawable area of the framebuffer
         self.viewport = self.scissor = \
             (0, 0, self.frameBufferSize[0], self.frameBufferSize[1])
@@ -4090,6 +4372,12 @@ class Window():
         if requestedFBO and not self.useFBO:
             logging.warning("Framebuffer object (FBO) not supported on "
                             "this graphics card")
+        if self._requestedFBO and not self.useFBO and self.multiSample:
+            # the backend only makes a multisampled back buffer without an FBO
+            logging.warning(
+                "Multisampling was requested for a framebuffer object (FBO), "
+                "which is not supported on this graphics card, stimuli will "
+                "not be anti-aliased")
         if self.blendMode == 'add' and not self.useFBO:
             logging.warning("Framebuffer object (FBO) is required for "
                             "blendMode='add'. Reverting to blendMode='avg'")
@@ -4164,13 +4452,15 @@ class Window():
             If `False`, the framebuffer was not complete. Make sure that your
             driver supports the necessary formats.
 
-        """
-        # Setup framebuffer
-        self.frameBuffer = GL.GLuint()
-        GL.glGenFramebuffers(1, ctypes.byref(self.frameBuffer))
-        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.frameBuffer)
+        With `multiSample`, stimuli are drawn into multisampled renderbuffers
+        instead of `frameTexture`, which `_resolveFrameBuffer()` resolves into
+        `frameTexture` before it's used. If the driver can't make multisampled
+        renderbuffers in the formats needed, the framebuffer is made without
+        multisampling.
 
-        # Create texture to render to
+        """
+        # texture which ends up holding the frame, drawn to the back buffer by
+        # `flip()`
         self.frameTexture = GL.GLuint()
         GL.glGenTextures(1, ctypes.byref(self.frameTexture))
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.frameTexture)
@@ -4186,42 +4476,36 @@ class Window():
             GL.GL_TEXTURE_2D, 0, GL.GL_RGBA32F,
             int(self.size[0]), int(self.size[1]), 0,
             GL.GL_RGBA, GL.GL_FLOAT, None)
-        # attach texture to the frame buffer
-        GL.glFramebufferTexture2D(
-            GL.GL_FRAMEBUFFER,
-            GL.GL_COLOR_ATTACHMENT0,
-            GL.GL_TEXTURE_2D, 
-            self.frameTexture, 0)
 
-        # add a stencil buffer
-        self._stencilTexture = GL.GLuint()
-        GL.glGenRenderbuffers(1, ctypes.byref(
-            self._stencilTexture))  # like glGenTextures
-        GL.glBindRenderbuffer(GL.GL_RENDERBUFFER, self._stencilTexture)
-        GL.glRenderbufferStorage(
-            GL.GL_RENDERBUFFER,
-            GL.GL_DEPTH24_STENCIL8,
-            int(self.size[0]), int(self.size[1]))
-        GL.glFramebufferRenderbuffer(
-            GL.GL_FRAMEBUFFER,
-            GL.GL_DEPTH_ATTACHMENT,
-            GL.GL_RENDERBUFFER,
-            self._stencilTexture)
-        GL.glFramebufferRenderbuffer(
-            GL.GL_FRAMEBUFFER,
-            GL.GL_STENCIL_ATTACHMENT,
-            GL.GL_RENDERBUFFER,
-            self._stencilTexture)
+        self.frameBuffer = None
+        self._frameBufferResolve = None
+        if self.multiSample and self.numSamples > 1:
+            maxSamples = GL.GLint()
+            GL.glGetIntegerv(GL.GL_MAX_SAMPLES, ctypes.byref(maxSamples))
+            samples = min(int(self.numSamples), maxSamples.value)
+            drawn = resolved = None
+            if samples > 1:
+                drawn = self._createFrameBuffer(samples)
+            if drawn is not None:
+                resolved = self._createFrameBuffer(0, depthStencil=False)
+            if resolved is not None:
+                self.frameBuffer, self._stencilTexture = drawn[:2]
+                self._frameBufferResolve = resolved[0]
+            else:
+                if drawn is not None:
+                    self._deleteFrameBuffer(*drawn)
+                logging.warning(
+                    "Multisampling is not supported with `useFBO=True` on "
+                    "this graphics card, stimuli will not be anti-aliased")
 
-        # check the framebuffer status
-        status = GL.glCheckFramebufferStatus(GL.GL_FRAMEBUFFER)
-        if status != GL.GL_FRAMEBUFFER_COMPLETE:
-            logging.error("Error in framebuffer activation")
-            # UNBIND THE FRAME BUFFER OBJECT THAT WE HAD CREATED
-            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+        if self.frameBuffer is None:
+            created = self._createFrameBuffer(0)
+            if created is None:
+                logging.error("Error in framebuffer activation")
+                return False
+            self.frameBuffer, self._stencilTexture = created[:2]
 
-            return False
-        
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.frameBuffer)
         GL.glDisable(GL.GL_TEXTURE_2D)
 
         # clear the buffers (otherwise the texture memory can contain
@@ -4231,6 +4515,115 @@ class Window():
         GL.glClear(GL.GL_DEPTH_BUFFER_BIT)
 
         return True
+
+    def _createFrameBuffer(self, samples, depthStencil=True):
+        """Create a framebuffer object the size of the window.
+
+        Parameters
+        ----------
+        samples : int
+            Samples per pixel. If 0, `frameTexture` is the color attachment,
+            otherwise a multisampled floating point renderbuffer is made for
+            it.
+        depthStencil : bool
+            Give the framebuffer a depth and stencil renderbuffer, with the
+            same number of samples.
+
+        Returns
+        -------
+        tuple or None
+            Handles of the framebuffer, its depth and stencil renderbuffer and
+            its color renderbuffer (`None` for any not made), or `None` if the
+            framebuffer is not complete, in which case nothing is left created.
+
+        """
+        w, h = int(self.size[0]), int(self.size[1])
+
+        def makeRenderbuffer(internalFormat):
+            renderbuffer = GL.GLuint()
+            GL.glGenRenderbuffers(1, ctypes.byref(renderbuffer))
+            GL.glBindRenderbuffer(GL.GL_RENDERBUFFER, renderbuffer)
+            if samples:
+                GL.glRenderbufferStorageMultisample(
+                    GL.GL_RENDERBUFFER, samples, internalFormat, w, h)
+            else:
+                GL.glRenderbufferStorage(
+                    GL.GL_RENDERBUFFER, internalFormat, w, h)
+            GL.glBindRenderbuffer(GL.GL_RENDERBUFFER, 0)
+            return renderbuffer
+
+        frameBuffer = GL.GLuint()
+        GL.glGenFramebuffers(1, ctypes.byref(frameBuffer))
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, frameBuffer)
+
+        colorBuffer = None
+        if samples:
+            colorBuffer = makeRenderbuffer(GL.GL_RGBA32F)
+            GL.glFramebufferRenderbuffer(
+                GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0,
+                GL.GL_RENDERBUFFER, colorBuffer)
+        else:
+            GL.glFramebufferTexture2D(
+                GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0,
+                GL.GL_TEXTURE_2D, self.frameTexture, 0)
+
+        depthStencilBuffer = None
+        if depthStencil:
+            depthStencilBuffer = makeRenderbuffer(GL.GL_DEPTH24_STENCIL8)
+            for attachment in (GL.GL_DEPTH_ATTACHMENT,
+                               GL.GL_STENCIL_ATTACHMENT):
+                GL.glFramebufferRenderbuffer(
+                    GL.GL_FRAMEBUFFER, attachment,
+                    GL.GL_RENDERBUFFER, depthStencilBuffer)
+
+        status = GL.glCheckFramebufferStatus(GL.GL_FRAMEBUFFER)
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+        if status != GL.GL_FRAMEBUFFER_COMPLETE:
+            self._deleteFrameBuffer(
+                frameBuffer, depthStencilBuffer, colorBuffer)
+            return None
+
+        return frameBuffer, depthStencilBuffer, colorBuffer
+
+    @staticmethod
+    def _deleteFrameBuffer(frameBuffer, *renderbuffers):
+        """Delete a framebuffer object and renderbuffers made for it.
+
+        Parameters
+        ----------
+        frameBuffer : GLuint
+            Framebuffer to delete.
+        *renderbuffers : GLuint or None
+            Renderbuffers to delete, `None` is skipped.
+
+        """
+        GL.glDeleteFramebuffers(1, ctypes.byref(frameBuffer))
+        for renderbuffer in renderbuffers:
+            if renderbuffer is not None:
+                GL.glDeleteRenderbuffers(1, ctypes.byref(renderbuffer))
+
+    def _resolveFrameBuffer(self):
+        """Resolve the multisampled framebuffer into `frameTexture`.
+
+        Does nothing unless the window has a multisampled framebuffer (made
+        with ``useFBO=True`` and `multiSample`), in which case it must be called
+        before `frameTexture` is read. Leaves `frameBuffer` bound.
+
+        """
+        if self._frameBufferResolve is None:
+            return
+
+        w, h = int(self.size[0]), int(self.size[1])
+        # the scissor rectangle would limit what is copied
+        scissorOn = GL.glIsEnabled(GL.GL_SCISSOR_TEST)
+        GL.glDisable(GL.GL_SCISSOR_TEST)
+        GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, self.frameBuffer)
+        GL.glBindFramebuffer(GL.GL_DRAW_FRAMEBUFFER, self._frameBufferResolve)
+        GL.glBlitFramebuffer(
+            0, 0, w, h, 0, 0, w, h, GL.GL_COLOR_BUFFER_BIT, GL.GL_NEAREST)
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.frameBuffer)
+        if scissorOn:
+            GL.glEnable(GL.GL_SCISSOR_TEST)
 
     @property
     def mouseVisible(self):
@@ -4588,6 +4981,13 @@ class Window():
 
     def _prepareFBOrender(self):
         gltools.useProgram(self._progFBOtoFrame)
+        # set every flip rather than when `outOfGamut` changes, which can be
+        # before the program exists. Ignored if `_progFBOtoFrame` has been
+        # replaced by a program without the uniform.
+        gltools.setUniformValue(
+            self._progFBOtoFrame, b'uClipOutOfGamut',
+            int(self.outOfGamut == 'clip'), unifType='int',
+            ignoreNotDefined=True)
 
     def _finishFBOrender(self):
         gltools.useProgram(None)

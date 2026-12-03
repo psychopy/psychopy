@@ -16,19 +16,7 @@ import numpy as np
 from psychopy import core, misc, colors, logging
 import psychopy.tools.colorspacetools as colortools
 import psychopy.tools.arraytools as arraytools
-import pyglet
-pyglet.options['debug_gl'] = False
-from psychopy.tools.pygletgl import (glCallList, glFinish, glGenLists, glNewList, glViewport,
-                       glMatrixMode, glLoadIdentity, glDisable, glEnable, glColorMaterial,
-                       glBlendFunc, glTranslatef, glColor4f, glRectf, glLineWidth, glBegin,
-                       GL_LINES, glVertex2d, glEndList, glClearColor, glOrtho,
-                       glDeleteLists, GL_COMPILE, GL_PROJECTION, GL_MODELVIEW, glEnd,
-                       GL_DEPTH_TEST, GL_BLEND, GL_COLOR_MATERIAL, GL_FRONT_AND_BACK,
-                       GL_AMBIENT_AND_DIFFUSE, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
-                       glIsEnabled, GL_LINE_SMOOTH, GLint, GLfloat, glGetIntegerv,
-                       GL_LINE_WIDTH, glGetFloatv, GL_ALIASED_LINE_WIDTH_RANGE,
-                       GL_SMOOTH_LINE_WIDTH_RANGE, GL_SMOOTH_LINE_WIDTH_GRANULARITY,
-                       GL_POLYGON_SMOOTH)
+import psychopy.tools.opengl as GL
 
 from .fontmanager import FontManager
 from .textgrid import TextGrid
@@ -60,18 +48,18 @@ if len(font_names) == 0:
 
 def getGLInfo():
     gl_info = dict()
-    gl_info['GL_LINE_SMOOTH'] = glIsEnabled(GL_LINE_SMOOTH)
-    lwidth = GLint()
-    glGetIntegerv(GL_LINE_WIDTH, lwidth)
+    gl_info['GL_LINE_SMOOTH'] = GL.glIsEnabled(GL.GL_LINE_SMOOTH)
+    lwidth = GL.GLint()
+    GL.glGetIntegerv(GL.GL_LINE_WIDTH, lwidth)
     gl_info['GL_LINE_WIDTH'] = lwidth
-    awrange = (GLfloat * 2)(0.0, 0.0)
-    glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE, awrange)
+    awrange = (GL.GLfloat * 2)(0.0, 0.0)
+    GL.glGetFloatv(GL.GL_ALIASED_LINE_WIDTH_RANGE, awrange)
     gl_info['GL_ALIASED_LINE_WIDTH_RANGE'] = awrange[0], awrange[1]
-    swrange = (GLfloat * 2)(0.0, 0.0)
-    glGetFloatv(GL_SMOOTH_LINE_WIDTH_RANGE, swrange)
+    swrange = (GL.GLfloat * 2)(0.0, 0.0)
+    GL.glGetFloatv(GL.GL_SMOOTH_LINE_WIDTH_RANGE, swrange)
     gl_info['GL_SMOOTH_LINE_WIDTH_RANGE'] = swrange[0], swrange[1]
-    swg = GLfloat()
-    glGetFloatv(GL_SMOOTH_LINE_WIDTH_GRANULARITY, swg)
+    swg = GL.GLfloat()
+    GL.glGetFloatv(GL.GL_SMOOTH_LINE_WIDTH_GRANULARITY, swg)
     gl_info['GL_SMOOTH_LINE_WIDTH_GRANULARITY'] = swg
     return gl_info
 
@@ -970,57 +958,59 @@ class TextBox:
 
     def _te_start_gl(self):
         if not self._draw_start_dlist:
-            dl_index = glGenLists(1)
-            glNewList(dl_index, GL_COMPILE)
-            glViewport(0, 0, self._window.size[0],
-                       self._window.size[1])
-            glMatrixMode(GL_PROJECTION)
-            glLoadIdentity()
-            glOrtho(0, self._window.size[0], 0,
-                    self._window.size[1], -1, 1)
-            glMatrixMode(GL_MODELVIEW)
-            glLoadIdentity()
+            dl_index = GL.glGenLists(1)
+            GL.glNewList(dl_index, GL.GL_COMPILE)
+            GL.glViewport(0, 0, self._window.size[0],
+                          self._window.size[1])
+            GL.glMatrixMode(GL.GL_PROJECTION)
+            GL.glLoadIdentity()
+            GL.glOrtho(0, self._window.size[0], 0,
+                       self._window.size[1], -1, 1)
+            GL.glMatrixMode(GL.GL_MODELVIEW)
+            GL.glLoadIdentity()
             self._window.depthTest = False
-            glEnable(GL_BLEND)
-            glEnable(GL_COLOR_MATERIAL)
-            glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE)
-            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            GL.glEnable(GL.GL_BLEND)
+            GL.glEnable(GL.GL_COLOR_MATERIAL)
+            GL.glColorMaterial(GL.GL_FRONT_AND_BACK, GL.GL_AMBIENT_AND_DIFFUSE)
+            GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
             if self._interpolate:
-                glEnable(GL_LINE_SMOOTH)
-                glEnable(GL_POLYGON_SMOOTH)
+                GL.glEnable(GL.GL_LINE_SMOOTH)
+                GL.glEnable(GL.GL_POLYGON_SMOOTH)
             else:
-                glDisable(GL_LINE_SMOOTH)
-                glDisable(GL_POLYGON_SMOOTH)
+                GL.glDisable(GL.GL_LINE_SMOOTH)
+                GL.glDisable(GL.GL_POLYGON_SMOOTH)
             t, l = self._getTopLeftPixPos()
-            glTranslatef(t, l, 0)
-            glEndList()
+            GL.glTranslatef(t, l, 0)
+            GL.glEndList()
             self._draw_start_dlist = dl_index
-        glCallList(self._draw_start_dlist)
+        GL.glCallList(self._draw_start_dlist)
 
     def _deleteStartDL(self):
         if self._draw_start_dlist:
-            glDeleteLists(self._draw_start_dlist, 1)
+            GL.glDeleteLists(self._draw_start_dlist, 1)
             self._draw_start_dlist = None
 
     def _te_bakground_dlist(self):
         if not self._draw_te_background_dlist and (self._background_color or self._border_color):
-            dl_index = glGenLists(1)
-            glNewList(dl_index, GL_COMPILE)
+            dl_index = GL.glGenLists(1)
+            GL.glNewList(dl_index, GL.GL_COMPILE)
 
             # draw textbox_background and outline
-            border_thickness = self._border_stroke_width
             size = self._getPixelSize()
             if self._border_stroke_width is None:
                 border_thickness = 0
+            else:  # in 'pix', drawn in framebuffer pixels
+                border_thickness = \
+                    self._border_stroke_width * self._window.pixScaleFactor
             if self._background_color:
                 bcolor = self._toRGBA(self._background_color)
-                glColor4f(*bcolor)
-                glRectf(0, 0, size[0], -size[1])
+                GL.glColor4f(*bcolor)
+                GL.glRectf(0, 0, size[0], -size[1])
             if self._border_color:
-                glLineWidth(border_thickness)
+                GL.glLineWidth(border_thickness)
                 bcolor = self._toRGBA(self._border_color)
-                glColor4f(*bcolor)
-                glBegin(GL_LINES)
+                GL.glColor4f(*bcolor)
+                GL.glBegin(GL.GL_LINES)
                 x1 = 0
                 y1 = 0
                 x2, y2 = size
@@ -1028,50 +1018,50 @@ class TextBox:
                 hbthick = border_thickness // 2
                 if hbthick < 1:
                     hbthick = 1
-                glVertex2d(x1 - border_thickness, y1 + hbthick)
-                glVertex2d(x2 + border_thickness, y1 + hbthick)
-                glVertex2d(x2 + hbthick, y1)
-                glVertex2d(x2 + hbthick, -y2)
-                glVertex2d(x2 + border_thickness, -y2 - hbthick)
-                glVertex2d(x1 - border_thickness, -y2 - hbthick)
-                glVertex2d(x1 - hbthick, -y2)
-                glVertex2d(x1 - hbthick, y1)
-                glEnd()
-            glColor4f(0.0, 0.0, 0.0, 1.0)
-            glEndList()
+                GL.glVertex2d(x1 - border_thickness, y1 + hbthick)
+                GL.glVertex2d(x2 + border_thickness, y1 + hbthick)
+                GL.glVertex2d(x2 + hbthick, y1)
+                GL.glVertex2d(x2 + hbthick, -y2)
+                GL.glVertex2d(x2 + border_thickness, -y2 - hbthick)
+                GL.glVertex2d(x1 - border_thickness, -y2 - hbthick)
+                GL.glVertex2d(x1 - hbthick, -y2)
+                GL.glVertex2d(x1 - hbthick, y1)
+                GL.glEnd()
+            GL.glColor4f(0.0, 0.0, 0.0, 1.0)
+            GL.glEndList()
             self._draw_te_background_dlist = dl_index
         if (self._background_color or self._border_color):
-            glCallList(self._draw_te_background_dlist)
+            GL.glCallList(self._draw_te_background_dlist)
 
     def _deleteBackgroundDL(self):
         if self._draw_te_background_dlist:
-            glDeleteLists(self._draw_te_background_dlist, 1)
+            GL.glDeleteLists(self._draw_te_background_dlist, 1)
             self._draw_te_background_dlist = None
 
     def _te_end_gl(self):
         if not self._draw_end_dlist:
-            dl_index = glGenLists(1)
-            glNewList(dl_index, GL_COMPILE)
+            dl_index = GL.glGenLists(1)
+            GL.glNewList(dl_index, GL.GL_COMPILE)
 
             rgb = self._window.rgb
             rgb = TextBox._toRGBA2(
                 rgb, 1, self._window.colorSpace, self._window)
-            glClearColor(rgb[0], rgb[1], rgb[2], 1.0)
-            glViewport(0, 0, int(self._window.size[0]), int(
+            GL.glClearColor(rgb[0], rgb[1], rgb[2], 1.0)
+            GL.glViewport(0, 0, int(self._window.size[0]), int(
                 self._window.size[1]))
-            glMatrixMode(GL_PROJECTION)  # Reset The Projection Matrix
-            glLoadIdentity()
-            glOrtho(-1, 1, -1, 1, -1, 1)
-            glMatrixMode(GL_MODELVIEW)  # Reset The Projection Matrix
-            glLoadIdentity()
+            GL.glMatrixMode(GL.GL_PROJECTION)  # Reset The Projection Matrix
+            GL.glLoadIdentity()
+            GL.glOrtho(-1, 1, -1, 1, -1, 1)
+            GL.glMatrixMode(GL.GL_MODELVIEW)  # Reset The Projection Matrix
+            GL.glLoadIdentity()
 
-            glEndList()
+            GL.glEndList()
             self._draw_end_dlist = dl_index
-        glCallList(self._draw_end_dlist)
+        GL.glCallList(self._draw_end_dlist)
 
     def _deleteEndDL(self):
         if self._draw_end_dlist:
-            glDeleteLists(self._draw_end_dlist, 1)
+            GL.glDeleteLists(self._draw_end_dlist, 1)
             self._draw_end_dlist = None
 
     @staticmethod
@@ -1089,12 +1079,18 @@ class TextBox:
         if not isinstance(xy[0], numbers.Number) or not isinstance(xy[1], numbers.Number):
             return ValueError("TextBox: coord variables must only contain numbers. Invalid: %s" % (str(xy)))
 
+        # `TextBox` draws in framebuffer pixels, which 'pix' units (and so 'deg'
+        # and 'cm', which are converted through them) are bigger than on high
+        # DPI (e.g. Retina) displays
+        scale = window.pixScaleFactor
         if units in ('pix', 'pixs'):
-            return xy
+            return xy[0] * scale, xy[1] * scale
         if units in ['deg', 'degs']:
-            return misc.deg2pix(xy[0], window.monitor), misc.deg2pix(xy[1], window.monitor)
+            return (misc.deg2pix(xy[0], window.monitor) * scale,
+                    misc.deg2pix(xy[1], window.monitor) * scale)
         if units in ['cm']:
-            return misc.cm2pix(xy[0], window.monitor), misc.cm2pix(xy[1], window.monitor)
+            return (misc.cm2pix(xy[0], window.monitor) * scale,
+                    misc.cm2pix(xy[1], window.monitor) * scale)
         if units in ['norm']:
             # -1.0 to 1.0
             if xy[0] <= 1.0 and xy[0] >= -1.0 and xy[1] <= 1.0 and xy[1] >= -1.0:
@@ -1126,12 +1122,16 @@ class TextBox:
         if is_position:
             # convert to psychopy pix, origin is center of monitor.
             x, y = int(x - ww / 2), int(y - wh / 2)
+        # the inverse of `_toPix`, from framebuffer pixels
+        scale = window.pixScaleFactor
         if units in ('pix', 'pixs'):
-            return x, y
+            return x / scale, y / scale
         if units in ['deg', 'degs']:
-            return misc.pix2deg(x, window.monitor), misc.deg2pix(y, window.monitor)
+            return (misc.pix2deg(x / scale, window.monitor),
+                    misc.pix2deg(y / scale, window.monitor))
         if units in ['cm']:
-            return misc.pix2cm(x, window.monitor), misc.cm2pix(y, window.monitor)
+            return (misc.pix2cm(x / scale, window.monitor),
+                    misc.pix2cm(y / scale, window.monitor))
         if units in ['norm']:
             return x / ww * 2.0, y / wh * 2.0
 
@@ -1222,15 +1222,17 @@ class TextBox:
         return [int(x) for x in self._toPix(self._size, self._units, self._window)]
 
     def _setSize(self, pix_sz):
+        # `pix_sz` is in framebuffer pixels (see `_toPix`)
         units = self._units
+        scale = self._window.pixScaleFactor
         if units in ('pix', 'pixs'):
-            self._size = list(pix_sz)
+            self._size = [v / scale for v in pix_sz]
         if units in ['deg', 'degs']:
-            self._size = misc.pix2deg(pix_sz[0], self._window.monitor), misc.pix2deg(
-                pix_sz[1], self._window.monitor)
+            self._size = misc.pix2deg(pix_sz[0] / scale, self._window.monitor), misc.pix2deg(
+                pix_sz[1] / scale, self._window.monitor)
         if units in ['cm']:
-            self._size = misc.pix2cm(pix_sz[0], self._window.monitor), misc.pix2cm(
-                pix_sz[1], self._window.monitor)
+            self._size = misc.pix2cm(pix_sz[0] / scale, self._window.monitor), misc.pix2cm(
+                pix_sz[1] / scale, self._window.monitor)
         if units in ['norm']:
             pw, ph = pix_sz
             dw, dh = self._window.size
@@ -1249,11 +1251,11 @@ class TextBox:
             line_spacing_height = self._line_spacing
 
             if line_spacing_units == 'ratio':
-                # run though _toPix to validate line_spacing value type only
-                r = self._toPix(line_spacing_height, 'pix', self._window)[0]
-                return int(max_size[1] * r)
+                return int(max_size[1] * float(line_spacing_height))
 
-            return self._toPix(line_spacing_height, line_spacing_units, self._window)
+            # the vertical spacing, in framebuffer pixels
+            return int(self._toPix(
+                line_spacing_height, line_spacing_units, self._window)[1])
         return 0
 
     def _getTopLeftPixPos(self):

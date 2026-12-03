@@ -97,6 +97,7 @@ class SettingsComponent:
             ),
             backgroundImg="", backgroundFit="none",
             blendMode='avg',
+            outOfGamut='noise',
             sortColumns="time", colPriority={'thisRow.t': "priority.CRITICAL", 'expName': "priority.LOW"},
             saveXLSXFile=False, saveCSVFile=False, saveHDF5File=False,
             saveWideCSVFile=True, savePsydatFile=True,
@@ -245,6 +246,7 @@ class SettingsComponent:
             "Units",
             "color",
             "blendMode",
+            "outOfGamut",
             "colorSpace",
             "backgroundImg",
             "backgroundFit",
@@ -333,6 +335,25 @@ class SettingsComponent:
             hint=_translate("Should new stimuli be added or averaged with "
                             "the stimuli that have been drawn already"),
             label=_translate("Blend mode"), categ='Screen')
+        self.params['outOfGamut'] = Param(
+            outOfGamut, valType='str', inputType="choice",
+            allowedVals=['noise', 'clip'],
+            allowedLabels=[_translate("noise"), _translate("clip")],
+            hint=_translate(
+                "How should pixels whose color is outside the range the screen "
+                "can display be shown? 'noise' shows them as red (too high) or "
+                "blue (too low) noise, so that it's obvious when stimuli can't "
+                "be displayed as specified, 'clip' shows them as the nearest "
+                "color which can be displayed. Not used online."
+            ),
+            label=_translate("Out of gamut colors"), categ='Screen')
+        self.depends.append({
+            'dependsOn': "blendMode",  # if...
+            'condition': "=='nofbo'",  # matches...
+            'param': "outOfGamut",  # then...
+            'true': "hide",  # should...
+            'false': "show",  # otherwise...
+        })
         self.params['measureFrameRate'] = Param(
             measureFrameRate, valType="bool", inputType="bool", categ="Screen",
             label=_translate("Measure frame rate?"),
@@ -1366,7 +1387,7 @@ class SettingsComponent:
             alert(code=4560, strFields={'eyetracker': self.params['eyetracker'].val})
             # alert user if there's no monitor config
             if self.params['Monitor'].val in ["", None, "None"]:
-                alert(code=4545)
+                alert(code=4545, obj=self)
             # write opening comment
             code = (
                 "# setup eyetracking\n"
@@ -1378,12 +1399,12 @@ class SettingsComponent:
                 backend = knownEyetrackerBackends[self.params['eyetracker'].val]
                 # alert user if they need fullscreen and don't have it
                 if backend.needsFullscreen and not self.params['Full-screen window'].val:
-                    alert(code=4540)
+                    alert(code=4540, obj=self)
                 # alert user if they need calibration and don't have it
                 if backend.needsCalibration and not any(
                     isinstance(rt, EyetrackerCalibrationRoutine) for rt in self.exp.flow
                 ):
-                    alert(code=4510, strFields={'eyetracker': self.params['eyetracker'].val})
+                    alert(code=4510, obj=self, strFields={'eyetracker': self.params['eyetracker'].val})
                 # write code
                 backend.writeDeviceCode(inits, buff)
             # otherwise, do it the old fashioned way
@@ -1591,7 +1612,7 @@ class SettingsComponent:
                 buff.writeIndentedLines(code % inits)
         
         if self.needIoHub and self.params['useLegacyKeyboard'] and self.params['keyboardBackend'] == 'PsychToolbox':
-            alert(code=4550)
+            alert(code=4550, obj=self)
 
         # Add keyboard and experiment handler filename to ioConfig
         if self.needIoHub:
@@ -1600,7 +1621,7 @@ class SettingsComponent:
                 "# Setup iohub keyboard\n"
                 "ioConfig['Keyboard'] = dict(use_keymap='psychopy')\n"
                 "# Setup iohub experiment\n"
-                "ioConfig['Experiment'] = dict(filename=thisExp.dataFileName)\n"
+                "ioConfig['Experiment'] = dict(filename=thisExp.dataFileName if thisExp is not None else '')\n"
             )
             buff.writeIndentedLines(code % inits)
 
@@ -1625,7 +1646,7 @@ class SettingsComponent:
             code = (
                 f"'experiment_code': %(expName)s,\n"  # noqa: F541
                 "'session_code': ioSession,\n"
-                "'datastore_name': thisExp.dataFileName,\n"
+                "'datastore_name': thisExp.dataFileName if thisExp is not None else '',\n"
             )
             buff.writeIndentedLines(code % inits)
             buff.setIndentLevel(-1, relative=True)
@@ -1697,7 +1718,7 @@ class SettingsComponent:
                 pass
             else:
                 # alert if not
-                alert(4810, strFields={'deviceName': deviceName})
+                alert(4810, obj=self, strFields={'deviceName': deviceName})
 
         code = (
             "# return True if completed successfully\n"
@@ -1799,6 +1820,7 @@ class SettingsComponent:
             "        monitor=%(Monitor)s, color=%(color)s, colorSpace=%(colorSpace)s,\n"
             "        backgroundImage=%(backgroundImg)s, backgroundFit=%(backgroundFit)s,\n"
             "        blendMode=%(blendMode)s, useFBO=%(useFBO)s,\n"
+            "        outOfGamut=%(outOfGamut)s,\n"
             "        units=%(Units)s,\n"
             "        checkTiming=False  # we're going to do this ourselves in a moment\n"
             "    )\n"
@@ -1808,6 +1830,7 @@ class SettingsComponent:
             "    win.colorSpace = %(colorSpace)s\n"
             "    win.backgroundImage = %(backgroundImg)s\n"
             "    win.backgroundFit = %(backgroundFit)s\n"
+            "    win.outOfGamut = %(outOfGamut)s\n"
             "    win.units = %(Units)s\n"
         )
         buff.writeIndentedLines(code % params)

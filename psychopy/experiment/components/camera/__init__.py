@@ -8,7 +8,7 @@ from psychopy import logging
 from psychopy.experiment.components import (
     BaseComponent, BaseDeviceComponent, Param, _translate, getInitVals
 )
-from psychopy.preferences import prefs
+from psychopy.preferences import preferences, prefs
 from psychopy.experiment.components.microphone import MicrophoneDeviceBackend
 from psychopy.experiment.devices import DeviceBackend
 
@@ -32,9 +32,11 @@ class CameraComponent(BaseDeviceComponent):
     version = "2022.2.0"
     iconFile = Path(__file__).parent / 'webcam.png'
     iconSVG = Path(__file__).parent / 'CameraComponent.svg'
-    tooltip = _translate('Webcam: Record video from a webcam.')
+    tooltip = _translate("Record video from a webcam")
     beta = False
     deviceClasses = [
+        # picks between the backends below when the device is made
+        "psychopy.hardware.camera.BaseCameraDevice",
         "psychopy.hardware.camera.FFPyPlayerCameraDevice",
         "psychopy.hardware.camera.PyAVCameraDevice",
         "psychopy.hardware.camera.OpenCVCameraDevice",
@@ -379,31 +381,20 @@ class BaseCameraDeviceBackend(DeviceBackend):
 
 class CameraDeviceBackend(BaseCameraDeviceBackend):
     """
-    Camera read using FFmpeg by way of `ffpyplayer`.
+    Camera read with whichever library the `cameraLib` preference names.
+
+    This is the backend new cameras are added with. The library is looked up
+    when the device is made, so changing the preference changes it for every
+    camera added this way.
     """
     # name of this backend to display in Device Manager
-    backendLabel = "Camera (FFPyPlayer)"
+    backendLabel = "Camera"
     # class of the device which this backend corresponds to
-    deviceClass = "psychopy.hardware.camera.CameraDevice"
-
-
-class PyAVCameraDeviceBackend(BaseCameraDeviceBackend):
-    """
-    Camera read using FFmpeg by way of PyAV (the `av` package).
-
-    This uses the same underlying libraries as the `ffpyplayer` backend, but
-    binds to them directly. It is the one to use on Python versions which
-    `ffpyplayer` has no wheels for.
-    """
-    # name of this backend to display in Device Manager
-    backendLabel = "Camera (PyAV)"
-    # class of the device which this backend corresponds to
-    deviceClass = "psychopy.hardware.camera.PyAVCameraDevice"
+    deviceClass = "psychopy.hardware.camera.BaseCameraDevice"
 
 
 # register backends with Component
 CameraComponent.registerBackend(CameraDeviceBackend)
-CameraComponent.registerBackend(PyAVCameraDeviceBackend)
 
 
 if __name__ == "__main__":

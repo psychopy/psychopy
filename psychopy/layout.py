@@ -15,6 +15,8 @@ __all__ = [
     "Vertices"
 ]
 
+import weakref
+
 import numpy as np
 from .tools import monitorunittools as tools
 
@@ -86,7 +88,7 @@ class Vector:
     arrays of boolean values.
 
     """
-    def __init__(self, value, units, win):
+    def __init__(self, value, units, win=None):
         # Create a dict to cache values on access
         self._cache = {}
         # Assume invalid until validation happens
@@ -198,7 +200,7 @@ class Vector:
             return (f"<psychopy.layout.{self.__class__.__name__}: "
                     f"{np.round(self.pix, 3)}px>")
         else:
-            return "<psychopy.layout.{self.__class__.__name__}: Invalid>"
+            return f"<psychopy.layout.{self.__class__.__name__}: Invalid>"
 
     # --------------------------------------------------------------------------
     # Rich comparisons
@@ -333,7 +335,9 @@ class Vector:
         """Magnitude of vector (i.e. length of the line from vector to (0, 0)
         in pixels).
         """
-        return np.hypot3d(*self.pix)
+        if self.pix.ndim == 1:
+            return float(np.linalg.norm(self.pix))
+        return np.linalg.norm(self.pix, axis=-1)
 
     @property
     def direction(self):
@@ -363,8 +367,8 @@ class Vector:
 
         if self.dimensions == 3:
             # Angle from z-axis (z is opp, hyp(x,y) is adj)
-            if np.hypot3d(*self.pix[:2]) != 0.0:
-                u = np.hypot3d(*self.pix[:2])
+            u = float(np.hypot(self.pix[0], self.pix[1]))
+            if u != 0.0:
                 z = np.degrees(np.arctan(self.pix[2] / u))
             else:
                 z = 90.0
@@ -594,6 +598,12 @@ class Size(Vector):
         Vector.__init__(self, value, units, win)
 
 
+def _noObj():
+    """Stands in for the reference to the object `Vertices` belong to, when
+    they don't belong to one."""
+    return None
+
+
 class Vertices:
     """Class representing an array of vertices.
 
@@ -602,6 +612,10 @@ class Vertices:
     verts : ArrayLike
         Array of coordinates specifying the locations of vertices.
     obj : object or None
+        Object the vertices belong to (e.g. a stimulus), which `pos`, `size`,
+        `units` and `anchor` are taken from when not given. Only a weak
+        reference to it is kept where possible, so it must be kept alive
+        elsewhere.
     size : ArrayLike or None
         Scaling factors for vertices along each dimension.
     pos : ArrayLike or None
@@ -649,14 +663,39 @@ class Vertices:
     def __repr__(self):
         """If vertices object is printed, it will display its class and value.
         """
-        if self:
-            return (
-                f"<psychopy.layout.{self.__class__.__name__}: "
-                f"{np.round(self.base, 3)} * "
-                f"{np.round(self.obj._size.pix, 3)} + "
-                f"{np.round(self.obj._pos.pix, 3)}>")
-        else:
-            return "<psychopy.layout.{self.__class__.__name__}: Invalid>"
+        if getattr(self, "valid", True) and hasattr(self, "base"):
+            try:
+                return (
+                    f"<psychopy.layout.{self.__class__.__name__}: "
+                    f"{np.round(self.base, 3)} * "
+                    f"{np.round(self.size.pix, 3)} + "
+                    f"{np.round(self.pos.pix, 3)}>")
+            except (AttributeError, AssertionError):
+                pass
+        return f"<psychopy.layout.{self.__class__.__name__}: Invalid>"
+
+    @property
+    def obj(self):
+        """Object the vertices belong to, or `None` if there isn't one or it
+        has since been deleted.
+
+        Objects usually hold their own vertices, so a strong reference back to
+        them would form a reference cycle, keeping deleted stimuli (and their
+        textures etc.) alive until the cyclic garbage collector happens to run,
+        see https://github.com/psychopy/psychopy/issues/7459. Objects which
+        can't be weakly referenced are held strongly instead.
+        """
+        return self._objRef()
+
+    @obj.setter
+    def obj(self, value):
+        if value is None:
+            self._objRef = _noObj
+            return
+        try:
+            self._objRef = weakref.ref(value)
+        except TypeError:  # not weakly referenceable
+            self._objRef = lambda: value
 
     @property
     def pos(self):

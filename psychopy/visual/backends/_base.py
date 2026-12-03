@@ -19,8 +19,10 @@ from abc import ABC, abstractmethod
 
 import numpy as np
 from psychopy import logging
+from psychopy.clock import getTime
 from psychopy.tools.attributetools import attributeSetter
 from .. import globalVars
+from ._events import WindowEvent
 
 
 def closeOnInitError(init):
@@ -70,7 +72,7 @@ class BaseBackend(ABC):
 
     """
     # define GL here as a class attribute that includes all the opengl funcs
-    # e.g. GL = pyglet.gl
+    # e.g. GL = psychopy.tools.opengl
 
     # define the name of the backend, used to register the name to use when
     # specifying `winType`
@@ -227,6 +229,38 @@ class BaseBackend(ABC):
         if self._onResizeCallback is not None:
             self._onResizeCallback(self.win, width, height)
 
+    def _updateWindowSizes(self, clientSize, frameBufferSize):
+        """Record new sizes of the window and its framebuffer.
+
+        Backends call this when the window is resized or goes to or from
+        fullscreen, and when its framebuffer changes size without the window
+        doing so (as on moving to a display with a different pixel density).
+        The viewport is left for the backend to set, in this window's context.
+
+        Parameters
+        ----------
+        clientSize : ArrayLike
+            Size `(w, h)` of the window in window coordinates.
+        frameBufferSize : ArrayLike
+            Size `(w, h)` of the framebuffer in pixels.
+
+        Returns
+        -------
+        bool
+            `True` if the sizes were updated, `False` if they were ignored for
+            being empty, as they are while a window is minimized.
+
+        """
+        if 0 in tuple(clientSize) or 0 in tuple(frameBufferSize):
+            return False
+
+        self.win.clientSize[:] = clientSize
+        self._frameBufferSize[:] = frameBufferSize
+        # the scale factor is the ratio of these, so is worked out again
+        self.win._contentScaleFactor = None
+
+        return True
+
     def onMove(self, posX, posY):
         """A method called when the window is moved by the user.
 
@@ -298,6 +332,46 @@ class BaseBackend(ABC):
         think about it!
         """
         self.__dict__['win'] = weakref.ref(win)
+
+    @property
+    def _listening(self):
+        """`True` if anything is listening for this window's input events (see
+        `Window.addEventListener`), so backends can skip describing them when
+        nothing is.
+        """
+        return bool(getattr(self.win, '_eventListeners', None))
+
+    def _dispatchEvent(self, eventType, winPos=None, **kwargs):
+        """Pass an input event to the window's listeners, see
+        `Window.addEventListener`.
+
+        Parameters
+        ----------
+        eventType : str
+            Type of event, one of the constants in `_events`.
+        winPos : ArrayLike, callable or None
+            Mouse position in window coordinates, as the backend's events give
+            it, or a function returning it (so it is only got if something is
+            listening). This is given to listeners in 'pix' units from the
+            center of the window.
+        **kwargs
+            Other fields of the `WindowEvent`.
+
+        """
+        if not self._listening:
+            return
+
+        win = self.win
+        pos = None
+        if winPos is not None:
+            if callable(winPos):
+                winPos = winPos()
+            pos = tuple(
+                float(v) for v in
+                self._windowCoordsToPix(winPos) / win.pixScaleFactor)
+
+        win._dispatchWindowEvent(
+            WindowEvent(eventType, getTime(), pos=pos, **kwargs))
 
     @property
     def autoLog(self):

@@ -15,6 +15,7 @@ and initialize an instance using the attributes of the Window.
 
 import sys
 import os
+from contextlib import contextmanager
 import platform
 import numpy as np
 
@@ -27,24 +28,32 @@ from psychopy.tools import systemtools
 from .gamma import setGamma, setGammaRamp, getGammaRamp, getGammaRampSize
 from .. import globalVars
 from ._base import BaseBackend, closeOnInitError
+from . import _events
 
 import pyglet
 import pyglet.window as pyglet_window
 import pyglet.window.mouse as pyglet_mouse
-# Ensure setting pyglet.options['debug_gl'] to False is done prior to any
-# other calls to pyglet or pyglet submodules, otherwise it may not get picked
-# up by the pyglet GL engine and have no effect.
-# Shaders will work but require OpenGL2.0 drivers AND PyOpenGL3.0+
-pyglet.options['debug_gl'] = False
-import psychopy.tools.pygletgl as GL
+import psychopy.tools.opengl as GL
+
+# Pyglet's GLX contexts (via XWayland) can't be current on the same thread as
+# the EGL contexts GLFW creates under Wayland, and importing `pygletgl` makes
+# one current
+_glfwBackend = sys.modules.get('psychopy.visual.backends.glfwbackend')
+if (_glfwBackend is not None and _glfwBackend._isWayland() and
+        _glfwBackend._shadowWindow is not None):
+    raise RuntimeError(
+        "Pyglet windows can't be used alongside GLFW windows under Wayland. "
+        "Use one window type, or set the environment variable "
+        "`PYGLFW_LIBRARY_VARIANT=x11` (before importing PsychoPy) to use GLFW "
+        "through XWayland.")
+
+import psychopy.tools.pygletgl as pygletgl  # pyglet windows with legacy contexts
 
 # `pyglet.canvas` was renamed `pyglet.display` in pyglet 2.1
 if pyglet.version < '2.1':
     import pyglet.canvas as pyglet_display
 else:
     import pyglet.display as pyglet_display
-
-retinaContext = None  # it will be set to an actual context if needed
 
 # get the default display
 if pyglet.version < '1.4':
@@ -88,9 +97,56 @@ _PYGLET_MOUSE_BUTTONS_ = {
     pyglet_mouse.RIGHT: mouse.MOUSE_BUTTON_RIGHT
 }
 
+# names of mouse buttons in events passed to window listeners
+_PYGLET_BUTTON_NAMES_ = {
+    pyglet_mouse.LEFT: 'left',
+    pyglet_mouse.MIDDLE: 'middle',
+    pyglet_mouse.RIGHT: 'right',
+    getattr(pyglet_mouse, 'MOUSE4', 8): 'back',
+    getattr(pyglet_mouse, 'MOUSE5', 16): 'forward'
+}
+
+
+def _pygletButtonNames(buttons):
+    """Names of the buttons in a pyglet button bitmask."""
+    return frozenset(
+        name for button, name in _PYGLET_BUTTON_NAMES_.items()
+        if buttons & button)
+
 
 if sys.platform == 'darwin':
     from . import _macos
+
+
+def _handlePaintWhileQueuing():
+    """Have pyglet handle `WM_PAINT` even for windows which aren't dispatching
+    events, on Windows.
+
+    `dispatch_events()` on one window takes messages for every window of the
+    thread. Those for other windows are queued until they dispatch their own,
+    and Windows is told they were handled. But a window's `WM_PAINT` is sent
+    until it's validated, which only pyglet's handler does (by leaving it to
+    `DefWindowProc`), so with another window to paint, `dispatch_events()`
+    takes `WM_PAINT` for it forever and never returns. Messages in
+    `_priority_events` are always handled, and the handler for `WM_PAINT`
+    queues the `on_expose` event for the window to dispatch itself.
+    """
+    if sys.platform != 'win32':
+        return
+    try:
+        from pyglet.window import win32 as pygletWin32
+        from pyglet.libs.win32 import constants as win32Constants
+        priorityEvents = pygletWin32._priority_events
+        if win32Constants.WM_PAINT not in priorityEvents:
+            priorityEvents.append(win32Constants.WM_PAINT)
+    except (ImportError, AttributeError) as err:
+        logging.debug(
+            "Unable to have pyglet handle WM_PAINT while queuing events, so "
+            "dispatching events with more than one window open may hang: "
+            "{}".format(err))
+
+
+_handlePaintWhileQueuing()
 
 
 class PygletBackend(BaseBackend):
@@ -146,6 +202,9 @@ class PygletBackend(BaseBackend):
         # macOS only, set once the window is created
         self._displayLinkMacOS = None
         self._appNapActivityMacOS = None
+        # this window's own context on high DPI (e.g. Retina) displays, to get
+        # the size of its framebuffer from
+        self._retinaContext = None
 
         vsync = 0
 
@@ -199,6 +258,12 @@ class PygletBackend(BaseBackend):
                     'integer greater than two. Disabling.')
                 win.multiSample = False
 
+        # with an FBO, stimuli are drawn to a multisampled FBO instead (see
+        # `Window._setupFrameBuffer()`), so the back buffer it's copied to
+        # doesn't need to be, and not every display offers one which is
+        if win.useFBO:
+            sample_buffers = aa_samples = 0
+
         skip_screen_warn = False
         if platform.system() == 'Linux':
             NoSuchDisplayException = pyglet_display.xlib.NoSuchDisplayException
@@ -227,7 +292,7 @@ class PygletBackend(BaseBackend):
                 logging.info('configured pyglet screen %i' % win.screen)
 
         # configure the window context
-        config = GL.createConfig(
+        config = pygletgl.createConfig(
             depth_size=win.depthBits,
             double_buffer=True,
             sample_buffers=sample_buffers,
@@ -261,17 +326,17 @@ class PygletBackend(BaseBackend):
 
         # create the window
         try:
-            self.winHandle = GL.Window(
+            self.winHandle = pygletgl.Window(
                 width=w, height=h,
                 caption="PsychoPy",
                 fullscreen=win._isFullScr,
                 config=config,
                 screen=thisScreen,
                 style=style)
-        except GL.ContextException:
+        except pygletgl.ContextException:
             # turn off the shadow window an try again
             pyglet.options['shadow_window'] = False
-            self.winHandle = GL.Window(
+            self.winHandle = pygletgl.Window(
                 width=w, height=h,
                 caption="PsychoPy",
                 fullscreen=win._isFullScr,
@@ -305,19 +370,15 @@ class PygletBackend(BaseBackend):
             else:
                 win._hw_handle = self.winHandle._hwnd
 
-            self._frameBufferSize = win.clientSize
+            self._frameBufferSize = np.array(win.clientSize)
         elif sys.platform == 'darwin':
             if win.useRetina:
-                global retinaContext
-                retinaContext = self.winHandle.context._nscontext
-                view = retinaContext.view()
-                bounds = view.convertRectToBacking_(view.bounds()).size
-                if win.clientSize[0] == bounds.width:
+                self._retinaContext = self.winHandle.context._nscontext
+                self._frameBufferSize = np.array(self._getWindowSizes()[1])
+                if win.clientSize[0] == self._frameBufferSize[0]:
                     win.useRetina = False  # the screen is not a retina display
-                self._frameBufferSize = np.array(
-                    [int(bounds.width), int(bounds.height)])
             else:
-                self._frameBufferSize = win.clientSize
+                self._frameBufferSize = np.array(win.clientSize)
             try:
                 # python 32bit (1.4. or 1.2 pyglet)
                 win._hw_handle = self.winHandle._window.value
@@ -351,7 +412,7 @@ class PygletBackend(BaseBackend):
 
         elif sys.platform.startswith('linux'):
             win._hw_handle = self.winHandle._window
-            self._frameBufferSize = win.clientSize
+            self._frameBufferSize = np.array(win.clientSize)
 
         # check for necessary extensions, both part of OpenGL 3.0+
         if win.useFBO and not GL.gl_info.have_version(3):
@@ -374,15 +435,40 @@ class PygletBackend(BaseBackend):
         self.winHandle.setGammaRamp = setGammaRamp
         self.winHandle.getGammaRamp = getGammaRamp
         self.winHandle.set_vsync(True)
-        self.winHandle.on_text = self.onText
+        if sys.platform == 'win32' and not win._isFullScr:
+            # On Windows 8 and later, pyglet (as of 2.1) turns off vsync for
+            # windows which aren't full screen, leaving them to be synced by
+            # the DWM, but then doesn't wait for the DWM in `flip()`, so they
+            # aren't synced at all. Sync them with the swap interval instead,
+            # as the GLFW backend does.
+            self.winHandle.context.set_vsync(True)
+        # input state for events passed to window listeners, the key last
+        # pressed and still held, whether its text or motion event is still to
+        # come, and the mouse buttons held
+        self._keyHeld = None
+        self._keyAwaitingInput = False
+        self._buttonsHeld = 0
+        self.winHandle.on_text = self._onPygletText
         self.winHandle.on_move = self.onMove
         self.winHandle.on_resize = self.onResize
-        self.winHandle.on_text_motion = self.onCursorKey
+        # pyglet 2+ sets the viewport in whichever context is current before
+        # dispatching `on_resize`, which may be another window's
+        if hasattr(self.winHandle, '_on_internal_resize'):
+            self._pygletInternalResize = self.winHandle._on_internal_resize
+            self.winHandle._on_internal_resize = self._onInternalResize
+        # likewise when the window moves to a display with a different pixel
+        # density, which changes the size of the framebuffer (pyglet 2.1+)
+        if hasattr(self.winHandle, '_on_internal_scale'):
+            self._pygletInternalScale = self.winHandle._on_internal_scale
+            self.winHandle._on_internal_scale = self._onInternalScale
+        self.winHandle.on_text_motion = self._onPygletTextMotion
         self.winHandle.on_key_press = self.onKey
+        self.winHandle.on_key_release = self.onKeyRelease
         self.winHandle.on_mouse_press = self.onMouseButtonPress
         self.winHandle.on_mouse_release = self.onMouseButtonRelease
         self.winHandle.on_mouse_scroll = self.onMouseScroll
         self.winHandle.on_mouse_motion = self.onMouseMove
+        self.winHandle.on_mouse_drag = self.onMouseDrag
         self.winHandle.on_mouse_enter = self.onMouseEnter
         self.winHandle.on_mouse_leave = self.onMouseLeave
 
@@ -521,6 +607,95 @@ class PygletBackend(BaseBackend):
         for win in wins:
             win.dispatch_events()
 
+    def _getWindowSizes(self):
+        """Current sizes of the window and its framebuffer.
+
+        On high DPI (e.g. Retina) displays on macOS, the framebuffer is bigger
+        than the window. Both sizes are then got from this window's own
+        context, since the size pyglet reports for the window is in
+        framebuffer pixels or window coordinates depending on its version and
+        `pyglet.options.dpi_scaling`.
+
+        Returns
+        -------
+        tuple
+            Sizes `(w, h)` of the window in window coordinates and of the
+            framebuffer in pixels.
+
+        """
+        if self._retinaContext is None:
+            size = (int(self.winHandle.width), int(self.winHandle.height))
+            return size, size
+
+        view = self._retinaContext.view()
+        bounds = view.bounds()
+        clientSize = bounds.size
+        bufferSize = view.convertRectToBacking_(bounds).size
+
+        return ((int(clientSize.width), int(clientSize.height)),
+                (int(bufferSize.width), int(bufferSize.height)))
+
+    def _refreshSizes(self):
+        """Update the sizes of the window and its framebuffer, and make the
+        viewport cover the whole framebuffer, after either has changed size.
+
+        Returns
+        -------
+        bool
+            `True` if the sizes were updated, `False` if they were ignored for
+            being empty, as they are while a window is minimized.
+
+        """
+        if not self._updateWindowSizes(*self._getWindowSizes()):
+            return False
+
+        backWidth, backHeight = (int(v) for v in self._frameBufferSize)
+        with self._contextCurrent():
+            self.win.viewport = (0, 0, backWidth, backHeight)
+            self.win.scissor = (0, 0, backWidth, backHeight)
+
+        return True
+
+    @contextmanager
+    def _contextCurrent(self):
+        """Make this window's context current for the duration of a `with`
+        block, then make the one that was current before current again.
+
+        Window events may be dispatched while another window's context is
+        current, so handlers which change OpenGL state use this to change this
+        window's. (`win._setCurrent()` is not used for this window since events
+        may be dispatched before `win.backend` is set.)
+
+        """
+        lastCurrent = globalVars.currWindow
+        self.setCurrent()
+        try:
+            yield
+        finally:
+            if lastCurrent is not None and lastCurrent is not self and \
+                    lastCurrent is not self.win:
+                globalVars.currWindow = None  # force the switch back
+                # `currWindow` may be set to either a window or its backend
+                if hasattr(lastCurrent, 'backend'):
+                    lastCurrent._setCurrent()
+                else:
+                    lastCurrent.setCurrent()
+
+    def _onInternalScale(self, scale, dpi):
+        """Run pyglet's own handler for the window moving to a display with a
+        different pixel density (pyglet 2.1+) in this window's context, then
+        update the sizes of the window and its framebuffer."""
+        with self._contextCurrent():
+            self._pygletInternalScale(scale, dpi)
+        self._refreshSizes()
+
+    def _onInternalResize(self, width, height):
+        """Run pyglet's own resize handler (pyglet 2+) in this window's
+        context, since it sets the viewport of whichever context is current
+        before dispatching `on_resize`."""
+        with self._contextCurrent():
+            self._pygletInternalResize(width, height)
+
     def onResize(self, width, height):
         """A method that will be called if the window detects a resize event.
 
@@ -528,8 +703,19 @@ class PygletBackend(BaseBackend):
         formatted and forwarded to the user's callback function.
 
         """
-        # Call original _onResize handler
-        _onResize(width, height)
+        # `width` and `height` are in framebuffer pixels or window coordinates
+        # depending on pyglet's version and settings, so the sizes are got
+        # from the window itself
+        self._refreshSizes()
+
+        with self._contextCurrent():
+            # DEPRECATED - this is now done with matrices we compute
+            if USE_LEGACY_GL:
+                GL.glMatrixMode(GL.GL_PROJECTION)
+                GL.glLoadIdentity()
+                GL.glOrtho(-1, 1, -1, 1, -1, 1)
+                GL.glMatrixMode(GL.GL_MODELVIEW)
+                GL.glLoadIdentity()
 
         if self._onResizeCallback is not None:
             self._onResizeCallback(self.win, width, height)
@@ -537,10 +723,57 @@ class PygletBackend(BaseBackend):
     def onKey(self, evt, modifiers):
         """Check for tab key then pass all events to event package."""
         if evt is not None:
+            self._keyHeld = (evt, modifiers)
+            self._keyAwaitingInput = True
+            if self._listening:
+                self._dispatchEvent(
+                    _events.KEY_PRESS, key=_events.pygletKeyName(evt),
+                    modifiers=modifiers)
             thisKey = pyglet.window.key.symbol_string(evt).lower()
             if thisKey == 'tab':
                 self.onText('\t')
             event._onPygletKey(evt, modifiers)
+
+    def onKeyRelease(self, evt, modifiers):
+        """Event handler for key releases, which only window listeners get
+        (see `Window.addEventListener`)."""
+        if self._keyHeld is not None and self._keyHeld[0] == evt:
+            self._keyHeld = None
+        if self._listening:
+            self._dispatchEvent(
+                _events.KEY_RELEASE, key=_events.pygletKeyName(evt),
+                modifiers=modifiers)
+
+    def _dispatchKeyRepeat(self):
+        """Tell window listeners a held key repeated, if it did.
+
+        pyglet doesn't repeat key presses while a key is held, only the text or
+        cursor motion events they make, so each of those after the first is
+        taken as a repeat of the key held.
+        """
+        if self._keyAwaitingInput:  # the first, made by the press itself
+            self._keyAwaitingInput = False
+        elif self._keyHeld is not None and self._listening:
+            symbol, modifiers = self._keyHeld
+            self._dispatchEvent(
+                _events.KEY_PRESS, key=_events.pygletKeyName(symbol),
+                modifiers=modifiers, repeat=True)
+
+    def _onPygletText(self, text):
+        """Event handler for pyglet text events, which tells window listeners
+        before handling them as `onText` does.
+
+        This isn't done in `onText` since that is also called for tab key
+        presses, which pyglet doesn't send text events for.
+        """
+        self._dispatchKeyRepeat()
+        self._dispatchEvent(_events.TEXT, text=text)
+        self.onText(text)
+
+    def _onPygletTextMotion(self, motion):
+        """Event handler for pyglet text motion events, see `onCursorKey`."""
+        self._dispatchKeyRepeat()
+        self.onCursorKey(motion)
 
     def onText(self, evt):
         """Retrieve the character event(s?) for this window"""
@@ -719,21 +952,17 @@ class PygletBackend(BaseBackend):
             If `True`, resize the window to be fullscreen.
 
         """
-        self.winHandle.set_fullscreen(value)
-        self.win.clientSize[:] = (self.winHandle.width, self.winHandle.height)
-
-        # special handling for retina displays, if needed
-        global retinaContext
-        if retinaContext is not None:
-            view = retinaContext.view()
-            bounds = view.convertRectToBacking_(view.bounds()).size
-            backWidth, backHeight = (int(bounds.width), int(bounds.height))
+        if value:
+            self.winHandle.set_fullscreen(True)
         else:
-            backWidth, backHeight = self.win.clientSize
-
-        self._frameBufferSize[:] = (backWidth, backHeight)
-        self.win.viewport = (0, 0, backWidth, backHeight)
-        self.win.scissor = (0, 0, backWidth, backHeight)
+            # Return to the size the window should be when not fullscreen.
+            # Left to itself, pyglet restores the size it saved, which since
+            # pyglet 2.1 is in framebuffer pixels and so doubles the window on
+            # high DPI (e.g. Retina) displays. This size is in window
+            # coordinates.
+            width, height = (int(v) for v in self.win.windowedSize)
+            self.winHandle.set_fullscreen(False, width=width, height=height)
+        self._refreshSizes()
 
         self.win.resetEyeTransform()
 
@@ -798,7 +1027,8 @@ class PygletBackend(BaseBackend):
         try:
             cursor = _PYGLET_CURSORS_[cursorType]  # get cursor
 
-            if cursor is None:  # check supported by backend
+            # check supported by backend, pyglet's own default is `None` too
+            if cursor is None and cursorType not in ('default', 'arrow'):
                 logging.warn(
                     "Cursor type name '{}', is not supported by this backend. "
                     "Setting cursor to system default.".format(cursorType))
@@ -931,8 +1161,21 @@ class PygletBackend(BaseBackend):
         """
         pass
 
+    def _dispatchMouseButton(self, eventType, x, y, button, modifiers):
+        """Tell window listeners a mouse button was pressed or released."""
+        if eventType == _events.MOUSE_PRESS:
+            self._buttonsHeld |= button
+        else:
+            self._buttonsHeld &= ~button
+        if not self._listening:
+            return
+        self._dispatchEvent(
+            eventType, winPos=(x, y), button=_PYGLET_BUTTON_NAMES_.get(button),
+            buttons=_pygletButtonNames(self._buttonsHeld), modifiers=modifiers)
+
     def onMouseButtonPress(self, *args, **kwargs):
         """Event handler for mouse press events."""
+        self._dispatchMouseButton(_events.MOUSE_PRESS, *args)
         # don't process mouse events until ready
         mouseEventHandler = mouse.Mouse.getInstance()
         if mouseEventHandler is None:
@@ -948,6 +1191,7 @@ class PygletBackend(BaseBackend):
 
     def onMouseButtonRelease(self, *args, **kwargs):
         """Event handler for mouse press events."""
+        self._dispatchMouseButton(_events.MOUSE_RELEASE, *args)
         # don't process mouse events until ready
         mouseEventHandler = mouse.Mouse.getInstance()
         if mouseEventHandler is None:
@@ -963,6 +1207,12 @@ class PygletBackend(BaseBackend):
 
     def onMouseScroll(self, *args, **kwargs):
         """Event handler for mouse scroll events."""
+        x, y, scroll_x, scroll_y = args
+        if self._listening:
+            self._dispatchEvent(
+                _events.MOUSE_SCROLL, winPos=(x, y),
+                scroll=(scroll_x, scroll_y),
+                buttons=_pygletButtonNames(self._buttonsHeld))
         # don't process mouse events until ready
         mouseEventHandler = mouse.Mouse.getInstance()
         if mouseEventHandler is None:
@@ -970,14 +1220,32 @@ class PygletBackend(BaseBackend):
             return
 
         # register mouse position associated with event
-        x, y, scroll_x, scroll_y = args
         absTime = core.getTime()
         absPos = self._windowCoordsToPix((x, y))
         mouseEventHandler.win = self.win
-        mouseEventHandler.setMouseMotionState(absPos, absTime)
+        mouseEventHandler.setMouseScrollState(
+            absPos, (scroll_x, scroll_y), absTime)
 
     def onMouseMove(self, *args, **kwargs):
         """Event handler for mouse move events."""
+        if self._listening:
+            x, y, _, _ = args
+            self._dispatchEvent(
+                _events.MOUSE_MOTION, winPos=(x, y),
+                buttons=_pygletButtonNames(self._buttonsHeld))
+        self._setMouseMoved(*args, **kwargs)
+
+    def onMouseDrag(self, x, y, dx, dy, buttons, modifiers):
+        """Event handler for the mouse moving with a button held, which
+        pyglet reports separately from other movement."""
+        if self._listening:
+            self._dispatchEvent(
+                _events.MOUSE_MOTION, winPos=(x, y),
+                buttons=_pygletButtonNames(buttons), modifiers=modifiers)
+        self._setMouseMoved(x, y, dx, dy)
+
+    def _setMouseMoved(self, *args, **kwargs):
+        """Pass the mouse moving on to the mouse event handler."""
         # don't process mouse events until ready
         mouseEventHandler = mouse.Mouse.getInstance()
         if mouseEventHandler is None:
@@ -992,6 +1260,7 @@ class PygletBackend(BaseBackend):
 
     def onMouseEnter(self, *args, **kwargs):
         """Event called when the mouse enters the window."""
+        self._dispatchEvent(_events.MOUSE_ENTER, winPos=args)
         # don't process mouse events until ready
         mouseEventHandler = mouse.Mouse.getInstance()
         if mouseEventHandler is None:
@@ -1007,6 +1276,7 @@ class PygletBackend(BaseBackend):
 
     def onMouseLeave(self, *args, **kwargs):
         """Event called when the mouse enters the window."""
+        self._dispatchEvent(_events.MOUSE_LEAVE, winPos=args)
         # don't process mouse events until ready
         mouseEventHandler = mouse.Mouse.getInstance()
         if mouseEventHandler is None:
@@ -1067,38 +1337,3 @@ class PygletBackend(BaseBackend):
         self.winHandle._mouse_x = int(round(x * scale))
         self.winHandle._mouse_y = int(round(y * scale))
 
-
-def _onResize(width, height):
-    """A default resize event handler.
-
-    This default handler updates the GL viewport to cover the entire
-    window and sets the ``GL_PROJECTION`` matrix to be orthogonal in
-    window space.  The bottom-left corner is (0, 0) and the top-right
-    corner is the width and height of the :class:`~psychopy.visual.Window`
-    in pixels.
-
-    Override this event handler with your own to create another
-    projection, for example in perspective.
-    """
-    global retinaContext
-
-    if height == 0:
-        height = 1
-
-    if retinaContext is not None:
-        view = retinaContext.view()
-        bounds = view.convertRectToBacking_(view.bounds()).size
-        back_width, back_height = (int(bounds.width), int(bounds.height))
-    else:
-        back_width, back_height = width, height
-
-    GL.glViewport(0, 0, back_width, back_height)
-
-    # DEPRECATED - this is now done with matrices we compute
-    if USE_LEGACY_GL:
-        GL.glMatrixMode(GL.GL_PROJECTION)
-        GL.glLoadIdentity()
-        GL.glOrtho(-1, 1, -1, 1, -1, 1)
-        # GL.gluPerspective(90, 1.0 * width / height, 0.1, 100.0)
-        GL.glMatrixMode(GL.GL_MODELVIEW)
-        GL.glLoadIdentity()

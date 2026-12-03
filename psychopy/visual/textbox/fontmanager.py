@@ -17,9 +17,7 @@ from freetype import Face, FT_LOAD_RENDER, FT_LOAD_FORCE_AUTOHINT, FT_Exception
                                                      
 from .textureatlas import TextureAtlas
 
-from psychopy.tools.pygletgl import (glGenLists, glNewList, GL_COMPILE, GL_QUADS,
-                       glBegin, glTexCoord2f, glVertex2f, glEnd,
-                       glEndList, glTranslatef)
+import psychopy.tools.opengl as GL
 
 #  OS Font paths
 _X11FontDirectories = [
@@ -509,7 +507,7 @@ class MonospaceFontAtlas:
         #max_tile_height = self.max_tile_height
         display_lists_for_chars = {}
 
-        base = glGenLists(glyph_count)
+        base = GL.glGenLists(glyph_count)
         for i, (charcode, glyph) in enumerate(self.charcode2glyph.items()):
             dl_index = base + i
             uchar = self.charcode2unichr[charcode]
@@ -522,21 +520,21 @@ class MonospaceFontAtlas:
             gy2 = gy2/float(self.atlas.height)
             glyph['texcoords'] = [gx1, gy1, gx2, gy2]
 
-            glNewList(dl_index, GL_COMPILE)
+            GL.glNewList(dl_index, GL.GL_COMPILE)
             if uchar not in ['\t', '\n']:
-                glBegin(GL_QUADS)
+                GL.glBegin(GL.GL_QUADS)
                 x1 = glyph['offset'][0]
                 x2 = x1 + glyph['size'][0]
                 y1 = (self.max_ascender - glyph['offset'][1])
                 y2 = y1 + glyph['size'][1]
 
-                glTexCoord2f(gx1, gy2), glVertex2f(x1, -y2)
-                glTexCoord2f(gx1, gy1), glVertex2f(x1, -y1)
-                glTexCoord2f(gx2, gy1), glVertex2f(x2, -y1)
-                glTexCoord2f(gx2, gy2), glVertex2f(x2, -y2)
-                glEnd()
-                glTranslatef(max_tile_width, 0, 0)
-            glEndList()
+                GL.glTexCoord2f(gx1, gy2), GL.glVertex2f(x1, -y2)
+                GL.glTexCoord2f(gx1, gy1), GL.glVertex2f(x1, -y1)
+                GL.glTexCoord2f(gx2, gy1), GL.glVertex2f(x2, -y1)
+                GL.glTexCoord2f(gx2, gy2), GL.glVertex2f(x2, -y2)
+                GL.glEnd()
+                GL.glTranslatef(max_tile_width, 0, 0)
+            GL.glEndList()
 
             display_lists_for_chars[charcode] = dl_index
 

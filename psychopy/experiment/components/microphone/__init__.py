@@ -29,8 +29,7 @@ class MicrophoneComponent(BaseDeviceComponent):
     version = "2021.2.0"
     iconFile = Path(__file__).parent / 'microphone.png'
     iconSVG = Path(__file__).parent / 'MicrophoneComponent.svg'
-    tooltip = _translate('Microphone: basic sound capture (fixed onset & '
-                         'duration), okay for spoken words')
+    tooltip = _translate("Record audio from a microphone")
 
     # dict of available transcribers (plugins can add entries to this)
     localTranscribers = {
@@ -286,8 +285,8 @@ class MicrophoneComponent(BaseDeviceComponent):
     def writeStartCodeJS(self, buff):
         inits = getInitVals(self.params)
         code = (
-            "// Define folder to store recordings from %(name)s"
-            "%(name)sRecFolder = filename + '_%(name)s_recorded"
+            "// Define folder to store recordings from %(name)s\n"
+            "%(name)sRecFolder = filename + '_%(name)s_recorded';\n"
         )
         buff.writeIndentedLines(code % inits)
 
@@ -340,7 +339,7 @@ class MicrophoneComponent(BaseDeviceComponent):
         inits = getInitVals(self.params)
         # Alert user if non-default value is selected for device
         if inits['deviceLabel'].val not in (None, "", 'None'):
-            alert(5055, strFields={'name': inits['name'].val})
+            alert(5055, obj=self, strFields={'name': inits['name'].val})
         # Write code
         code = (
             "%(name)s = new sound.Microphone({\n"
@@ -398,28 +397,29 @@ class MicrophoneComponent(BaseDeviceComponent):
         inits = getInitVals(self.params)
         inits['routine'] = self.parentName
         # Start the recording
-        self.writeStartTestCodeJS(buff)
-        code = (
+        indented = self.writeStartTestCodeJS(buff)
+        if indented:
+            code = (
                 "await %(name)s.start();\n"
-        )
-        buff.writeIndentedLines(code % inits)
-        buff.setIndentLevel(-1, relative=True)
-        code = (
-            "}"
-        )
-        buff.writeIndentedLines(code % inits)
+            )
+            buff.writeIndentedLines(code % inits)
+            for _ in range(indented):
+                buff.setIndentLevel(-1, relative=True)
+                buff.writeIndentedLines("}\n")
         if self.params['stopVal'].val not in ['', None, -1, 'None']:
             # Stop the recording
-            self.writeStopTestCodeJS(buff)
-            code = (
+            indented = self.writeStopTestCodeJS(buff)
+            if indented:
+                code = (
+                    "// pause while status is STARTED, then mark FINISHED for routine end\n"
+                    "%(name)s.status = PsychoJS.Status.STARTED;\n"
                     "%(name)s.pause();\n"
-            )
-            buff.writeIndentedLines(code % inits)
-            buff.setIndentLevel(-1, relative=True)
-            code = (
-                "}"
-            )
-            buff.writeIndentedLines(code % inits)
+                    "%(name)s.status = PsychoJS.Status.FINISHED;\n"
+                )
+                buff.writeIndentedLines(code % inits)
+                for _ in range(indented):
+                    buff.setIndentLevel(-1, relative=True)
+                    buff.writeIndentedLines("}\n")
 
     def writeRoutineEndCode(self, buff):
         inits = getInitVals(self.params)
@@ -437,7 +437,7 @@ class MicrophoneComponent(BaseDeviceComponent):
         if inits['transcribe'].val:
             if  self.params['transcribeBackend'].val not in self.localTranscribers.values():
                 default = list(self.localTranscribers.values())[0]
-                alert(4610, strFields={"transcriber": inits['transcribeBackend'].val, "default": default})
+                alert(4610, obj=self, strFields={"transcriber": inits['transcribeBackend'].val, "default": default})
         # Store recordings from this routine
         code = (
             "# tell mic to keep hold of current recording in %(name)s.clips and transcript (if applicable) in %(name)s.scripts\n"
@@ -508,12 +508,16 @@ class MicrophoneComponent(BaseDeviceComponent):
         # Warn user if their transcriber won't work online
         if inits['transcribe'].val and inits['transcribeBackend'].val not in self.onlineTranscribers.values():
             default = list(self.onlineTranscribers.values())[0]
-            alert(4605, strFields={"transcriber": inits['transcribeBackend'].val, "default": default})
+            alert(4605, obj=self, strFields={"transcriber": inits['transcribeBackend'].val, "default": default})
 
         # Write base end routine code
         BaseComponent.writeRoutineEndCodeJS(self, buff)
         # Store recordings from this routine
         code = (
+            "// ensure status allows stop() when %(name)s finished during the routine\n"
+            "if (%(name)s.status === PsychoJS.Status.FINISHED) {\n"
+            "  %(name)s.status = PsychoJS.Status.PAUSED;\n"
+            "}\n"
             "// stop the microphone (make the audio data ready for upload)\n"
             "await %(name)s.stop();\n"
             "// construct a filename for this recording\n"

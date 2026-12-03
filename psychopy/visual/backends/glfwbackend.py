@@ -28,24 +28,15 @@ from .gamma import (
     createLinearRamp, defaultGammaErrorPolicy, raise_msg, warn_msg)
 from .. import globalVars
 from ._base import BaseBackend, closeOnInitError
+from . import _events
 
 if sys.platform == 'darwin':
     from . import _macos
 
-import pyglet
-# Ensure setting pyglet.options['debug_gl'] to False is done prior to any
-# other calls to pyglet or pyglet submodules, otherwise it may not get picked
-# up by the pyglet GL engine and have no effect.
-pyglet.options['debug_gl'] = False
-# Pyglet is used as the OpenGL loader for the whole library, through the module
-# PsychoPy uses to support legacy OpenGL with all versions of pyglet
-import psychopy.tools.pygletgl as GL
+import psychopy.tools.opengl as GL
 
 USE_LEGACY_GL = GL.USE_LEGACY_GL
 
-# On Linux, `psychopy/__init__.py` selects the X11 build of GLFW by default
-# since Pyglet's GLX contexts can't be mixed with the EGL ones GLFW uses under
-# Wayland.
 import glfw
 
 # GLFW may have already been initialized elsewhere (e.g., the GLFW joystick
@@ -64,11 +55,20 @@ def _isWayland():
         glfw.get_platform() == glfw.PLATFORM_WAYLAND
 
 
-if _isWayland():
-    logging.warning(
-        "GLFW is using Wayland, which may fail to create windows since Pyglet "
-        "uses GLX for OpenGL. Set the environment variable "
-        "`PYGLFW_LIBRARY_VARIANT=x11` to use X11 instead.")
+def _checkContextAPI():
+    """Raise an error if GLFW windows can't be used alongside pyglet windows.
+
+    Under Wayland GLFW creates EGL contexts, while pyglet creates GLX ones (via
+    XWayland). Contexts of both can't be current on the same thread, and pyglet
+    keeps one current from when its backend is imported.
+
+    """
+    if _isWayland() and 'psychopy.tools.pygletgl' in sys.modules:
+        raise RuntimeError(
+            "GLFW windows can't be used alongside pyglet windows under "
+            "Wayland. Use one window type, or set the environment variable "
+            "`PYGLFW_LIBRARY_VARIANT=x11` (before importing PsychoPy) to use "
+            "GLFW through XWayland.")
 
 
 _shadowWindow = None  # hidden window all GLFW windows share OpenGL objects with
@@ -132,6 +132,15 @@ _GLFW_MOUSE_BUTTONS_ = {
     glfw.MOUSE_BUTTON_LEFT: mouse.MOUSE_BUTTON_LEFT,
     glfw.MOUSE_BUTTON_MIDDLE: mouse.MOUSE_BUTTON_MIDDLE,
     glfw.MOUSE_BUTTON_RIGHT: mouse.MOUSE_BUTTON_RIGHT
+}
+
+# names of mouse buttons in events passed to window listeners
+_GLFW_BUTTON_NAMES_ = {
+    glfw.MOUSE_BUTTON_LEFT: 'left',
+    glfw.MOUSE_BUTTON_MIDDLE: 'middle',
+    glfw.MOUSE_BUTTON_RIGHT: 'right',
+    glfw.MOUSE_BUTTON_4: 'back',
+    glfw.MOUSE_BUTTON_5: 'forward'
 }
 
 # Keys which are passed to editable stimuli as cursor motions, these use the
@@ -339,9 +348,8 @@ class GLFWBackend(BaseBackend):
     """GLFW (Graphics Library Framework) backend class.
 
     GLFW backend using the `glfw` (pyGLFW) ctypes library to access the GLFW3
-    API (https://www.glfw.org/). Pyglet is used as the OpenGL loader so it must
-    also be installed. This backend can be used in place of the Pyglet backend
-    by passing `winType='glfw'` to :class:`~psychopy.visual.Window`.
+    API (https://www.glfw.org/). This backend can be used in place of the Pyglet
+    backend by passing `winType='glfw'` to :class:`~psychopy.visual.Window`.
 
     Every window shares a context with a hidden 'shadow' window, like Pyglet.
     This allows data (textures, array buffers, etc.) to be shared across
@@ -373,6 +381,8 @@ class GLFWBackend(BaseBackend):
         * `stencilBits` (`int`) Framebuffer (back buffer) stencil bits.
         * `refreshHz` (`int`) Refresh rate to request for full screen windows.
           If not specified, the current refresh rate of the display is used.
+          Ignored on macOS, where full screen windows keep the display's
+          current mode (changing it would also change its resolution).
         * `swapInterval` (`int`) Swap interval for the OpenGL context.
 
     Examples
@@ -392,6 +402,7 @@ class GLFWBackend(BaseBackend):
     @closeOnInitError
     def __init__(self, win, backendConf=None):
         BaseBackend.__init__(self, win)  # sets up self.win=win as weakref
+        _checkContextAPI()
 
         # if `None`, change to `dict` to extract options
         backendConf = backendConf if backendConf is not None else {}
@@ -460,6 +471,12 @@ class GLFWBackend(BaseBackend):
                     'integer greater than two. Disabling.')
                 win.multiSample = False
 
+        # with an FBO, stimuli are drawn to a multisampled FBO instead (see
+        # `Window._setupFrameBuffer()`), so the back buffer it's copied to
+        # doesn't need to be, and not every display offers one which is
+        if win.useFBO:
+            msaaSamples = 0
+
         # full screen windows use the current video mode of the display unless
         # a refresh rate is explicitly requested
         if win._isFullScr:
@@ -467,6 +484,16 @@ class GLFWBackend(BaseBackend):
             useMonitor = self._monitor
             refreshHz = int(
                 backendConf.get('refreshHz', nativeVidmode.refresh_rate))
+            if sys.platform == 'darwin':
+                # see `_fullScrMacOS`, the display's mode is kept as it is
+                if refreshHz != nativeVidmode.refresh_rate:
+                    logging.warning(
+                        "Ignoring `refreshHz={}`, full screen windows on "
+                        "macOS use the display's current refresh rate "
+                        "({} Hz).".format(
+                            refreshHz, nativeVidmode.refresh_rate))
+                useMonitor = None
+                refreshHz = glfw.DONT_CARE
         else:
             useMonitor = None
             refreshHz = glfw.DONT_CARE
@@ -486,7 +513,9 @@ class GLFWBackend(BaseBackend):
         # window appearance and behaviour hints
         glfw.window_hint(glfw.VISIBLE, glfw.FALSE)  # shown once positioned
         glfw.window_hint(glfw.RESIZABLE, glfw.FALSE)
-        glfw.window_hint(glfw.DECORATED, int(bool(win.allowGUI)))
+        glfw.window_hint(glfw.DECORATED, int(
+            bool(win.allowGUI) and not (
+                win._isFullScr and sys.platform == 'darwin')))
         glfw.window_hint(glfw.AUTO_ICONIFY, glfw.FALSE)  # for multi-display
         if sys.platform == 'darwin':
             glfw.window_hint(
@@ -527,8 +556,11 @@ class GLFWBackend(BaseBackend):
             px, py = glfw.get_monitor_pos(self._monitor)
             self.winHandle.set_location(win.pos[0] + px, win.pos[1] + py)
 
-        elif win.pos is not None:
-            logging.warn("Ignoring window 'pos' in fullscreen mode.")
+        else:
+            if win.pos is not None:
+                logging.warn("Ignoring window 'pos' in fullscreen mode.")
+            if sys.platform == 'darwin':
+                self._fullScrMacOS(True)
 
         self._setIcon()
         glfw.show_window(handle)
@@ -618,7 +650,12 @@ class GLFWBackend(BaseBackend):
         # Assign event callbacks, these are dispatched when `glfw.poll_events`
         # is called.
         glfw.set_window_size_callback(handle, self._onWindowSize)
+        # the framebuffer changes size on resizing, and without the window
+        # doing so on moving to a display with a different pixel density
+        glfw.set_framebuffer_size_callback(handle, self._onFrameBufferSize)
         glfw.set_window_pos_callback(handle, self._onWindowPos)
+        # mouse buttons held, for events passed to window listeners
+        self._buttonsHeld = set()
         glfw.set_key_callback(handle, self.onKey)
         glfw.set_char_callback(handle, self.onText)
         glfw.set_mouse_button_callback(handle, self.onMouseButton)
@@ -648,6 +685,43 @@ class GLFWBackend(BaseBackend):
             glfw.set_window_icon(self.winHandle.handle, len(icons), icons)
         except Exception:
             pass  # doesn't matter
+
+    def _fullScrMacOS(self, value):
+        """Make the window cover its display, or stop it doing so, on macOS.
+
+        GLFW only lists display modes which aren't high DPI (e.g. Retina) on
+        macOS, so giving it the display for a full screen window switches the
+        display to whichever of those is closest to its current mode (e.g. from
+        1440x900 points at 2x to 1920x1200 at 1x). Images are then scaled by
+        the display, and sizes in 'cm' and 'deg' are wrong. Full screen windows
+        are instead borderless windows covering the display, at the level GLFW
+        puts its own full screen windows (above the menu bar and Dock), which
+        keeps the display's mode as it is.
+
+        Parameters
+        ----------
+        value : bool
+            `True` to make the window cover the display, `False` to make it an
+            ordinary window again (which the caller then sizes and positions).
+
+        """
+        import objc
+        import AppKit
+
+        handle = self.winHandle.handle
+        nsWindow = objc.objc_object(c_void_p=glfw.get_cocoa_window(handle))
+
+        if value:
+            glfw.set_window_attrib(handle, glfw.DECORATED, glfw.FALSE)
+            px, py = glfw.get_monitor_pos(self._monitor)
+            scrWidth, scrHeight = glfw.get_video_mode(self._monitor).size
+            glfw.set_window_monitor(
+                handle, None, px, py, scrWidth, scrHeight, glfw.DONT_CARE)
+            nsWindow.setLevel_(AppKit.NSMainMenuWindowLevel + 1)
+        else:
+            nsWindow.setLevel_(AppKit.NSNormalWindowLevel)
+            glfw.set_window_attrib(
+                handle, glfw.DECORATED, int(bool(self.win.allowGUI)))
 
     def _getNativeHandle(self):
         """Get the native window handle for the platform (HWND on Windows,
@@ -787,6 +861,32 @@ class GLFWBackend(BaseBackend):
         self.onMove(posX, posY)
 
     @_requiresOpenWindow
+    def _onFrameBufferSize(self, handle, width, height):
+        """Callback for GLFW framebuffer size events.
+
+        These happen when the window is resized, but also when it moves to a
+        display with a different pixel density, which changes the size of the
+        framebuffer (and so the scale factor) without changing the size of the
+        window.
+
+        """
+        if self._updateWindowSizes(glfw.get_window_size(handle),
+                                   (width, height)):
+            self._resetViewport()
+
+    def _resetViewport(self):
+        """Make the viewport and scissor cover the whole framebuffer, in this
+        window's context."""
+        backWidth, backHeight = (int(v) for v in self._frameBufferSize)
+
+        # events may be processed while another window's context is current
+        lastContext = glfw.get_current_context()
+        glfw.make_context_current(self.winHandle.handle)
+        self.win.viewport = (0, 0, backWidth, backHeight)
+        self.win.scissor = (0, 0, backWidth, backHeight)
+        glfw.make_context_current(lastContext)
+
+    @_requiresOpenWindow
     def onResize(self, width, height):
         """A method that will be called if the window detects a resize event.
 
@@ -795,16 +895,9 @@ class GLFWBackend(BaseBackend):
 
         """
         handle = self.winHandle.handle
-        self.win.clientSize[:] = (width, height)
-        self._frameBufferSize[:] = glfw.get_framebuffer_size(handle)
-        backWidth, backHeight = self._frameBufferSize
-
-        # events may be processed while another window's context is current
-        lastContext = glfw.get_current_context()
-        glfw.make_context_current(handle)
-        self.win.viewport = (0, 0, backWidth, backHeight)
-        self.win.scissor = (0, 0, backWidth, backHeight)
-        glfw.make_context_current(lastContext)
+        if self._updateWindowSizes(
+                (width, height), glfw.get_framebuffer_size(handle)):
+            self._resetViewport()
 
         if self._onResizeCallback is not None:
             self._onResizeCallback(self.win, width, height)
@@ -816,6 +909,13 @@ class GLFWBackend(BaseBackend):
     def onKey(self, handle, key, scancode, action, mods):
         """Event handler for GLFW key events. Keys are passed to the `event`
         module and editable stimuli (e.g., `TextBox2`)."""
+        if self._listening:
+            self._dispatchEvent(
+                _events.KEY_RELEASE if action == glfw.RELEASE
+                else _events.KEY_PRESS,
+                key=_events.glfwKeyName(key, scancode), scancode=scancode,
+                modifiers=event._glfwToPygletModifiers(mods),
+                repeat=action == glfw.REPEAT)
         if action != glfw.RELEASE:
             currentEditable = self.win.currentEditable
             if currentEditable:
@@ -830,6 +930,7 @@ class GLFWBackend(BaseBackend):
 
     def onText(self, handle, codepoint):
         """Event handler for GLFW unicode character events."""
+        self._dispatchEvent(_events.TEXT, text=chr(codepoint))
         currentEditable = self.win.currentEditable
         if currentEditable:
             currentEditable._onText(chr(codepoint))
@@ -1038,10 +1139,15 @@ class GLFWBackend(BaseBackend):
 
         if value:
             winWidth, winHeight = scrWidth, scrHeight
-            glfw.set_window_monitor(
-                handle, self._monitor, 0, 0, scrWidth, scrHeight,
-                nativeVidmode.refresh_rate)
+            if sys.platform == 'darwin':
+                self._fullScrMacOS(True)
+            else:
+                glfw.set_window_monitor(
+                    handle, self._monitor, 0, 0, scrWidth, scrHeight,
+                    nativeVidmode.refresh_rate)
         else:
+            if sys.platform == 'darwin':
+                self._fullScrMacOS(False)
             winWidth, winHeight = (int(v) for v in self.win.windowedSize)
             # if no window position is specified, centre it on-screen
             if self.win.pos is None:
@@ -1065,8 +1171,8 @@ class GLFWBackend(BaseBackend):
             glfw.wait_events_timeout(0.01)
 
         # get the reported client size
-        self.win.clientSize[:] = glfw.get_window_size(handle)
-        self._frameBufferSize[:] = glfw.get_framebuffer_size(handle)
+        self._updateWindowSizes(
+            glfw.get_window_size(handle), glfw.get_framebuffer_size(handle))
         backWidth, backHeight = self._frameBufferSize
         self.win.viewport = (0, 0, backWidth, backHeight)
         self.win.scissor = (0, 0, backWidth, backHeight)
@@ -1234,6 +1340,20 @@ class GLFWBackend(BaseBackend):
         GLFW passes both button state changes to this callback, which are
         forwarded to `onMouseButtonPress` and `onMouseButtonRelease`.
         """
+        handle, button, action, mods = args
+        name = _GLFW_BUTTON_NAMES_.get(button)
+        if name is not None:
+            if action == glfw.PRESS:
+                self._buttonsHeld.add(name)
+            else:
+                self._buttonsHeld.discard(name)
+        if self._listening:
+            self._dispatchEvent(
+                _events.MOUSE_PRESS if action == glfw.PRESS
+                else _events.MOUSE_RELEASE,
+                winPos=lambda: glfw.get_cursor_pos(handle), button=name,
+                buttons=frozenset(self._buttonsHeld),
+                modifiers=event._glfwToPygletModifiers(mods))
         # don't process mouse events until ready
         if mouse.Mouse.getInstance() is None:
             event._onGLFWMouseButton(*args, **kwargs)
@@ -1269,6 +1389,12 @@ class GLFWBackend(BaseBackend):
 
     def onMouseScroll(self, *args, **kwargs):
         """Event handler for mouse scroll events."""
+        if self._listening:
+            handle, xoffset, yoffset = args
+            self._dispatchEvent(
+                _events.MOUSE_SCROLL,
+                winPos=lambda: glfw.get_cursor_pos(handle),
+                scroll=(xoffset, yoffset), buttons=frozenset(self._buttonsHeld))
         # don't process mouse events until ready
         mouseEventHandler = mouse.Mouse.getInstance()
         if mouseEventHandler is None:
@@ -1284,6 +1410,11 @@ class GLFWBackend(BaseBackend):
 
     def onMouseMove(self, *args, **kwargs):
         """Event handler for mouse move events."""
+        if self._listening:
+            _, xpos, ypos = args
+            self._dispatchEvent(
+                _events.MOUSE_MOTION, winPos=(xpos, ypos),
+                buttons=frozenset(self._buttonsHeld))
         # don't process mouse events until ready
         mouseEventHandler = mouse.Mouse.getInstance()
         if mouseEventHandler is None:
@@ -1299,6 +1430,9 @@ class GLFWBackend(BaseBackend):
     def _onCursorEnter(self, handle, entered):
         """Callback for GLFW cursor enter events, which are emitted when the
         mouse both enters and leaves the window."""
+        self._dispatchEvent(
+            _events.MOUSE_ENTER if entered else _events.MOUSE_LEAVE,
+            winPos=lambda: glfw.get_cursor_pos(handle))
         if entered:
             self.onMouseEnter()
         else:

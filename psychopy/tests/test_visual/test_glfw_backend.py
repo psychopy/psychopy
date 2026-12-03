@@ -1,6 +1,7 @@
 # Provisional (super simple) test file which doesn't really test anything else
 # besides simply opening a `pyGLFW` window. Add more complete `glfw` backend
 # tests to other scripts ASAP, then remove this file.
+import sys
 from psychopy.tests import skip_under_vm
 import numpy as np
 import pytest
@@ -20,13 +21,55 @@ def test_open_glfw_window():
 @skip_under_vm(reason="GLFW doesn't work on (macOS) virtual machine")
 def test_glfw_legacy_gl():
     """GLFW windows use the same OpenGL module as the rest of PsychoPy, so the
-    fixed-function (legacy) API is available with all versions of pyglet."""
-    import psychopy.tools.pygletgl as pygletgl
+    fixed-function (legacy) API is available."""
+    import psychopy.tools.opengl as opengl
     from psychopy.visual.backends import glfwbackend
 
-    assert glfwbackend.GL is pygletgl
-    assert glfwbackend.USE_LEGACY_GL == pygletgl.USE_LEGACY_GL
+    assert glfwbackend.GL is opengl
+    assert glfwbackend.USE_LEGACY_GL == opengl.USE_LEGACY_GL
     assert hasattr(glfwbackend.GL, 'glMatrixMode')
+
+
+@skip_under_vm(reason="GLFW doesn't work on (macOS) virtual machine")
+@pytest.mark.parametrize('wayland', [True, False])
+def test_glfw_wayland_with_pyglet(monkeypatch, wayland):
+    """Under Wayland, GLFW windows (with EGL contexts) can't be created once
+    pyglet windows (with GLX contexts) are in use."""
+    import sys
+    from psychopy.visual.backends import glfwbackend
+
+    monkeypatch.setattr(glfwbackend, '_isWayland', lambda: wayland)
+    monkeypatch.setitem(sys.modules, 'psychopy.tools.pygletgl', object())
+    if wayland:
+        with pytest.raises(RuntimeError, match='Wayland'):
+            glfwbackend._checkContextAPI()
+    else:
+        glfwbackend._checkContextAPI()
+
+    monkeypatch.delitem(sys.modules, 'psychopy.tools.pygletgl')
+    glfwbackend._checkContextAPI()
+
+
+@skip_under_vm(reason="GLFW doesn't work on (macOS) virtual machine")
+def test_glfw_without_pyglet_gl():
+    """GLFW windows don't use pyglet for OpenGL, or need a pyglet context to be
+    current (in a new process, since other tests create pyglet windows).
+    `pyglet.gl` itself may be imported, since `psychopy.event` uses
+    `pyglet.window`."""
+    import subprocess
+    import sys
+
+    script = (
+        "import sys\n"
+        "from psychopy import visual\n"
+        "win = visual.Window((64, 64), winType='glfw', autoLog=False)\n"
+        "visual.Rect(win, size=(.5, .5), fillColor='red').draw()\n"
+        "win.flip()\n"
+        "win.close()\n"
+        "assert 'psychopy.tools.pygletgl' not in sys.modules\n"
+        "pygletGL = sys.modules.get('pyglet.gl')\n"
+        "assert pygletGL is None or pygletGL._shadow_window is None\n")
+    subprocess.run([sys.executable, '-c', script], check=True)
 
 
 @skip_under_vm(reason="GLFW doesn't work on (macOS) virtual machine")
@@ -59,5 +102,81 @@ def test_glfw_draw_position(useRetina):
             center = (cols.mean() + .5 - frame.shape[1] / 2.,
                       frame.shape[0] / 2. - rows.mean() - .5)
             assert np.allclose(center, np.multiply(pos, pixScale)), pos
+    finally:
+        win.close()
+
+
+@skip_under_vm(reason="GLFW doesn't work on (macOS) virtual machine")
+def test_glfw_display_change():
+    """When the framebuffer changes size without the window doing so (as on
+    moving to a display with a different pixel density), the size of the
+    framebuffer, the scale factor and the viewport are updated."""
+    import glfw
+    from psychopy.visual.window import Window
+
+    win = Window((200, 150), winType='glfw', autoLog=False)
+    try:
+        handle = win.winHandle.handle
+        scale = win.getContentScaleFactor()
+        w, h = (int(v) for v in win.frameBufferSize)
+
+        # as if the window had moved to a display with half the density
+        win.backend._onFrameBufferSize(handle, w // 2, h // 2)
+        assert tuple(win.frameBufferSize) == (w // 2, h // 2)
+        assert tuple(win.viewport) == (0, 0, w // 2, h // 2)
+        assert win.getContentScaleFactor() == scale / 2.
+
+        # a minimised window has an empty framebuffer, which is ignored
+        win.backend._onFrameBufferSize(handle, 0, 0)
+        assert tuple(win.frameBufferSize) == (w // 2, h // 2)
+    finally:
+        win.backend._onFrameBufferSize(handle, *glfw.get_framebuffer_size(handle))
+        win.close()
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason="macOS only")
+@skip_under_vm(reason="GLFW doesn't work on (macOS) virtual machine")
+@pytest.mark.parametrize('how', ['create', 'switch'])
+def test_glfw_fullscreen_keeps_display_mode_macos(how):
+    """On macOS GLFW only knows of display modes which aren't high DPI, so full
+    screen windows must not be handed to it, or the display is switched to
+    another mode (e.g. 1920x1200 at 1x from 1440x900 at 2x). They should cover
+    the display at its current mode instead, above the menu bar and Dock."""
+    import AppKit
+    import Quartz
+    import glfw
+    import objc
+    from psychopy.visual.window import Window
+
+    def displayMode():
+        mode = Quartz.CGDisplayCopyDisplayMode(Quartz.CGMainDisplayID())
+        return (Quartz.CGDisplayModeGetPixelWidth(mode),
+                Quartz.CGDisplayModeGetPixelHeight(mode))
+
+    modeBefore = displayMode()
+    if how == 'create':
+        win = Window(fullscr=True, winType='glfw', autoLog=False)
+    else:
+        win = Window((200, 150), winType='glfw', autoLog=False)
+        win.fullscr = True
+    try:
+        handle = win.winHandle.handle
+        assert displayMode() == modeBefore
+        assert tuple(win.frameBufferSize) == modeBefore
+        assert not glfw.get_window_monitor(handle)  # a NULL pointer
+
+        nsWindow = objc.objc_object(c_void_p=glfw.get_cocoa_window(handle))
+        frame = nsWindow.frame()
+        screen = nsWindow.screen().frame()
+        assert (frame.origin.x, frame.origin.y, frame.size.width,
+                frame.size.height) == (screen.origin.x, screen.origin.y,
+                                       screen.size.width, screen.size.height)
+        assert nsWindow.level() > AppKit.NSMainMenuWindowLevel
+
+        if how == 'switch':
+            win.fullscr = False
+            assert tuple(win.clientSize) == (200, 150)
+            assert nsWindow.level() == AppKit.NSNormalWindowLevel
+            assert glfw.get_window_attrib(handle, glfw.DECORATED)
     finally:
         win.close()

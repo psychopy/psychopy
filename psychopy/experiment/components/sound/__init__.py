@@ -21,7 +21,7 @@ class SoundComponent(BaseDeviceComponent):
     targets = ['PsychoPy', 'PsychoJS']
     iconFile = Path(__file__).parent / 'sound.png'
     iconSVG = Path(__file__).parent / 'SoundComponent.svg'
-    tooltip = _translate('Sound: play recorded files or generated sounds', )
+    tooltip = _translate("Play audio from a file, data array or musical note")
     deviceClasses = ["psychopy.hardware.speaker.SpeakerDevice"]
     validatorClasses = ["AudioValidatorRoutine"]
     legacyParams = [
@@ -437,7 +437,7 @@ class SpeakerDeviceBackend(DeviceBackend):
         """
         # alert user to inefficient configuration
         if self.params['resample'] and self.params['latencyClass'] == 2:
-            alert(3210, strFields={'deviceName': self.params['deviceLabel']})
+            alert(3210, obj=self, strFields={'deviceName': self.params['deviceLabel']})
         # write basic code
         self.writeBaseDeviceCode(buff, close=False)
         # add exclusive param and close

@@ -800,11 +800,11 @@ def _ioHubCalibrationAlerts(ioClass, calibration):
     if ioClass == _normaliseIoClass('eyetracker.hw.sr_research.eyelink.EyeTracker'):
         if calibration.movementAnimation:
             # alert user that their animation params aren't used
-            alert(code=4520, strFields={"brand": "EyeLink"})
+            alert(code=4520, obj=calibration, strFields={"brand": "EyeLink"})
     elif ioClass == _normaliseIoClass('eyetracker.hw.gazepoint.gp3.EyeTracker'):
         if not calibration.progressMode == "time":
             # as GazePoint doesn't use auto-pace, alert user
-            alert(4530, strFields={"brand": "GazePoint"})
+            alert(4530, obj=calibration, strFields={"brand": "GazePoint"})
 
 
 def _runIoHubValidation(validation, ioServer=None):

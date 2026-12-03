@@ -20,10 +20,7 @@ class AudioValidatorRoutine(BaseDeviceRoutine):
     categories = ['Validation']
     iconFile = Path(__file__).parent / 'audio_validator.png'
     iconSVG = Path(__file__).parent / 'AudioValidatorRoutine.svg'
-    tooltip = _translate(
-        "Use a sound sensor to confirm that audio stimuli are presented when they should "
-        "be."
-    )
+    tooltip = _translate("Use a sound sensor to confirm that audio stimuli are presented when they should be")
     version = "2025.1.0"
     legacyParams = [
         # old device setup params, no longer needed as this is handled by DeviceManager
@@ -170,7 +167,7 @@ class AudioValidatorRoutine(BaseDeviceRoutine):
 
         # if stimulus ends with the Routine, raise an alert
         if stim.endsWithRoutine():
-            alert(4160, strFields={'name': stim.name})
+            alert(4160, obj=stim, strFields={'name': stim.name})
         # validate stop time
         code = (
             "# validate {name} stop time\n"

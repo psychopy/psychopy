@@ -19,7 +19,7 @@ class TextboxComponent(BaseVisualComponent):
     version = "2020.2.0"
     iconFile = Path(__file__).parent / 'textbox.png'
     iconSVG = Path(__file__).parent / 'TextboxComponent.svg'
-    tooltip = _translate('Textbox: present text stimuli but cooler')
+    tooltip = _translate("Show text inside a bounding box and collect typed responses")
     beta = False
 
     def __init__(self, exp, parentName, name='textbox',
@@ -321,7 +321,7 @@ class TextboxComponent(BaseVisualComponent):
             routine = self.exp.routines[self.parentName]
             for sibling in routine:
                 if isinstance(sibling, KeyboardComponent):
-                    alert(4405, strFields={'textbox': self.params['name'], 'keyboard': sibling.params['name']})
+                    alert(4405, obj=self, strFields={'textbox': self.params['name'], 'keyboard': sibling.params['name']})
 
         code = (
             "%(name)s.reset()"

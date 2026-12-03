@@ -90,9 +90,7 @@ dependencies = [
     "distro; platform_system == \"Linux\"",
     "tables",  # 3.9.2 crashes on Rosetta
     "packaging>=24.0",
-    "moviepy",
     "pyarrow",
-    "beautifulsoup4",
 ]
 
 [project.optional-dependencies]  # This is optional dependencies
@@ -131,6 +129,13 @@ suggested = [
 legacy = [
     "pyo>=1.0.3",
     "pygame",
+]
+web = [
+    # Chromium, for web pages as stimuli (`visual.WebBrowserStim`). Releases
+    # up to 6.11 need the same minor version of Qt as PyQt6, which the stimulus
+    # checks, later ones (numbered by Chromium version) require a PyQt6 they
+    # work with.
+    "PyQt6-WebEngine>=6.9",
 ]
 
 [project.urls]

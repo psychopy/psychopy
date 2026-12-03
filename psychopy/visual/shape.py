@@ -9,11 +9,6 @@
 
 import numpy
 
-# Ensure setting pyglet.options['debug_gl'] to False is done prior to any
-# other calls to pyglet or pyglet submodules, otherwise it may not get picked
-# up by the pyglet GL engine and have no effect.
-# Shaders will work but require OpenGL2.0 drivers AND PyOpenGL3.0+
-import pyglet
 
 import psychopy  # so we can get the __path__
 from psychopy import logging
@@ -31,8 +26,7 @@ from psychopy.colors import Color
 # from psychopy.visual.helpers import setColor
 import psychopy.visual
 
-pyglet.options['debug_gl'] = False
-import psychopy.tools.pygletgl as GL
+import psychopy.tools.opengl as GL
 
 USE_LEGACY_GL = GL.USE_LEGACY_GL
 
@@ -215,9 +209,22 @@ class BaseShapeStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
         if not isinstance(value, (float, int)):
             value = float(value)
 
-        if isinstance(self, psychopy.visual.Line):
-            if value > 127:
-                logging.warning("lineWidth is greater than max width supported by OpenGL. For lines thicker than 127px, please use a filled Rect instead.")
+        # Lines wider than the OpenGL driver draws are drawn narrower than
+        # asked, as wide as it does (e.g. Apple's drivers cap lines at 16
+        # framebuffer pixels, which is 8 'pix' on Retina displays). Warned
+        # about as the width goes over, rather than every time it's set.
+        maxWidth = getattr(self.win, '_maxLineWidth', None)
+        if maxWidth:
+            maxWidthPix = maxWidth / self.win.pixScaleFactor
+            if value > maxWidthPix >= self.__dict__.get('lineWidth', 0):
+                logging.warning(
+                    "{}: lineWidth of {:g} pix is wider than lines can be "
+                    "drawn on this computer ({:g} pix), so lines will be drawn "
+                    "{:g} pix wide. For thicker lines, use a filled shape "
+                    "(e.g. a Rect) instead.".format(
+                        self.name, value, maxWidthPix, maxWidthPix))
+        elif isinstance(self, psychopy.visual.Line) and value > 127:
+            logging.warning("lineWidth is greater than max width supported by OpenGL. For lines thicker than 127px, please use a filled Rect instead.")
         self.__dict__['lineWidth'] = value
 
     def setLineWidth(self, value, operation='', log=None):
@@ -370,7 +377,7 @@ class BaseShapeStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
 
         if self._borderColor != None and self.lineWidth != 0.0:
             # then draw
-            GL.glLineWidth(self.lineWidth)
+            GL.glLineWidth(self.lineWidth * self.win.pixScaleFactor)
             if self.opacity is not None:
                 borderRGBA = self._borderColor.render('rgba1')
                 borderRGBA[-1] = self.opacity  # override opacity
@@ -522,7 +529,7 @@ class ShapeStim(BaseShapeStim):
         transparent color is used which makes the fill or outline invisible.
     vertices : array_like
         Nx2 array of points (eg., `[[-0.5, 0], [0, 0.5], [0.5, 0]`).
-    windingRule : :class:`~pyglet.gl.GLenum` or None
+    windingRule : :class:`~psychopy.tools.opengl.GLenum` or None
         Winding rule to use for tesselation, default is
         `GLU_TESS_WINDING_ODD` if `None` is specified.
     closeShape : bool
@@ -799,7 +806,7 @@ class ShapeStim(BaseShapeStim):
         # draw the border (= a line connecting the non-tesselated vertices)
         if self._borderColor != None and self.lineWidth:
             GL.glVertexPointer(2, GL.GL_DOUBLE, 0, self._borderPix.ctypes)
-            GL.glLineWidth(self.lineWidth)
+            GL.glLineWidth(self.lineWidth * self.win.pixScaleFactor)
             GL.glColor4f(*self._borderColor.render('rgba1'))
             if self.closeShape:
                 gl_line = GL.GL_LINE_LOOP
@@ -877,7 +884,7 @@ class ShapeStim(BaseShapeStim):
 
         # draw the border (= a line connecting the non-tesselated vertices)
         if self._borderColor != None and self.lineWidth:
-            GL.glLineWidth(self.lineWidth)
+            GL.glLineWidth(self.lineWidth * self.win.pixScaleFactor)
             gt.setUniformValue(
                 _prog, b'uColor', self._borderColor.render('rgba1'))
             gt.setUniformMatrix(

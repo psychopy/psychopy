@@ -305,6 +305,369 @@ def test_param_str():
     exputils.scriptTarget = initTarget
 
 
+def test_param_str_by_type():
+    """
+    Test that params convert to str as expected in both Python and JS, for a variety of
+    combinations of valType and inputType
+    """
+    cases = [
+        # --- str ---
+        # Plain string
+        {
+            'val': "Hello there",
+            'valType': "str", 'inputType': "single",
+            'py': f"{_q}Hello there{_q}", 'js': f"{_q}Hello there{_q}"
+        },
+        # Empty string
+        {
+            'val': "",
+            'valType': "str", 'inputType': "single",
+            'py': f"{_q}{_q}", 'js': f"{_q}{_q}"
+        },
+        # Dollar string
+        {
+            'val': "$win.color",
+            'valType': "str", 'inputType': "single",
+            'py': r"win\.color", 'js': r"psychoJS\.window\.color"
+        },
+        # Dollar string from a multi-line input
+        {
+            'val': "$myText",
+            'valType': "str", 'inputType': "multi",
+            'py': r"myText", 'js': r"myText"
+        },
+        # String from a dropdown
+        {
+            'val': "center",
+            'valType': "str", 'inputType': "choice",
+            'py': f"{_q}center{_q}", 'js': f"{_q}center{_q}"
+        },
+        # String from a font picker
+        {
+            'val': "Arial",
+            'valType': "str", 'inputType': "font",
+            'py': f"{_q}Arial{_q}", 'js': f"{_q}Arial{_q}"
+        },
+        # --- extendedStr ---
+        # Multi-line string (line break should be escaped)
+        {
+            'val': "Line one\nLine two",
+            'valType': "extendedStr", 'inputType': "multi",
+            'py': rf"{_q}Line one\\nLine two{_q}", 'js': rf"{_q}Line one\\nLine two{_q}"
+        },
+        # Multi-line dollar string (line break should be kept)
+        {
+            'val': "$x = 1\ny = 2",
+            'valType': "extendedStr", 'inputType': "multi",
+            'py': "x = 1\ny = 2", 'js': "x = 1\ny = 2"
+        },
+        # --- file ---
+        # File path
+        {
+            'val': "stimuli/face.png",
+            'valType': "file", 'inputType': "file",
+            'py': rf"{_q}stimuli/face\.png{_q}", 'js': rf"{_q}stimuli/face\.png{_q}"
+        },
+        # File path with backslash (should become forward slash)
+        {
+            'val': "stimuli\\face.png",
+            'valType': "file", 'inputType': "file",
+            'py': rf"{_q}stimuli/face\.png{_q}", 'js': rf"{_q}stimuli/face\.png{_q}"
+        },
+        # File path as a variable
+        {
+            'val': "$myImage",
+            'valType': "file", 'inputType': "file",
+            'py': r"myImage", 'js': r"myImage"
+        },
+        # Conditions file
+        {
+            'val': "conditions.xlsx",
+            'valType': "file", 'inputType': "conditions",
+            'py': rf"{_q}conditions\.xlsx{_q}", 'js': rf"{_q}conditions\.xlsx{_q}"
+        },
+        # Sound file
+        {
+            'val': "sound.wav",
+            'valType': "file", 'inputType': "soundFile",
+            'py': rf"{_q}sound\.wav{_q}", 'js': rf"{_q}sound\.wav{_q}"
+        },
+        # --- table ---
+        # Table path
+        {
+            'val': "conditions.xlsx",
+            'valType': "table", 'inputType': "table",
+            'py': rf"{_q}conditions\.xlsx{_q}", 'js': rf"{_q}conditions\.xlsx{_q}"
+        },
+        # --- device ---
+        # Device name
+        {
+            'val': "default",
+            'valType': "device", 'inputType': "device",
+            'py': f"{_q}default{_q}", 'js': f"{_q}default{_q}"
+        },
+        # --- num ---
+        # Float from a str
+        {
+            'val': "1.5",
+            'valType': "num", 'inputType': "single",
+            'py': r"1\.5", 'js': r"1\.5"
+        },
+        # Int from a spinner (should become float)
+        {
+            'val': 2,
+            'valType': "num", 'inputType': "spin",
+            'py': r"2\.0", 'js': r"2\.0"
+        },
+        # Blank
+        {
+            'val': "",
+            'valType': "num", 'inputType': "single",
+            'py': r"None"
+        },
+        # --- int ---
+        # Int from a str
+        {
+            'val': "3",
+            'valType': "int", 'inputType': "spin",
+            'py': r"3", 'js': r"3"
+        },
+        # Int from a float (should truncate)
+        {
+            'val': 3.7,
+            'valType': "int", 'inputType': "single",
+            'py': r"3", 'js': r"3"
+        },
+        # --- color ---
+        # Named color
+        {
+            'val': "red",
+            'valType': "color", 'inputType': "color",
+            'py': f"{_q}red{_q}", 'js': f"{_q}red{_q}"
+        },
+        # RGB color
+        {
+            'val': "0.5, 0.5, 0.5",
+            'valType': "color", 'inputType': "color",
+            'py': f"{_lb}0\\.5, 0\\.5, 0\\.5{_rb}", 'js': f"{_lb}0\\.5, 0\\.5, 0\\.5{_rb}"
+        },
+        # Color as a variable
+        {
+            'val': "$myColor",
+            'valType': "color", 'inputType': "color",
+            'py': r"myColor", 'js': r"myColor"
+        },
+        # --- code ---
+        # Code without a $
+        {
+            'val': "myVar",
+            'valType': "code", 'inputType': "single",
+            'py': r"myVar", 'js': r"myVar"
+        },
+        # Code with a redundant $
+        {
+            'val': "$myVar",
+            'valType': "code", 'inputType': "single",
+            'py': r"myVar", 'js': r"myVar"
+        },
+        # Code with an escaped $
+        {
+            'val': "\\$myVar",
+            'valType': "code", 'inputType': "single",
+            'py': r"\$myVar", 'js': r"\$myVar"
+        },
+        # Code from a tuple (should become an array in JS)
+        {
+            'val': (1, 2),
+            'valType': "code", 'inputType': "single",
+            'py': r"\(1, 2\)", 'js': r"\[1, 2\]"
+        },
+        # --- extendedCode ---
+        # Multi-line code
+        {
+            'val': "x = 1\nprint(x)",
+            'valType': "extendedCode", 'inputType': "multi",
+            'py': r"x = 1\nprint\(x\)", 'js': r"x = 1\nprint\(x\)"
+        },
+        # --- list (no $, values are literals) ---
+        # Naked list of numbers
+        {
+            'val': "1, 2, 3",
+            'valType': "list", 'inputType': "single",
+            'py': r"\[1, 2, 3\]", 'js': r"\[1, 2, 3\]"
+        },
+        # Tuple syntax (should become a list)
+        {
+            'val': "(1, 2)",
+            'valType': "list", 'inputType': "single",
+            'py': r"\[1, 2\]", 'js': r"\[1, 2\]"
+        },
+        # List syntax
+        {
+            'val': "[1, 2]",
+            'valType': "list", 'inputType': "single",
+            'py': r"\[1, 2\]", 'js': r"\[1, 2\]"
+        },
+        # Single number (should be wrapped)
+        {
+            'val': "5",
+            'valType': "list", 'inputType': "single",
+            'py': r"\[5\]", 'js': r"\[5\]"
+        },
+        # Naked list of quoted strings
+        {
+            'val': "'y', 'n'",
+            'valType': "list", 'inputType': "single",
+            'py': rf"\[{_q}y{_q}, {_q}n{_q}\]", 'js': rf"\[{_q}y{_q}, {_q}n{_q}\]"
+        },
+        # Single quoted string (should be wrapped)
+        {
+            'val': "\"left\"",
+            'valType': "list", 'inputType': "single",
+            'py': rf"\[{_q}left{_q}\]", 'js': rf"\[{_q}left{_q}\]"
+        },
+        # Naked list of unquoted strings (should be quoted)
+        {
+            'val': "a, b",
+            'valType': "list", 'inputType': "single",
+            'py': rf"\[{_q}a{_q}, {_q}b{_q}\]", 'js': rf"\[{_q}a{_q}, {_q}b{_q}\]"
+        },
+        # Single unquoted string (should be quoted and wrapped)
+        {
+            'val': "variableName",
+            'valType': "list", 'inputType': "single",
+            'py': rf"\[{_q}variableName{_q}\]", 'js': rf"\[{_q}variableName{_q}\]"
+        },
+        # Unquoted string with a space
+        {
+            'val': "variable name",
+            'valType': "list", 'inputType': "single",
+            'py': rf"\[{_q}variable name{_q}\]", 'js': rf"\[{_q}variable name{_q}\]"
+        },
+        # Python constants (should be translated in JS)
+        {
+            'val': "True, None",
+            'valType': "list", 'inputType': "single",
+            'py': r"\[True, None\]", 'js': r"\[true, null\]"
+        },
+        # Blank (should be an empty list)
+        {
+            'val': "",
+            'valType': "list", 'inputType': "single",
+            'py': r"\[\]", 'js': r"\[\]"
+        },
+        # Actual list rather than a str
+        {
+            'val': [1, 2],
+            'valType': "list", 'inputType': "single",
+            'py': r"\[1, 2\]", 'js': r"\[1, 2\]"
+        },
+        # Actual tuple rather than a str (should become a list)
+        {
+            'val': (1, 2),
+            'valType': "list", 'inputType': "single",
+            'py': r"\[1, 2\]", 'js': r"\[1, 2\]"
+        },
+        # --- list (with $, values are code) ---
+        # Variable name (should not be wrapped)
+        {
+            'val': "$variableName",
+            'valType': "list", 'inputType': "single",
+            'py': r"variableName", 'js': r"variableName"
+        },
+        # Naked list of variables (should be wrapped)
+        {
+            'val': "$x, y",
+            'valType': "list", 'inputType': "single",
+            'py': r"\[x, y\]", 'js': r"\[x, y\]"
+        },
+        # List syntax of variables
+        {
+            'val': "$[x, y]",
+            'valType': "list", 'inputType': "single",
+            'py': r"\[x, y\]", 'js': r"\[x, y\]"
+        },
+        # Tuple syntax (should become an array in JS)
+        {
+            'val': "$(1, 2)",
+            'valType': "list", 'inputType': "single",
+            'py': r"\(1, 2\)", 'js': r"\[1, 2\]"
+        },
+        # --- list (fileList) ---
+        # Naked list of file paths (each should be quoted)
+        {
+            'val': "a.png, b.png",
+            'valType': "list", 'inputType': "fileList",
+            'py': rf"\[{_q}a\.png{_q}, ?{_q}b\.png{_q}\]", 'js': rf"\[{_q}a\.png{_q}, ?{_q}b\.png{_q}\]"
+        },
+        # List syntax of file paths
+        {
+            'val': "['a.png', 'b.png']",
+            'valType': "list", 'inputType': "fileList",
+            'py': rf"\[{_q}a\.png{_q}, ?{_q}b\.png{_q}\]", 'js': rf"\[{_q}a\.png{_q}, ?{_q}b\.png{_q}\]"
+        },
+        # Mix of dollar and plain file paths
+        {
+            'val': "$myFile, b.png",
+            'valType': "list", 'inputType': "fileList",
+            'py': rf"\[myFile, ?{_q}b\.png{_q}\]", 'js': rf"\[myFile, ?{_q}b\.png{_q}\]"
+        },
+        # --- fixedList ---
+        # Selection from a multi-choice control
+        {
+            'val': "['red', 'blue']",
+            'valType': "fixedList", 'inputType': "multiChoice",
+            'py': rf"\[{_q}red{_q}, {_q}blue{_q}\]", 'js': rf"\[{_q}red{_q}, {_q}blue{_q}\]"
+        },
+        # --- bool ---
+        # True
+        {
+            'val': True,
+            'valType': "bool", 'inputType': "bool",
+            'py': r"True", 'js': r"true"
+        },
+        # False
+        {
+            'val': False,
+            'valType': "bool", 'inputType': "bool",
+            'py': r"False", 'js': r"false"
+        },
+        # True from a str
+        {
+            'val': "True",
+            'valType': "bool", 'inputType': "bool",
+            'py': r"True", 'js': r"true"
+        },
+        # --- dict ---
+        # Dict
+        {
+            'val': {'a': 1},
+            'valType': "dict", 'inputType': "dict",
+            'py': rf"\{{{_q}a{_q}: 1\}}", 'js': rf"\{{{_q}a{_q}: 1\}}"
+        },
+    ]
+
+    # Take note of what the script target started as
+    initTarget = exputils.scriptTarget
+    try:
+        for case in cases:
+            # create param
+            param = Param(case['val'], case['valType'], inputType=case['inputType'])
+            # check output for each target
+            for key, target in [('py', "PsychoPy"), ('js', "PsychoJS")]:
+                if key not in case:
+                    continue
+                exputils.scriptTarget = target
+                output = str(param)
+                assert re.fullmatch(case[key], output), (
+                    f"{repr(param)} with inputType={case['inputType']!r} should match the "
+                    f"regex `{case[key]}` in {target}, but it was `{output}`"
+                )
+    finally:
+        # Set script target back to init
+        exputils.scriptTarget = initTarget
+
+
 def test_dollar_sign_syntax():
     # Define some param values, along with values which Param.dollarSyntax should return
     cases = [

@@ -10,13 +10,7 @@
 
 import os
 
-# Ensure setting pyglet.options['debug_gl'] to False is done prior to any
-# other calls to pyglet or pyglet submodules, otherwise it may not get picked
-# up by the pyglet GL engine and have no effect.
-# Shaders will work but require OpenGL2.0 drivers AND PyOpenGL3.0+
-import pyglet
-pyglet.options['debug_gl'] = False
-import psychopy.tools.pygletgl as GL
+import psychopy.tools.opengl as GL
 
 import psychopy  # so we can get the __path__
 from psychopy import logging, core
@@ -103,9 +97,16 @@ class Aperture(MinimalStim, ContainerMixin):
                 win=self.win, image=self.__dict__['filename'],
                 pos=pos, size=size, autoLog=False, units=self.units)
         else:
+            # With a multisampled FBO, the mask is drawn multisampled so that
+            # every sample of the stencil buffer gets its own value. Drawn
+            # without, the OpenGL spec says each covered pixel should have all
+            # of its samples written, but some drivers (e.g. Mesa's llvmpipe)
+            # write only one, so stimuli inside the aperture come out dimmed.
+            # This also anti-aliases the edges of the aperture.
+            msaaFBO = getattr(self.win, '_frameBufferResolve', None) is not None
             self._shape = ShapeStim(
                 win=self.win, vertices=vertices, fillColor=1, lineColor=None, colorSpace='rgb',
-                interpolate=False, pos=pos, size=size, anchor=anchor, autoLog=False, units=self.units)
+                interpolate=msaaFBO, pos=pos, size=size, anchor=anchor, autoLog=False, units=self.units)
             self.vertices = self._shape.vertices
             self._needVertexUpdate = True
 
