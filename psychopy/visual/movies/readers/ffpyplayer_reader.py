@@ -12,6 +12,7 @@ __all__ = [
     'FFPyPlayerMovieFileReader',
 ]
 
+import math
 import time
 
 from psychopy import logging
@@ -332,7 +333,7 @@ class FFPyPlayerMovieFileReader(MovieFileReader):
             if status == FFPYPLAYER_STATUS_EOF:
                 break
 
-            if frame is None:
+            if frame is None or frame[1] is None or math.isnan(frame[1]):
                 if getFrameAttempts < maxBufferAttempts:
                     time.sleep(0.001)
                     getFrameAttempts += 1
@@ -437,7 +438,7 @@ class FFPyPlayerMovieFileReader(MovieFileReader):
             # show the previous frame; `MovieStim.updateVideoFrame` already
             # treats `None` as 'keep the last frame on screen'. Raising here
             # would abort the experiment over a transient decoder stall.
-            if frame is None:
+            if frame is None or frame[1] is None or math.isnan(frame[1]):
                 maxAttempts = self._maxGetFrameAttempts
                 if not blocking:
                     maxAttempts = max(1, maxAttempts // 8)
