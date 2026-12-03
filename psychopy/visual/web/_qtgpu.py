@@ -24,7 +24,8 @@ import traceback
 
 from PyQt6 import QtCore, QtGui, sip
 
-import _glext as G
+import _glext
+from _glext import GL
 from _gpushare import GLSlots, GPUShareError
 from _vkshare import VulkanAllocator, VulkanError
 
@@ -66,13 +67,13 @@ class GpuCompositor:
         self.surface.create()
         self.makeCurrent()
         try:
-            self.gl = G.GLFunctions(
-                lambda name: self.context.getProcAddress(name))
-            if not self.gl.supportsSharing():
+            if not _glext.supportsSharing():
                 raise GPUShareError(
                     "OpenGL can't import memory and semaphores ({} "
-                    "needed)".format(', '.join(G.SHARING_EXTENSIONS)))
-            self.uuids = self.gl.uuids()
+                    "needed)".format(', '.join(_glext.SHARING_EXTENSIONS)))
+            self.uuids = _glext.uuids()
+        except GL.GLException as err:
+            raise GPUShareError(str(err))
         finally:
             self.doneCurrent()
         self._allocator = None
@@ -124,18 +125,10 @@ class RetainedCapture:
         self.texture = None
         self.size = None
         self.fence = None
-        self._gl = {}
         self._framebuffers = {}  # (context, texture) -> framebuffer
         self._readFramebuffer = None  # ours, in the compositor's context
         self.window.afterRenderPassRecording.connect(
             self._capture, Qt.ConnectionType.DirectConnection)
-
-    def _glFor(self, context):
-        key = _contextKey(context)
-        if key not in self._gl:
-            self._gl[key] = G.GLFunctions(
-                lambda name, c=context: c.getProcAddress(name))
-        return self._gl[key]
 
     def _capture(self):
         """Copy what the widget just rendered (from inside its render pass,
@@ -143,43 +136,44 @@ class RetainedCapture:
         self.window.beginExternalCommands()
         try:
             context = QtGui.QOpenGLContext.currentContext()
-            gl = self._glFor(context)
             draw = ctypes.c_int(0)
             read = ctypes.c_int(0)
             viewport = (ctypes.c_int * 4)()
-            gl.glGetIntegerv(G.GL_DRAW_FRAMEBUFFER_BINDING, ctypes.byref(draw))
-            gl.glGetIntegerv(G.GL_READ_FRAMEBUFFER_BINDING, ctypes.byref(read))
-            gl.glGetIntegerv(G.GL_VIEWPORT, viewport)
+            GL.glGetIntegerv(GL.GL_DRAW_FRAMEBUFFER_BINDING,
+                             ctypes.byref(draw))
+            GL.glGetIntegerv(GL.GL_READ_FRAMEBUFFER_BINDING,
+                             ctypes.byref(read))
+            GL.glGetIntegerv(GL.GL_VIEWPORT, viewport)
             width, height = viewport[2], viewport[3]
             if width <= 0 or height <= 0:
                 return
             if self.texture is None or self.size != (width, height):
-                self._newTexture(gl, width, height)
+                self._newTexture(width, height)
             key = (_contextKey(context), self.texture)
             framebuffer = self._framebuffers.get(key)
             if framebuffer is None:
                 fb = ctypes.c_uint()
-                gl.glGenFramebuffers(1, ctypes.byref(fb))
-                gl.glBindFramebuffer(G.GL_DRAW_FRAMEBUFFER, fb)
-                gl.glFramebufferTexture2D(
-                    G.GL_DRAW_FRAMEBUFFER, G.GL_COLOR_ATTACHMENT0,
-                    G.GL_TEXTURE_2D, self.texture, 0)
+                GL.glGenFramebuffers(1, ctypes.byref(fb))
+                GL.glBindFramebuffer(GL.GL_DRAW_FRAMEBUFFER, fb)
+                GL.glFramebufferTexture2D(
+                    GL.GL_DRAW_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0,
+                    GL.GL_TEXTURE_2D, self.texture, 0)
                 framebuffer = self._framebuffers[key] = fb.value
-            scissor = gl.glIsEnabled(G.GL_SCISSOR_TEST)
-            gl.glDisable(G.GL_SCISSOR_TEST)
-            gl.glBindFramebuffer(G.GL_READ_FRAMEBUFFER, draw.value)
-            gl.glBindFramebuffer(G.GL_DRAW_FRAMEBUFFER, framebuffer)
-            gl.glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
-                                 G.GL_COLOR_BUFFER_BIT, G.GL_NEAREST)
-            gl.glBindFramebuffer(G.GL_READ_FRAMEBUFFER, read.value)
-            gl.glBindFramebuffer(G.GL_DRAW_FRAMEBUFFER, draw.value)
+            scissor = GL.glIsEnabled(GL.GL_SCISSOR_TEST)
+            GL.glDisable(GL.GL_SCISSOR_TEST)
+            GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, draw.value)
+            GL.glBindFramebuffer(GL.GL_DRAW_FRAMEBUFFER, framebuffer)
+            GL.glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+                                 GL.GL_COLOR_BUFFER_BIT, GL.GL_NEAREST)
+            GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, read.value)
+            GL.glBindFramebuffer(GL.GL_DRAW_FRAMEBUFFER, draw.value)
             if scissor:
-                gl.glEnable(G.GL_SCISSOR_TEST)
+                GL.glEnable(GL.GL_SCISSOR_TEST)
             if self.fence:
-                gl.glDeleteSync(self.fence)
+                GL.glDeleteSync(self.fence)
             # the compositor waits for this before drawing from the texture
-            self.fence = gl.glFenceSync(G.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
-            gl.glFlush()
+            self.fence = GL.glFenceSync(GL.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+            GL.glFlush()
         except Exception as err:
             traceback.print_exc()
             self.disconnect()
@@ -187,31 +181,29 @@ class RetainedCapture:
         finally:
             self.window.endExternalCommands()
 
-    def _newTexture(self, gl, width, height):
+    def _newTexture(self, width, height):
         texture = ctypes.c_uint()
         previous = ctypes.c_int(0)
-        gl.glGetIntegerv(G.GL_TEXTURE_BINDING_2D, ctypes.byref(previous))
-        gl.glGenTextures(1, ctypes.byref(texture))
-        gl.glBindTexture(G.GL_TEXTURE_2D, texture)
-        gl.glTexImage2D(G.GL_TEXTURE_2D, 0, G.GL_RGBA8, width, height, 0,
-                        G.GL_RGBA, G.GL_UNSIGNED_BYTE, None)
-        gl.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_MIN_FILTER,
-                           G.GL_NEAREST)
-        gl.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_MAG_FILTER,
-                           G.GL_NEAREST)
-        gl.glBindTexture(G.GL_TEXTURE_2D, previous.value)
+        GL.glGetIntegerv(GL.GL_TEXTURE_BINDING_2D, ctypes.byref(previous))
+        GL.glGenTextures(1, ctypes.byref(texture))
+        GL.glBindTexture(GL.GL_TEXTURE_2D, texture)
+        GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA8, width, height, 0,
+                        GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, None)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER,
+                           GL.GL_NEAREST)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER,
+                           GL.GL_NEAREST)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, previous.value)
         self.texture = texture.value  # the old one is deleted by `destroy`
         self.size = (width, height)
         self.fence = None
 
-    def drawInto(self, gl, framebuffer, dstRect):
+    def drawInto(self, framebuffer, dstRect):
         """Draw the latest copy into a framebuffer, in the compositor's
         context.
 
         Parameters
         ----------
-        gl : _glext.GLFunctions
-            The compositor's functions.
         framebuffer : int
             Framebuffer to draw into.
         dstRect : tuple
@@ -221,24 +213,24 @@ class RetainedCapture:
         if self.texture is None:
             return
         if self.fence:
-            gl.glWaitSync(self.fence, 0, G.GL_TIMEOUT_IGNORED)
+            GL.glWaitSync(self.fence, 0, GL.GL_TIMEOUT_IGNORED)
         if self._readFramebuffer is None or \
                 self._readFramebuffer[1] != self.texture:
             if self._readFramebuffer is not None:
                 old = (ctypes.c_uint * 1)(self._readFramebuffer[0])
-                gl.glDeleteFramebuffers(1, old)
+                GL.glDeleteFramebuffers(1, old)
             fb = ctypes.c_uint()
-            gl.glGenFramebuffers(1, ctypes.byref(fb))
-            gl.glBindFramebuffer(G.GL_READ_FRAMEBUFFER, fb)
-            gl.glFramebufferTexture2D(
-                G.GL_READ_FRAMEBUFFER, G.GL_COLOR_ATTACHMENT0, G.GL_TEXTURE_2D,
-                self.texture, 0)
+            GL.glGenFramebuffers(1, ctypes.byref(fb))
+            GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, fb)
+            GL.glFramebufferTexture2D(
+                GL.GL_READ_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0,
+                GL.GL_TEXTURE_2D, self.texture, 0)
             self._readFramebuffer = (fb.value, self.texture)
         width, height = self.size
-        gl.glBindFramebuffer(G.GL_READ_FRAMEBUFFER, self._readFramebuffer[0])
-        gl.glBindFramebuffer(G.GL_DRAW_FRAMEBUFFER, framebuffer)
-        gl.glBlitFramebuffer(0, 0, width, height, *dstRect,
-                             G.GL_COLOR_BUFFER_BIT, G.GL_NEAREST)
+        GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, self._readFramebuffer[0])
+        GL.glBindFramebuffer(GL.GL_DRAW_FRAMEBUFFER, framebuffer)
+        GL.glBlitFramebuffer(0, 0, width, height, *dstRect,
+                             GL.GL_COLOR_BUFFER_BIT, GL.GL_NEAREST)
 
     def disconnect(self):
         try:
@@ -246,17 +238,16 @@ class RetainedCapture:
         except (TypeError, RuntimeError):
             pass
 
-    def destroy(self, compositor):
+    def destroy(self):
         """Stop copying and delete the texture (with the compositor's context
         current)."""
         self.disconnect()
-        gl = compositor.gl
         if self._readFramebuffer is not None:
-            gl.glDeleteFramebuffers(
+            GL.glDeleteFramebuffers(
                 1, (ctypes.c_uint * 1)(self._readFramebuffer[0]))
             self._readFramebuffer = None
         if self.texture is not None:
-            gl.glDeleteTextures(1, (ctypes.c_uint * 1)(self.texture))
+            GL.glDeleteTextures(1, (ctypes.c_uint * 1)(self.texture))
             self.texture = None
         # framebuffers in the widgets' contexts go with those contexts
 
@@ -302,7 +293,7 @@ class GpuSurface:
             compositor.makeCurrent()
             try:
                 self.slots = GLSlots(
-                    compositor.gl, width, height, self.memSize,
+                    width, height, self.memSize,
                     [image.exportHandle() for image in self._images],
                     [s.exportHandle() for s in ready],
                     [s.exportHandle() for s in done])
@@ -356,20 +347,21 @@ class GpuSurface:
         slot = min(self.free)
         self.free.discard(slot)
         compositor = self.compositor
-        gl = compositor.gl
         compositor.makeCurrent()
         try:
             if slot in self.needsDone:
                 self.slots.waitDone(slot)
                 self.needsDone.discard(slot)
             framebuffer = self.slots.framebuffer(slot)
-            gl.glDisable(G.GL_SCISSOR_TEST)
+            GL.glDisable(GL.GL_SCISSOR_TEST)
             for capture, dstRect in layers:
-                capture.drawInto(gl, framebuffer, dstRect)
-            gl.glBindFramebuffer(G.GL_FRAMEBUFFER, 0)
+                capture.drawInto(framebuffer, dstRect)
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
             self.slots.signalReady(slot)
-            gl.glFlush()
-            errors = gl.clearErrors()
+            GL.glFlush()
+            errors = GL.getErrors()
+        except GL.GLException as err:
+            raise GPUShareError("Drawing a frame failed: {}".format(err))
         finally:
             compositor.doneCurrent()
         if errors:
