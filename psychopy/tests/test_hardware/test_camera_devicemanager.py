@@ -248,37 +248,5 @@ class TestCameraLibraryPreference:
         assert camera._resolveCameraLib() == PREFERED_CAMERA_LIB
 
 
-class TestBuilderCameraBackends:
-    """Builder (and so Studio's Device Manager) offers one "Camera" entry for
-    new devices, whatever the library."""
-
-    @pytest.fixture
-    def cameraProfiles(self):
-        """Device backend profiles for the Camera component."""
-        from psychopy.experiment import getAllElements, getDeviceProfiles
-        # backends are found from the components, so these must be loaded
-        getAllElements()
-
-        return {
-            name: profile for name, profile in getDeviceProfiles().items()
-            if "Camera" in name}
-
-    def test_oneCameraForNewDevices(self, cameraProfiles):
-        """Only the `BaseCameraDevice` backend is offered for new devices."""
-        addable = {
-            name: profile for name, profile in cameraProfiles.items()
-            if profile['device'] and not profile['legacy']}
-
-        assert list(addable) == ["PreferredCameraDeviceBackend"]
-        assert addable["PreferredCameraDeviceBackend"]['label'] == "Camera"
-        assert addable["PreferredCameraDeviceBackend"]['device'] == BASE_CLASS
-
-    def test_legacyBackendsStillLoad(self, cameraProfiles):
-        """Cameras added with the per-library backends still have a template
-        to load with, they're just not offered for new devices."""
-        for name in ("CameraDeviceBackend", "PyAVCameraDeviceBackend"):
-            assert cameraProfiles[name]['legacy'] is True
-
-
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

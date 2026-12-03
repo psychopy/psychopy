@@ -8,7 +8,7 @@ from psychopy import logging
 from psychopy.experiment.components import (
     BaseComponent, BaseDeviceComponent, Param, _translate, getInitVals
 )
-from psychopy.preferences import prefs
+from psychopy.preferences import preferences, prefs
 from psychopy.experiment.components.microphone import MicrophoneDeviceBackend
 from psychopy.experiment.devices import DeviceBackend
 
@@ -379,7 +379,7 @@ class BaseCameraDeviceBackend(DeviceBackend):
         return params, order
 
 
-class PreferredCameraDeviceBackend(BaseCameraDeviceBackend):
+class CameraDeviceBackend(BaseCameraDeviceBackend):
     """
     Camera read with whichever library the `cameraLib` preference names.
 
@@ -393,40 +393,8 @@ class PreferredCameraDeviceBackend(BaseCameraDeviceBackend):
     deviceClass = "psychopy.hardware.camera.BaseCameraDevice"
 
 
-class CameraDeviceBackend(BaseCameraDeviceBackend):
-    """
-    Camera read using FFmpeg by way of `ffpyplayer`.
-
-    Legacy: kept so that cameras which were added with it still work, new
-    cameras are added with `PreferredCameraDeviceBackend`.
-    """
-    # name of this backend to display in Device Manager
-    backendLabel = "Camera (FFPyPlayer)"
-    # class of the device which this backend corresponds to
-    deviceClass = "psychopy.hardware.camera.CameraDevice"
-    # don't offer when adding new devices
-    legacy = True
-
-
-class PyAVCameraDeviceBackend(BaseCameraDeviceBackend):
-    """
-    Camera read using FFmpeg by way of PyAV (the `av` package).
-
-    Legacy: kept so that cameras which were added with it still work, new
-    cameras are added with `PreferredCameraDeviceBackend`.
-    """
-    # name of this backend to display in Device Manager
-    backendLabel = "Camera (PyAV)"
-    # class of the device which this backend corresponds to
-    deviceClass = "psychopy.hardware.camera.PyAVCameraDevice"
-    # don't offer when adding new devices
-    legacy = True
-
-
 # register backends with Component
-CameraComponent.registerBackend(PreferredCameraDeviceBackend)
 CameraComponent.registerBackend(CameraDeviceBackend)
-CameraComponent.registerBackend(PyAVCameraDeviceBackend)
 
 
 if __name__ == "__main__":
