@@ -33,6 +33,11 @@ import pyglet
 
 from psychopy.tools.opengl import *
 from psychopy.tools.opengl import glGetError, GL_NO_ERROR, USE_LEGACY_GL
+from psychopy.tools.opengl import _lib
+
+# functions replace their placeholders here too once linked, so calls made
+# through this module are as fast as through `psychopy.tools.opengl`
+_lib.publish(globals())
 
 _PYGLET2 = pyglet.version >= '2.0'
 
