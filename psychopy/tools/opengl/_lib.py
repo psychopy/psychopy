@@ -9,8 +9,11 @@
 
 Each function starts as a `GLFunction` placeholder. The first time one is
 called it finds the function in the driver and replaces itself in the
-namespace it was published in (`psychopy.tools.opengl`), so later calls made
-through that namespace go straight to the `ctypes` function.
+namespaces it was published in (`psychopy.tools.opengl`, and others with the
+same names, e.g. `psychopy.tools.pygletgl`), so later calls made through them
+go straight to the `ctypes` function. Names imported from them before then
+(e.g. `from psychopy.tools.opengl import glClear`) stay placeholders, which
+forward calls to the function with a little overhead.
 
 Error checking (calling `glGetError()` after each function, and raising
 `GLError` for any errors) is turned on with `setErrorChecking()`, or by setting
@@ -40,15 +43,20 @@ DEBUG_GL = _envFlag('PSYCHOPY_DEBUG_GL') or _envFlag('PYGLET_DEBUG_GL')
 
 _checkErrors = DEBUG_GL
 
-# namespace to replace placeholders in once their function is linked
-_namespace = None
+# namespaces to replace placeholders in once their function is linked, the
+# first being `psychopy.tools.opengl`'s, which other functions are looked up in
+_namespaces = []
 
 # every placeholder, to turn error checking on and off for linked functions
 _functions = []
 
 
 def publish(namespace):
-    """Set the namespace placeholders replace themselves in once linked.
+    """Add a namespace placeholders replace themselves in once linked.
+
+    The first is `psychopy.tools.opengl`'s. Others are modules which import
+    all its names to provide them too (e.g. `psychopy.tools.pygletgl`), and
+    should be published once they have.
 
     Parameters
     ----------
@@ -56,8 +64,8 @@ def publish(namespace):
         Globals of the module functions are published in.
 
     """
-    global _namespace
-    _namespace = namespace
+    if not any(namespace is ns for ns in _namespaces):
+        _namespaces.append(namespace)
 
 
 class GLFunction:
@@ -103,7 +111,7 @@ class GLFunction:
         -------
         ctypes function
             The function. Calls to this placeholder are forwarded to it, and
-            it replaces the placeholder in the published namespace.
+            it replaces the placeholder in the published namespaces.
 
         Raises
         ------
@@ -134,8 +142,9 @@ class GLFunction:
         if _checkErrors:
             self._setErrcheck(True)
 
-        if _namespace is not None and _namespace.get(self.__name__) is self:
-            _namespace[self.__name__] = func
+        for namespace in _namespaces:
+            if namespace.get(self.__name__) is self:
+                namespace[self.__name__] = func
 
         return func
 
@@ -193,7 +202,7 @@ def supports(requires):
     if any(v is not None and v <= _BASE_VERSION for v in versions):
         return True
 
-    info = _namespace['gl_info']
+    info = _namespaces[0]['gl_info']
     if not info.have_context():
         return False
     contextVersion = info.get_version()
@@ -276,7 +285,7 @@ _MAX_ERRORS = 32
 
 def _readErrors():
     """Read and clear the current context's errors (which there must be)."""
-    glGetError = _namespace['glGetError']
+    glGetError = _namespaces[0]['glGetError']
     errors = []
     for _ in range(_MAX_ERRORS):
         error = glGetError()
