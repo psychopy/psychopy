@@ -89,12 +89,10 @@ def test_unit_conversions(scaledWin, units, value):
 
 def test_line_widths(scaledWin, monkeypatch):
     # border and grid line widths are in 'pix'
-    import psychopy.visual.textbox as textboxModule
-    import psychopy.visual.textbox.textgrid as textgridModule
+    import psychopy.tools.opengl as GL
 
     widths = []
-    monkeypatch.setattr(textboxModule, 'glLineWidth', widths.append)
-    monkeypatch.setattr(textgridModule, 'glLineWidth', widths.append)
+    monkeypatch.setattr(GL, 'glLineWidth', widths.append)
     textBox = makeTextBox(
         scaledWin, units='pix', size=None, textgrid_shape=(2, 1),
         border_color=[1, 1, 1], border_stroke_width=2,
