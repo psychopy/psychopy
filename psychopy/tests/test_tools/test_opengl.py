@@ -118,7 +118,28 @@ def test_noContext():
         reason="GLFW doesn't work on (macOS) virtual machine")),
 ])
 def test_drawWithWindow(winType):
-    """Functions work with contexts made by each backend."""
+    """Functions work with contexts made by each backend.
+
+    GLFW is tested in a new process, since under Wayland its windows have EGL
+    contexts, which can't be current on the same thread as the GLX contexts of
+    pyglet windows (which other tests leave current), so the GLFW backend
+    refuses to create them once pyglet windows have been used.
+
+    """
+    if winType == 'pyglet':
+        _drawWithWindow(winType)
+        return
+
+    pytest.importorskip('glfw')
+    script = (
+        "import runpy\n"
+        f"runpy.run_path({__file__!r})['_drawWithWindow']({winType!r})\n")
+    subprocess.run([sys.executable, '-c', script], check=True)
+
+
+def _drawWithWindow(winType):
+    """Draw with a window of a backend, checking OpenGL functions work with its
+    context."""
     from psychopy import visual
     win = visual.Window(
         (64, 64), winType=winType, allowGUI=False, autoLog=False)
