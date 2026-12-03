@@ -9,13 +9,7 @@ Created on Mon Jan 07 11:18:51 2013
 import numpy as np
 from weakref import proxy
 from psychopy import core
-from psychopy.tools.opengl import (glCallList, glGenLists, glNewList, glDisable, glEnable,
-                       glTranslatef, glColor4f, glLineWidth, glBegin,
-                       GL_LINES, glEndList, glDeleteLists, GL_COMPILE, glEnd,
-                       GL_TEXTURE0, GL_TEXTURE_2D, GL_TEXTURE_ENV,
-                       GL_TEXTURE_ENV_MODE, GL_MODULATE, GL_UNSIGNED_INT,
-                       glPopMatrix, glBindTexture, glActiveTexture, glTexEnvf,
-                       glPushMatrix, glCallLists, glVertex2i)
+import psychopy.tools.opengl as GL
 from psychopy.visual.helpers import callOnGLThread
 from . import parsedtext
 getTime = core.getTime
@@ -174,12 +168,12 @@ class TextGrid:
 
     def _deleteTextDL(self):
         if self._text_dlist:
-            glDeleteLists(self._text_dlist, 1)
+            GL.glDeleteLists(self._text_dlist, 1)
             self._text_dlist = 0
 
     def _deleteGridLinesDL(self):
         if self._gridlines_dlist:
-            glDeleteLists(self._gridlines_dlist, 1)
+            GL.glDeleteLists(self._gridlines_dlist, 1)
             self._gridlines_dlist = None
 
     def _createParsedTextDocument(self, f):
@@ -193,17 +187,17 @@ class TextGrid:
 
     def _text_glyphs_gl(self):
         if not self._text_dlist:
-            dl_index = glGenLists(1)
-            glNewList(dl_index, GL_COMPILE)
+            dl_index = GL.glGenLists(1)
+            GL.glNewList(dl_index, GL.GL_COMPILE)
 
             ###
-            glActiveTexture(GL_TEXTURE0)
-            glEnable(GL_TEXTURE_2D)
-            glBindTexture(
-                GL_TEXTURE_2D, self._text_box._current_glfont.atlas.texid)
-            glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE)
-            glTranslatef(self._position[0], -self._position[1], 0)
-            glPushMatrix()
+            GL.glActiveTexture(GL.GL_TEXTURE0)
+            GL.glEnable(GL.GL_TEXTURE_2D)
+            GL.glBindTexture(
+                GL.GL_TEXTURE_2D, self._text_box._current_glfont.atlas.texid)
+            GL.glTexEnvf(GL.GL_TEXTURE_ENV, GL.GL_TEXTURE_ENV_MODE, GL.GL_MODULATE)
+            GL.glTranslatef(self._position[0], -self._position[1], 0)
+            GL.glPushMatrix()
 
             ###
 
@@ -214,7 +208,7 @@ class TextGrid:
             line_spacing = self._text_box._getPixelTextLineSpacing()
             line_count = self.getRowCountWithText()
 
-            glColor4f(*self._text_box._toRGBA(self._font_color))
+            GL.glColor4f(*self._text_box._toRGBA(self._font_color))
 
             for r in range(line_count):
                 cline, line_length, line_display_list, line_ords = getLineInfoByIndex(
@@ -223,47 +217,47 @@ class TextGrid:
                     line_display_list[0:line_length] = [
                         active_text_style_dlist(c) for c in line_ords]
 
-                glTranslatef(cline._trans_left * cell_width, -
-                             int(line_spacing/2.0 + cline._trans_top * cell_height), 0)
-                glCallLists(line_length, GL_UNSIGNED_INT,
-                            line_display_list[0:line_length].ctypes)
+                GL.glTranslatef(cline._trans_left * cell_width, -
+                                int(line_spacing/2.0 + cline._trans_top * cell_height), 0)
+                GL.glCallLists(line_length, GL.GL_UNSIGNED_INT,
+                               line_display_list[0:line_length].ctypes)
                 cline._trans_left = 0
-                glTranslatef(-line_length * cell_width - cline._trans_left * cell_width, -
-                             cell_height + int(line_spacing/2.0 + cline._trans_top * cell_height), 0)
+                GL.glTranslatef(-line_length * cell_width - cline._trans_left * cell_width, -
+                                cell_height + int(line_spacing/2.0 + cline._trans_top * cell_height), 0)
 
                 ###
-            glPopMatrix()
-            glBindTexture(GL_TEXTURE_2D, 0)
-            glDisable(GL_TEXTURE_2D)
+            GL.glPopMatrix()
+            GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+            GL.glDisable(GL.GL_TEXTURE_2D)
 
-            glEndList()
+            GL.glEndList()
             self._text_dlist = dl_index
-        glCallList(self._text_dlist)
+        GL.glCallList(self._text_dlist)
 
     def _textgrid_lines_gl(self):
         if self._line_color:
             if not self._gridlines_dlist:
-                dl_index = glGenLists(1)
-                glNewList(dl_index, GL_COMPILE)
+                dl_index = GL.glGenLists(1)
+                GL.glNewList(dl_index, GL.GL_COMPILE)
 
                 # in 'pix', drawn in framebuffer pixels
-                glLineWidth(self._line_width *
-                            self._text_box.getWindow().pixScaleFactor)
-                glColor4f(*self._text_box._toRGBA(self._line_color))
-                glBegin(GL_LINES)
+                GL.glLineWidth(self._line_width *
+                               self._text_box.getWindow().pixScaleFactor)
+                GL.glColor4f(*self._text_box._toRGBA(self._line_color))
+                GL.glBegin(GL.GL_LINES)
                 for x in self._col_lines:
                     for y in self._row_lines:
                         if x == 0:
-                            glVertex2i(x, y)
-                            glVertex2i(int(self._size[0]), y)
+                            GL.glVertex2i(x, y)
+                            GL.glVertex2i(int(self._size[0]), y)
                         if y == 0:
-                            glVertex2i(x, y)
-                            glVertex2i(x, int(-self._size[1]))
-                glEnd()
-                glColor4f(0.0, 0.0, 0.0, 1.0)
-                glEndList()
+                            GL.glVertex2i(x, y)
+                            GL.glVertex2i(x, int(-self._size[1]))
+                GL.glEnd()
+                GL.glColor4f(0.0, 0.0, 0.0, 1.0)
+                GL.glEndList()
                 self._gridlines_dlist = dl_index
-            glCallList(self._gridlines_dlist)
+            GL.glCallList(self._gridlines_dlist)
 
             # self._text_box._te_end_gl()
 
@@ -287,7 +281,7 @@ class TextGrid:
             self._text_document._free()
             del self._text_document
             if self._text_dlist:
-                glDeleteLists(self._text_dlist, 1)
+                GL.glDeleteLists(self._text_dlist, 1)
                 self._text_dlist = 0
             self._current_font_display_lists = None
         except (ModuleNotFoundError, ImportError, AttributeError):
