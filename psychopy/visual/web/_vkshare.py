@@ -298,8 +298,8 @@ class VulkanAllocator:
     ----------
     deviceUUID, driverUUID : str
         UUIDs (hex) of the GPU and driver the OpenGL contexts importing them
-        run on, as `_glext.GLFunctions.uuids()` gives them. Memory can only be
-        shared between contexts on the same device and driver.
+        run on, as `_glext.uuids()` gives them. Memory can only be shared
+        between contexts on the same device and driver.
 
     Raises
     ------
