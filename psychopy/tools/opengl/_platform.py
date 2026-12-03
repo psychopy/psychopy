@@ -155,12 +155,23 @@ else:
 
         return egl.eglGetCurrentContext() if egl is not None else None
 
+    def _getCurrentGLXContext():
+        if _glXGetCurrentContext is None:
+            return None
+
+        return _glXGetCurrentContext()
+
+    # GLX is asked first since it's cheap, whereas until libEGL is loaded,
+    # `_getEGL()` tries (and fails) to find it every time it's called (~50 us).
+    # A GLX and an EGL context can't both be current on the same thread, so the
+    # order doesn't change which context is found.
+
     def getProcAddress(name):
         address = _exportedAddress(_glLib, name)
         if address is not None:
             return address
 
-        if _getCurrentEGLContext():
+        if not _getCurrentGLXContext() and _getCurrentEGLContext():
             return _getEGL().eglGetProcAddress(name.encode('ascii'))
         if _glXGetProcAddressARB is not None:
             return _glXGetProcAddressARB(name.encode('ascii'))
@@ -168,9 +179,7 @@ else:
         return None
 
     def getCurrentContext():
-        context = _getCurrentEGLContext()
-        if not context and _glXGetCurrentContext is not None:
-            context = _glXGetCurrentContext()
+        context = _getCurrentGLXContext() or _getCurrentEGLContext()
 
         return context or None
 
