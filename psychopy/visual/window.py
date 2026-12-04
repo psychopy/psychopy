@@ -1410,13 +1410,18 @@ class Window():
 
     @property
     def currentEditable(self):
-        """The editable (Text?) object that currently has key focus"""
+        """The editable (Text?) object that currently has key focus, or None
+        if none has. Set to None to take focus away from all editables."""
         if self._currentEditableRef:
             return self._currentEditableRef()
 
     @currentEditable.setter
     def currentEditable(self, editable):
         """Keeps the current editable stored as a weak ref"""
+        # None takes focus away from all editables
+        if editable is None:
+            self._currentEditableRef = None
+            return
         # Ensure that item is added to editables list
         self.addEditable(editable)
 

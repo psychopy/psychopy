@@ -520,6 +520,33 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         # Cleanup
         del textbox2
 
+    def test_clear_focus(self):
+        """
+        Check that setting the window's current editable to None takes focus
+        away from all editables, and that focus can be given again after
+        """
+        self.textbox.editable = True
+        textbox2 = TextBox2(self.win, "", "Noto Sans",
+                            pos=(0.5, 0.5), size=(1, 1), units='height',
+                            letterHeight=0.1, colorSpace="rgb", editable=True)
+        try:
+            self.win.currentEditable = self.textbox
+            assert self.textbox.hasFocus
+            # clear focus
+            self.win.currentEditable = None
+            assert self.win.currentEditable is None
+            assert not self.textbox.hasFocus
+            assert not textbox2.hasFocus
+            # both are still editables of the window, so either can be focused
+            editables = [ref() for ref in self.win._editableChildren]
+            assert self.textbox in editables
+            assert textbox2 in editables
+            self.win.currentEditable = textbox2
+            assert textbox2.hasFocus
+        finally:
+            self.textbox.editable = False
+            textbox2.editable = False
+
     def test_not_kept_alive(self):
         """
         Check that textboxes aren't kept alive by their own caret, which would
