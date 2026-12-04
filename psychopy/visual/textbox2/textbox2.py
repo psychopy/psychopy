@@ -766,13 +766,21 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     def text(self, text):
         # convert to string
         text = str(text)
+        # if the text, and everything else it's laid out with, is the same as
+        # when it was last laid out then there's nothing to do (Builder sets
+        # the text every frame when it's updated every frame, changed or not)
+        stylingKey = (text, self.formattingSyntax, self.languageStyle)
+        if (stylingKey == self.__dict__.get('_stylingKey')
+                and self.__dict__.get('_layoutKey') == self._getLayoutKey()):
+            return
         # split into visible text and styling array
         self._stylingObj = Styling(
-            text, 
+            text,
             syntax=self.formattingSyntax,
             languageStyle=self.languageStyle,
         )
         self._text, self._styles = self._stylingObj.getVisibleTextAndStyling()
+        self._stylingKey = stylingKey
 
         self._layout()
 
@@ -833,9 +841,41 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
         return rgba
 
+    def _getLayoutKey(self):
+        """Get the values, besides the text, which `_layout` lays the text out
+        according to.
+
+        Some of these change without the text being laid out again (e.g.
+        `opacity` changes the alpha of `_foreColor` in place, and `font` only
+        swaps `glFont`), and only take effect the next time it is, which is
+        often when the text is next set. So the text setter compares these
+        against the values the text was last laid out with (`_layoutKey`)
+        before skipping layout for text which hasn't changed.
+
+        Returns
+        -------
+        tuple
+            Values to compare (with ``==``) against those of another layout.
+
+        """
+        return (
+            self.glFont,
+            tuple(self._glyphColor),
+            tuple(self.contentBox._size.pix),
+            tuple(self.contentBox._pos.pix),
+            self.alignment,
+            self.letterSpacing,
+            self.hyphenate,
+            self._lineBreaking,
+            self.__dict__.get('ori'),
+            bool(self.flipVert),
+        )
+
     def _layout(self):
         """Layout the text, calculating the vertex locations
         """
+        # values this layout depends on, stored once it's done
+        layoutKey = self._getLayoutKey()
 
         rgb = self._glyphColor
         font = self.glFont
@@ -1219,6 +1259,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self.glFont.upload()
             self.glFont._dirty = False
         self._needVertexUpdate = True
+        self._layoutKey = layoutKey
 
     @attributeSetter
     def ori(self, value):
