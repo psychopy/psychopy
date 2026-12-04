@@ -818,6 +818,8 @@ class Window():
         # store editable stimuli
         self._editableChildren = []
         self._currentEditableRef = None
+        # editables which were autoDrawn at the last flip (see `flip`)
+        self._editablesOnScreen = []
         # store draggable stimuli
         self.currentDraggable = None
 
@@ -1484,21 +1486,40 @@ class Window():
         return False
     
     def nextEditable(self):
-        """Moves focus of the cursor to the next editable window"""
+        """Moves focus of the cursor to the next editable window
+
+        If the editable with focus is on screen (autoDrawn), focus moves to
+        the next one on screen, rather than to one which isn't shown (e.g. a
+        textbox of a later routine).
+        """
         # Clean editables list
         self._cleanEditables()
-        # Progress
-        if self.currentEditable is None:
-            if len(self._editableChildren):
-                self._currentEditableRef = self._editableChildren[0]            
+        # the editables focus moves among
+        onScreen = []
+        for ref in self._editableChildren:
+            obj = ref()
+            if (obj is not None and isinstance(obj.autoDraw, (bool, int, float))
+                    and obj.autoDraw):
+                onScreen.append(ref)
+        current = self.currentEditable
+        if current is None:
+            pool = onScreen or self._editableChildren
+        elif any(ref() is current for ref in onScreen):
+            pool = onScreen
         else:
-            for ref in weakref.getweakrefs(self.currentEditable):
-                if ref in self._editableChildren:
-                    cei = self._editableChildren.index(ref)
+            pool = self._editableChildren
+        # Progress
+        if current is None:
+            if len(pool):
+                self._currentEditableRef = pool[0]
+        else:
+            for ref in weakref.getweakrefs(current):
+                if ref in pool:
+                    cei = pool.index(ref)
                     nei = cei+1
-                    if nei >= len(self._editableChildren):
+                    if nei >= len(pool):
                         nei=0
-                    self._currentEditableRef = self._editableChildren[nei]            
+                    self._currentEditableRef = pool[nei]
         return self.currentEditable
 
     @classmethod
@@ -1614,28 +1635,34 @@ class Window():
         # disable lighting
         self.useLights = False
 
-        # Check for mouse clicks on editables
+        # Decide which editable has focus
         if hasattr(self, '_editableChildren'):
             # Make sure _editableChildren has actually been created
-            editablesOnScreen = []
+            editables = []
             for thisObj in self._editableChildren:
-                # Iterate through editables and decide which one should have focus
                 if isinstance(thisObj, weakref.ref):
                     # Solidify weakref if necessary
                     thisObj = thisObj()
-                if thisObj is None:
-                    continue
-                if isinstance(thisObj.autoDraw, (bool, int, float)):
-                    # Store whether this editable is on screen
-                    editablesOnScreen.append(thisObj.autoDraw)
-                else:
-                    editablesOnScreen.append(False)
+                if thisObj is not None:
+                    editables.append(thisObj)
+            # editables on screen (autoDrawn), as weakrefs, which compare equal
+            # while their objects are the same
+            onScreen = [
+                weakref.ref(thisObj) for thisObj in editables
+                if isinstance(thisObj.autoDraw, (bool, int, float))
+                and thisObj.autoDraw]
+            # If there's only one editable on screen, it starts off with focus,
+            # i.e. it's given focus when the editables on screen change (not
+            # every flip, so focus can be moved to another editable or taken
+            # away)
+            if onScreen != getattr(self, '_editablesOnScreen', None):
+                self._editablesOnScreen = onScreen
+                if len(onScreen) == 1:
+                    self.currentEditable = onScreen[0]()
+            for thisObj in editables:
                 if self._mouse.isPressedIn(thisObj):
                     # If editable was clicked on, give it focus
                     self.currentEditable = thisObj
-            # If there is only one editable on screen, make sure it starts off with focus
-            if sum(editablesOnScreen) == 1:
-                self.currentEditable = self._editableChildren[editablesOnScreen.index(True)]()
 
         flipThisFrame = self._startOfFlip()
         if self.useFBO and flipThisFrame:

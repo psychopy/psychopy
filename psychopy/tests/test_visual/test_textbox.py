@@ -657,6 +657,40 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
             self.textbox.editable = False
             textbox2.editable = False
 
+    def test_focus_on_flip(self):
+        """
+        Check that an editable which comes on screen alone is given focus when
+        the window flips, but that focus moved or taken away after that stays
+        so over later flips
+        """
+        self.textbox.editable = True
+        textbox2 = TextBox2(self.win, "", "Noto Sans",
+                            pos=(0.5, 0.5), size=(1, 1), units='height',
+                            letterHeight=0.1, colorSpace="rgb", editable=True)
+        try:
+            self.win.currentEditable = textbox2
+            self.textbox.autoDraw = True
+            self.win.flip()
+            assert self.textbox.hasFocus, "editable on screen alone should get focus"
+            # tab moves focus among the editables on screen only
+            self.textbox._onText('\t')
+            self.win.flip()
+            assert self.textbox.hasFocus, "tab moved focus to an editable not on screen"
+            # focus taken away
+            self.win.currentEditable = None
+            self.win.flip()
+            assert self.win.currentEditable is None, "focus came back after a flip"
+            # focus given to an editable drawn without autoDraw
+            self.win.currentEditable = textbox2
+            textbox2.draw()
+            self.win.flip()
+            assert textbox2.hasFocus, "focus moved back after a flip"
+        finally:
+            self.textbox.autoDraw = False
+            self.textbox.editable = False
+            textbox2.editable = False
+            self.win.flip()
+
     def test_not_kept_alive(self):
         """
         Check that textboxes aren't kept alive by their own caret, which would
