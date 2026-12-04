@@ -448,17 +448,10 @@ def importConditions(fileName, returnFieldNames=False, selection=""):
                     if val.startswith('[') and val.endswith(']'):
                         # val = eval('%s' %unicode(val.decode('utf8')))
                         val = eval(val)
-                elif val is None or (isinstance(val, (float, np.floating)) and np.isnan(val)):
+                elif pd.api.types.is_scalar(val) and pd.isna(val):
                     val = None
-                else:
-                    try:
-                        if bool(pd.isna(val)):
-                            val = None
-                    except (TypeError, ValueError):
-                        pass
                 thisTrial[fieldName] = val
-            if any(v is not None for v in thisTrial.values()):
-                trialList.append(thisTrial)
+            trialList.append(thisTrial)
         return trialList, fieldNames
 
     if (fileName.endswith(('.csv', '.tsv'))
@@ -528,8 +521,10 @@ def importConditions(fileName, returnFieldNames=False, selection=""):
                         pass
                 fieldName = fieldNames[rangeColsIndex]
                 thisTrial[fieldName] = val
-            if any(v is not None for v in thisTrial.values()):
-                trialList.append(thisTrial)
+            trialList.append(thisTrial)
+        # Formatting can extend the worksheet beyond the last trial.
+        while trialList and all(value is None for value in trialList[-1].values()):
+            trialList.pop()
 
     elif fileName.endswith('.pkl'):
         f = open(fileName, 'rb')
