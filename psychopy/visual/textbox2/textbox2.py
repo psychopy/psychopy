@@ -359,19 +359,20 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     @property
     def palette(self):
         """Describes the current visual properties of the TextBox in a dict"""
-        self._palette = {
-            False: {
-                'lineColor': self._borderColor,
-                'lineWidth': self.borderWidth,
-                'fillColor': self._fillColor
-            },
-            True: {
+        # only make the variant needed, as the colors for when the textbox has
+        # focus are copies, which are slow to make (and this is got every draw)
+        if self.hasFocus:
+            return {
                 'lineColor': self._borderColor-0.1,
                 'lineWidth': self.borderWidth+1,
                 'fillColor': self._fillColor+0.1
             }
+
+        return {
+            'lineColor': self._borderColor,
+            'lineWidth': self.borderWidth,
+            'fillColor': self._fillColor
         }
-        return self._palette[self.hasFocus]
 
     @palette.setter
     def palette(self, value):
@@ -1394,12 +1395,14 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
     def draw(self):
         """Draw the text to the back buffer"""
+        palette = self.palette
         # Border width
-        self.box.setLineWidth(self.palette['lineWidth']) # Use 1 as base if border width is none
-        # Border colour
-        self.box.setLineColor(self.palette['lineColor'], colorSpace='rgb')
-        # Background
-        self.box.setFillColor(self.palette['fillColor'], colorSpace='rgb')
+        self.box.setLineWidth(palette['lineWidth']) # Use 1 as base if border width is none
+        # Border colour and background, given to the box as they are rather
+        # than copied, so it keeps their cached renders between draws (and
+        # they're drawn with this textbox's contrast)
+        self.box.borderColor = palette['lineColor']
+        self.box.fillColor = palette['fillColor']
 
         # Inherit win
         self.box.win = self.win
