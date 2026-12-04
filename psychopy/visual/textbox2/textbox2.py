@@ -61,6 +61,25 @@ codes = {'BOLD_START': u'\uE100',
 re_color_pattern = re.compile('<c=[^>]*>')
 _colorCache = {}
 
+# Building an `ArabicReshaper` parses its configuration each time, which costs
+# more than laying out the text, so one is shared by all `Styling` objects and
+# only built once arabic text is first used (see `_getArabicReshaper`)
+_arabicReshaper = None
+
+
+def _getArabicReshaper():
+    """Get the `ArabicReshaper` shared by all `Styling` objects, building it the
+    first time it's asked for.
+    """
+    global _arabicReshaper
+    if _arabicReshaper is None:
+        _arabicReshaper = ArabicReshaper(configuration={
+            'delete_harakat': False,  # if present, retain any diacritics
+            'shift_harakat_position': False  # shift by 1 to be compatible with the bidi algorithm
+        })
+
+    return _arabicReshaper
+
 wordBreaks = " -\n"  # what about ",."?
 
 
@@ -2008,11 +2027,6 @@ class Styling:
         self.adjustments = []
         # maps indices in visible text to styles
         self.indices = []
-        # initialise arabic reshaper     
-        self.arabicReshaper = ArabicReshaper(configuration={
-            'delete_harakat': False,  # if present, retain any diacritics
-            'shift_harakat_position': False  # shift by 1 to be compatible with the bidi algorithm
-        })
         # do we need arabic or bidi transformation?
         self.needsBidi = languageStyle.lower() in ("rtl", "arabic")
         self.needsArabic = languageStyle.lower() == "arabic"
@@ -2063,7 +2077,13 @@ class Styling:
                 self.escapes = [
                     r"<(?!(?:\/|b|i|span)).+?>(?P<content>.*?)<\/.+?>"  
                 ]
-            
+
+    @property
+    def arabicReshaper(self):
+        """Reshaper used to transform arabic text (`ArabicReshaper`). This is
+        shared by all `Styling` objects and built the first time it's needed.
+        """
+        return _getArabicReshaper()
 
     def raw2visible(self, index):
         """
@@ -2125,7 +2145,7 @@ class Styling:
         # start with raw text
         visibleText = transformedText = self.text
         # reshape text using bidi
-        if self.needsArabic and hasattr(self, "arabicReshaper"):
+        if self.needsArabic:
             visibleText = transformedText = self.arabicReshaper.reshape(transformedText)
         if self.needsBidi:
             visibleText = transformedText = bidi.get_display(transformedText)
