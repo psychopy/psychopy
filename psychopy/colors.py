@@ -371,6 +371,23 @@ class Color:
         # Store requested colour and space (or defaults, if none given)
         self._requested = color
         self._requestedSpace = space
+        # Named colours (and None or "", which mean "none") are the most common,
+        # and parsing them is most of the cost of making a colour, so set them
+        # directly, as `validate` and the `named` setter would (a name sets the
+        # space to "named", whatever space is given). "None" is left to
+        # `validate`, as it reads it as the value None rather than as a name.
+        if color is None or isinstance(color, str) and (
+                color == "" or color != "None" and color.lower() in colorNames):
+            name = color or "none"
+            key = name.lower()
+            self.valid = True
+            # (a copy, so the table of named colours can't be changed through it)
+            self._franca = colorNames[key][:3].copy()
+            if key in ('none', 'transparent'):
+                self._alpha = np.float64(0)  # as `self.alpha = 0` would store
+            self._cache = {'named': name}
+            self._renderCache = {}
+            return
         # Validate and prepare values
         color, space = self.validate(color, space)
         # Convert to lingua franca
