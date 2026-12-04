@@ -620,6 +620,10 @@ class ShapeStim(BaseShapeStim):
         self._initParamsOrig = dir()
         self._initParamsOrig.remove('self')
 
+        # the vertices are given to (and so tesselated by) BaseShapeStim, once
+        # it has set up what they're tesselated with: the winding rule is set
+        # first, as BaseShapeStim doesn't set it
+        self.windingRule = windingRule
         super(ShapeStim, self).__init__(
             win,
             units=units,
@@ -627,8 +631,8 @@ class ShapeStim(BaseShapeStim):
             colorSpace=colorSpace,
             lineColor=lineColor,
             fillColor=fillColor,
-            vertices=None,  # dummy verts
-            closeShape=self.closeShape,
+            vertices=vertices,
+            closeShape=closeShape,
             pos=pos,
             size=size,
             anchor=anchor,
@@ -649,9 +653,6 @@ class ShapeStim(BaseShapeStim):
             lineColorSpace=lineColorSpace
         )
 
-        self.closeShape = closeShape
-        self.windingRule = windingRule
-        self.vertices = vertices
         self.border = vertices
 
         # remove deprecated params (from ShapeStim.__init__):
