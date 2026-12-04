@@ -178,6 +178,6 @@ class TextStim(TextBox2):
         # update as normal
         TextBox2._updateVertices(self)
         # shrinkwrap to text height
-        tight = getattr(self.boundingBox._size, self.units)
+        tight = getattr(self._tightSize, self.units)
         if tight[1] > 0 and tight[1] != self.size[1]:
             self.size = [self.size[0], tight[1]]

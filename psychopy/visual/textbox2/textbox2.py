@@ -214,14 +214,12 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             lineWidth=1, opacity=int(debug),
             autoLog=False
         )
-        # Box around current content, wrapped tight - not drawn
-        self.boundingBox = Rect(
-            win,
-            units='pix', pos=(0, 0), size=(0, 0),  # set later by self.size and self.pos
-            colorSpace=colorSpace, lineColor='blue', fillColor=None,
-            lineWidth=1, opacity=int(debug),
-            autoLog=False
-        )
+        # Box around current content, wrapped tight - not drawn, so its Rect is
+        # only made when asked for (see `boundingBox`); `_updateVertices` keeps
+        # its size, position and orientation here
+        self._tightSize = layout.Size((0, 0), units='pix', win=win)
+        self._tightPos = layout.Position((0, 0), units='pix', win=win)
+        self._tightOri = 0.0
         # Sizing params
         self.letterHeight = letterHeight
         self.padding = padding
@@ -1366,7 +1364,6 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         BaseVisualStim.ori.func(self, value)
         # set on all boxes
         self.box.ori = value
-        self.boundingBox.ori = value
         self.contentBox.ori = value
         if hasattr(self, "_placeholder"):
             self._placeholder.ori = value
@@ -1506,7 +1503,6 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # Inherit win
         self.box.win = self.win
         self.contentBox.win = self.win
-        self.boundingBox.win = self.win
 
         if self._needVertexUpdate:
             #print("Updating vertices...")
@@ -1519,7 +1515,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self.contentBox.draw()
             self.boundingBox.draw()
 
-        tightH = self.boundingBox._size.pix[1]
+        tightH = self._tightSize.pix[1]
         areaH = self.contentBox._size.pix[1]
         if self.overflow in ("scroll",) and tightH > areaH:
             # Draw scrollbar
@@ -1634,6 +1630,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         See Coder demos: shapeContains.py
         """
         if tight:
+            # (`boundingBox` is brought up to date with any changes first)
             return self.boundingBox.contains(x, y, units)
         else:
             return self.box.contains(x, y, units)
@@ -1656,6 +1653,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         See coder demo, shapeContains.py
         """
         if tight:
+            # (`boundingBox` is brought up to date with any changes first)
             return self.boundingBox.overlaps(polygon)
         else:
             return self.box.overlaps(polygon)
@@ -1706,6 +1704,31 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
         return vertices
 
+    @property
+    def boundingBox(self):
+        """A :class:`~psychopy.visual.Rect` wrapped tightly around the text
+        (in 'pix' units, and turned with it), up to date with any changes.
+        Only drawn in debug mode.
+        """
+        self._ensureLayout()
+        if self._needVertexUpdate:
+            self._updateVertices()
+        if '_boundingBox' not in self.__dict__:
+            # made the first time it's asked for, as most textboxes never need it
+            self._boundingBox = Rect(
+                self.win,
+                units='pix', pos=(0, 0), size=(0, 0),
+                colorSpace=self.colorSpace, lineColor='blue', fillColor=None,
+                lineWidth=1, opacity=int(debug),
+                autoLog=False
+            )
+        box = self._boundingBox
+        box.win = self.win
+        box.size = self._tightSize.pix
+        box.pos = self._tightPos.pix
+        box.ori = self._tightOri
+        return box
+
     def _updateVertices(self):
         """Sets Stim.verticesPix and ._borderPix from pos, size, ori,
         flipVert, flipHoriz
@@ -1718,25 +1741,35 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         if hasattr(self, 'flipVert') and self.flipVert:
             flip[1] = -1  # True=(-1), False->(+1)
 
-        self.__dict__['verticesPix'] = self._vertices.pix
+        verts = self._vertices.pix
+        self.__dict__['verticesPix'] = verts
 
-        # tight bounding box
-        if hasattr(self._vertices, self.units) and self.vertices.shape[0] >= 1:
-            verts = self._vertices.pix
-            L = verts[:, 0].min()
-            R = verts[:, 0].max()
-            B = verts[:, 1].min()
-            T = verts[:, 1].max()
-            tightW = R-L
-            Xmid = (R+L)/2
-            tightH = T-B
-            Ymid = (T+B)/2
-            # for the tight box anchor offset is included in vertex calcs
-            self.boundingBox.size = tightW, tightH
-            self.boundingBox.pos = self.pos + (Xmid, Ymid)
+        # tight bounding box, around the glyphs in the text's own frame so that
+        # it turns with the text (see `boundingBox`)
+        if len(verts):
+            if self.ori % 360 == 0:
+                lo, hi = verts.min(axis=0), verts.max(axis=0)
+                mid = (lo + hi) / 2
+                tightOri = self.ori
+            else:
+                # glyphs are drawn at (laid out).dot(rotation) * flip + centre
+                # (see `_layout` and `layout.Vertices.getas`), so undo that
+                glyphFlip = self._vertices._flip[0]
+                rot = self._rotationMatrix
+                centre = self._vertices.pos.pix + np.multiply(
+                    self._vertices.anchorAdjust, self._vertices.size.pix)
+                own = ((verts - centre) * glyphFlip).dot(rot.T)
+                lo, hi = own.min(axis=0), own.max(axis=0)
+                mid = ((lo + hi) / 2).dot(rot) * glyphFlip + centre
+                # flipping one axis turns the text the other way
+                tightOri = -self.ori if glyphFlip[0] * glyphFlip[1] < 0 else self.ori
+            self._tightSize.pix = hi - lo
+            self._tightPos.pix = mid
+            self._tightOri = tightOri
         else:
-            self.boundingBox.size = 0, 0
-            self.boundingBox.pos = self.pos
+            self._tightSize.pix = (0, 0)
+            self._tightPos.pix = self._pos.pix
+            self._tightOri = self.ori
         # box (larger than bounding box) needs anchor offest adding
         self.box.pos = self.pos
         self.box.size = self.size  # this might have changed from _requested

@@ -520,6 +520,40 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         # Cleanup
         del textbox2
 
+    def test_tight_bounding_box(self):
+        """
+        Check that the tight bounding box wraps the glyphs as drawn (in units
+        other than pix, and turned with the text), and is up to date straight
+        after a change, without drawing first
+        """
+        def assertWraps(textbox, label):
+            corners = np.array(textbox.boundingBox._borderPix, float)
+            glyphs = np.array(textbox._vertices.pix, float)
+            centre = corners.mean(axis=0)
+            for a, b in zip(corners, np.roll(corners, -1, axis=0)):
+                # distance of each glyph vertex inside this side of the box
+                normal = np.array([a[1] - b[1], b[0] - a[0]])
+                normal /= np.linalg.norm(normal)
+                if np.dot(centre - a, normal) < 0:
+                    normal = -normal
+                inside = (glyphs - a) @ normal
+                assert inside.min() > -0.01, f"{label}: glyphs outside the box"
+                assert inside.min() < 0.01, f"{label}: box is loose"
+
+        for ori in (0, 30):
+            textbox = TextBox2(self.win, "Some words which wrap", "Noto Sans",
+                               units='pix', pos=(20, 10), size=(100, 60),
+                               letterHeight=12, ori=ori)
+            textbox.draw()
+            assertWraps(textbox, f"ori {ori}")
+            # move and change text without drawing
+            textbox.pos = (-15, -20)
+            textbox.text = "Other words, which also wrap"
+            assertWraps(textbox, f"ori {ori}, changed")
+            # contains uses the up to date box
+            centre = textbox.boundingBox._borderPix.mean(axis=0)
+            assert textbox.contains(*centre, units='pix', tight=True)
+
     def test_clear_focus(self):
         """
         Check that setting the window's current editable to None takes focus

@@ -425,7 +425,7 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
                 font=item['font'] or self.font)
         # Resize textbox to be at least as tall as the text
         question._updateVertices()
-        textHeight = getattr(question.boundingBox._size, question.units)[1]
+        textHeight = getattr(question._tightSize, question.units)[1]
         if textHeight > question.size[1]:
             question.size[1] = textHeight + question.padding[1] * 2
             question._layout()
@@ -644,7 +644,7 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
             resp.borderColor = "red"
         # Resize textbox to be at least as tall as the text
         resp._updateVertices()
-        textHeight = getattr(resp.boundingBox._size, resp.units)[1]
+        textHeight = getattr(resp._tightSize, resp.units)[1]
         if textHeight > resp.size[1]:
             resp.size[1] = textHeight + resp.padding[1] * 2
             resp._layout()
