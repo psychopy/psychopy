@@ -1,47 +1,62 @@
-"""Regression tests for empty-row filtering in data.importConditions (Issue #4552)."""
+"""Regression tests for blank cells in condition files."""
+
+from datetime import datetime
 
 import openpyxl
+import pytest
 
 from psychopy import data
 
 
-def test_import_conditions_ignores_empty_rows(tmp_path, monkeypatch):
-    """Verify trailing and blank Excel and CSV rows whose cells are all None are excluded
-    while partially populated rows and falsy values (such as 0) are preserved."""
-    xlsx_path = tmp_path / "chooseRule.xlsx"
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.append(["condition_file", "weight"])
-    ws.append(["shape.xlsx", 1])
-    ws.append(["colour.xlsx", None])
-    ws.append([None, None])
-    ws.append([None, None])
-    ws.append(["number.xlsx", 0])
-    for _ in range(10):
-        ws.append([None, None])
-    wb.save(xlsx_path)
+@pytest.mark.parametrize("have_xlrd", [False, True], ids=["openpyxl", "pandas"])
+def test_excel_conditions_preserve_interior_blank_rows(tmp_path, monkeypatch, have_xlrd):
+    path = tmp_path / "chooseRule.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.append(["condition_file", "weight"])
+    sheet.append(["shape.xlsx", 1])
+    sheet.append(["colour.xlsx", None])
+    sheet.append([None, None])
+    sheet.append(["number.xlsx", 0])
+    # Formatting an empty cell extends the worksheet past the last trial.
+    sheet["A60"].number_format = "@"
+    workbook.save(path)
 
-    expected = [
+    monkeypatch.setattr(data.utils, "haveXlrd", have_xlrd)
+    assert data.importConditions(str(path)) == [
         {"condition_file": "shape.xlsx", "weight": 1},
         {"condition_file": "colour.xlsx", "weight": None},
+        {"condition_file": None, "weight": None},
         {"condition_file": "number.xlsx", "weight": 0},
     ]
 
-    # Exercise openpyxl fallback reader
-    monkeypatch.setattr(data.utils, "haveXlrd", False)
-    conds_openpyxl = data.importConditions(str(xlsx_path))
-    assert [dict(row) for row in conds_openpyxl] == expected
 
-    # Exercise pandas reader
+def test_csv_conditions_preserve_blank_records(tmp_path):
+    path = tmp_path / "chooseRule.csv"
+    path.write_text("condition_file,weight\nshape.xlsx,1\n,\nnumber.xlsx,0\n,\n", encoding="utf-8")
+
+    assert data.importConditions(str(path)) == [
+        {"condition_file": "shape.xlsx", "weight": 1},
+        {"condition_file": None, "weight": None},
+        {"condition_file": "number.xlsx", "weight": 0},
+        {"condition_file": None, "weight": None},
+    ]
+
+
+def test_excel_conditions_handle_mixed_scalar_values(tmp_path, monkeypatch):
+    path = tmp_path / "dates.xlsx"
+    date = datetime(2025, 1, 15)
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.append(["trial", "date"])
+    sheet.append([1, date])
+    sheet.append([2, None])
+    sheet.append([3, "today"])
+    workbook.save(path)
+
     monkeypatch.setattr(data.utils, "haveXlrd", True)
-    conds_pandas = data.importConditions(str(xlsx_path))
-    assert [dict(row) for row in conds_pandas] == expected
-
-    # Exercise CSV reader with blank lines
-    csv_path = tmp_path / "chooseRule.csv"
-    csv_path.write_text(
-        "condition_file,weight\nshape.xlsx,1\ncolour.xlsx,\n,\nnumber.xlsx,0\n,\n",
-        encoding="utf-8",
-    )
-    conds_csv = data.importConditions(str(csv_path))
-    assert [dict(row) for row in conds_csv] == expected
+    assert data.importConditions(str(path)) == [
+        {"trial": 1, "date": date},
+        {"trial": 2, "date": None},
+        {"trial": 3, "date": "today"},
+    ]
