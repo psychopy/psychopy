@@ -907,15 +907,26 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # then we convert them to the requested units for self._vertices
         # then they are converted back during rendering using standard BaseStim
         visible_text = self._text
-        vertices = np.zeros((len(visible_text) * 4, 2), dtype=np.float32)
         self._charIndices = np.zeros((len(visible_text)), dtype=int)
-        self._colors = np.zeros((len(visible_text) * 4, 4), dtype=np.double)
-        self._texcoords = np.zeros((len(visible_text) * 4, 2), dtype=np.double)
         self._glIndices = np.zeros((len(visible_text) * 4), dtype=int)
         self._renderChars = []
+        # the corners (x, y of each, flattened), texture coords (likewise) and
+        # line of each character, which are gathered in lists and made into
+        # arrays once they're all laid out (setting array slices for each
+        # character took most of the time), and characters with their own color
+        charVertices = []
+        charTexcoords = []
+        lineNs = []
+        customColors = []
+        # styles of each character (or None if there are none of a style)
+        styles = self._styles
+        italics = styles['italic'] if 'italic' in styles else None
+        bolds = styles['bold'] if 'bold' in styles else None
+        boldItalics = styles['bolditalic'] if 'bolditalic' in styles else None
+        colors = styles['color'] if 'color' in styles else None
+        letterSpacing = self.letterSpacing
 
         # the following are used internally for layout
-        self._lineNs = np.zeros(len(visible_text), dtype=int)
         _lineBottoms = []
         self._lineLenChars = []  #
         _lineWidths = []  # width in stim units of each line
@@ -936,76 +947,76 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             charsThisLine = 0
             wordsThisLine = 0
             lineN = 0
+            # values from the glyph for each character, got the first time the
+            # character comes up (glyphs don't change once they're fetched)
+            glyphValues = {}
 
             for i, charcode in enumerate(self._text):
-                printable = True  # unless we decide otherwise
                 # handle formatting codes
                 fakeItalic = 0.0
                 fakeBold = 0.0
-                if "italic" in self._styles and self._styles['italic'][i]:
+                if italics is not None and italics[i]:
                     fakeItalic = 0.1 * font.size
-                if "bold" in self._styles and self._styles['bold'][i]:
+                if bolds is not None and bolds[i]:
                     fakeBold = 0.3 * font.size
-                if "bolditalic" in self._styles and self._styles['bolditalic'][i]:
+                if boldItalics is not None and boldItalics[i]:
                     fakeItalic = 0.1 * font.size
                     fakeBold = 0.3 * font.size
 
                 # handle newline
-                if charcode == '\n':
-                    printable = False
+                printable = charcode != '\n'
 
+                values = glyphValues.get(charcode)
+                if values is None:
+                    if printable:
+                        glyph = font[charcode]
+                        if showWhiteSpace and charcode == " ":
+                            glyph = font[u"·"]
+                        elif charcode == " ":
+                            # glyph size of space is smaller than actual size, so use size of dot instead
+                            glyph.size = font[u"·"].size
+                    else:
+                        glyph = font[u"·"]
+                    u0, v0, u1, v1 = glyph.texcoords
+                    values = glyphValues[charcode] = (
+                        glyph.offset[0],
+                        glyph.offset[1],
+                        glyph.size[1],
+                        glyph.size[0] * alphaCorrection / 2,  # half width
+                        (u0, v0, u0, v1, u1, v1, u1, v0),
+                        glyph.advance[0],
+                        glyph.advance[1],
+                    )
+                offsetX, offsetY, height, halfWidth, texcoords, advanceX, advanceY = values
+
+                # Get top and bottom coords
+                yTop = current[1] + offsetY
+                yBot = yTop - height
                 # handle printable characters
                 if printable:
-                    glyph = font[charcode]
-                    if showWhiteSpace and charcode == " ":
-                        glyph = font[u"·"]
-                    elif charcode == " ":
-                        # glyph size of space is smaller than actual size, so use size of dot instead
-                        glyph.size = font[u"·"].size
-                    # Get top and bottom coords
-                    yTop = current[1] + glyph.offset[1]
-                    yBot = yTop - glyph.size[1]
                     # Get x mid point
-                    xMid = current[0] + glyph.offset[0] + glyph.size[0] * alphaCorrection / 2 + fakeBold / 2
+                    xMid = current[0] + offsetX + halfWidth + fakeBold / 2
                     # Get left and right corners from midpoint
-                    xBotL = xMid - glyph.size[0] * alphaCorrection / 2 - fakeItalic - fakeBold / 2
-                    xBotR = xMid + glyph.size[0] * alphaCorrection / 2 - fakeItalic + fakeBold / 2
-                    xTopL = xMid - glyph.size[0] * alphaCorrection / 2 - fakeBold / 2
-                    xTopR = xMid + glyph.size[0] * alphaCorrection / 2 + fakeBold / 2
-
-                    u0 = glyph.texcoords[0]
-                    v0 = glyph.texcoords[1]
-                    u1 = glyph.texcoords[2]
-                    v1 = glyph.texcoords[3]
+                    xBotL = xMid - halfWidth - fakeItalic - fakeBold / 2
+                    xBotR = xMid + halfWidth - fakeItalic + fakeBold / 2
+                    xTopL = xMid - halfWidth - fakeBold / 2
+                    xTopR = xMid + halfWidth + fakeBold / 2
                 else:
-                    glyph = font[u"·"]
-                    x = current[0] + glyph.offset[0]
-                    yTop = current[1] + glyph.offset[1]
-                    yBot = yTop - glyph.size[1]
+                    x = current[0] + offsetX
                     xBotL = x
                     xTopL = x
                     xBotR = x
                     xTopR = x
-                    u0 = glyph.texcoords[0]
-                    v0 = glyph.texcoords[1]
-                    u1 = glyph.texcoords[2]
-                    v1 = glyph.texcoords[3]
 
-                theseVertices = [[xTopL, yTop], [xBotL, yBot],
-                                 [xBotR, yBot], [xTopR, yTop]]
-                texcoords = [[u0, v0], [u0, v1],
-                             [u1, v1], [u1, v0]]
-
-                vertices[i * 4:i * 4 + 4] = theseVertices
-                self._texcoords[i * 4:i * 4 + 4] = texcoords
-                # handle character color
-                if "color" in self._styles and self._styles['color'][i] is not None:
-                    self._colors[i*4 : i*4+4, :4] = self._styles['color'][i] # set custom color
-                else:
-                    self._colors[i*4 : i*4+4, :4] = rgb # set default color
-                self._lineNs[i] = lineN
-                current[0] = current[0] + (glyph.advance[0] + fakeBold / 2) * self.letterSpacing
-                current[1] = current[1] + glyph.advance[1]
+                charVertices.extend((xTopL, yTop, xBotL, yBot,
+                                     xBotR, yBot, xTopR, yTop))
+                charTexcoords.extend(texcoords)
+                # handle character color (others get the default color)
+                if colors is not None and colors[i] is not None:
+                    customColors.append((i, colors[i]))  # set custom color
+                lineNs.append(lineN)
+                current[0] = current[0] + (advanceX + fakeBold / 2) * letterSpacing
+                current[1] = current[1] + advanceY
 
                 # are we wrapping the line?
                 if charcode == "\n":
@@ -1031,8 +1042,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
                 # end line with auto-wrap on space
                 if current[0] >= lineMax and wordLen > 0:
-                    # move the current word to next line
-                    lineBreakPt = vertices[(i - wordLen + 1) * 4, 0]
+                    # move the current word to next line (vertices are float32,
+                    # as they were when this read them from a float32 array)
+                    lineBreakPt = np.float32(charVertices[(i - wordLen + 1) * 8])
                     if wordsThisLine <= 1:
                         # if whole line is just 1 word, wrap regardless of presence of wordbreak
                         wordLen = 0
@@ -1048,11 +1060,19 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                         # store linebreak point
                         lineBreakPt = current[0]
                     wordWidth = current[0] - lineBreakPt
-                    # shift all chars of the word left by wordStartX
-                    vertices[(i - wordLen + 1) * 4: (i + 1) * 4, 0] -= lineBreakPt
-                    vertices[(i - wordLen + 1) * 4: (i + 1) * 4, 1] -= font.height
+                    # shift all chars of the word left by wordStartX (as float32
+                    # values, as they were when these were float32 arrays)
+                    if wordLen:
+                        start, end = (i - wordLen + 1) * 8, (i + 1) * 8
+                        word = np.array(
+                            charVertices[start:end], dtype=np.float32
+                        ).reshape((-1, 2))
+                        word[:, 0] -= lineBreakPt
+                        word[:, 1] -= font.height
+                        charVertices[start:end] = word.ravel().tolist()
                     # update line values
-                    self._lineNs[i - wordLen + 1: i + 1] += 1
+                    for j in range(i - wordLen + 1, i + 1):
+                        lineNs[j] += 1
                     self._lineLenChars.append(charsThisLine - wordLen)
                     _lineWidths.append(lineBreakPt)
                     lineN += 1
@@ -1082,6 +1102,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             y_advance_list = []
             vertices_list = []
             texcoords_list = []
+            # values from the glyph for each character, got the first time the
+            # character comes up (glyphs don't change once they're fetched)
+            glyphValues = {}
             # keep track of simple char index
             i = 0
             # calculate width of each segments
@@ -1090,63 +1113,66 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 thisSegWidth = 0 # width of this segment
 
                 for charcode in text_seg[this_seg]:
-                    printable = True  # unless we decide otherwise
                     # handle formatting codes
                     fakeItalic = 0.0
                     fakeBold = 0.0
-                    if "italic" in self._styles and self._styles['italic'][i]:
+                    if italics is not None and italics[i]:
                         fakeItalic = 0.1 * font.size
-                    if "bold" in self._styles and self._styles['bold'][i]:
+                    if bolds is not None and bolds[i]:
                         fakeBold = 0.3 * font.size
-                    if "bolditalic" in self._styles and self._styles['bolditalic'][i]:
+                    if boldItalics is not None and boldItalics[i]:
                         fakeItalic = 0.1 * font.size
                         fakeBold = 0.3 * font.size
 
                     # handle newline
-                    if charcode == '\n':
-                        printable = False
+                    printable = charcode != '\n'
 
+                    values = glyphValues.get(charcode)
+                    if values is None:
+                        if printable:
+                            if showWhiteSpace and charcode == " ":
+                                glyph = font[u"·"]
+                            else:
+                                glyph = font[charcode]
+                        else:
+                            glyph = font[u"·"]
+                        u0, v0, u1, v1 = glyph.texcoords
+                        values = glyphValues[charcode] = (
+                            glyph.offset[0],
+                            glyph.offset[1],
+                            glyph.size[1],
+                            glyph.size[0] * alphaCorrection,  # width
+                            (u0, v0, u0, v1, u1, v1, u1, v0),
+                            glyph.advance[0],
+                            glyph.advance[1],
+                        )
+                    offsetX, offsetY, height, width, texcoords, advanceX, advanceY = values
+
+                    yTop = offsetY
+                    yBot = yTop - height
                     # handle printable characters
                     if printable:
-                        if showWhiteSpace and charcode == " ":
-                            glyph = font[u"·"]
-                        else:
-                            glyph = font[charcode]
-                        xBotL = glyph.offset[0] - fakeItalic - fakeBold / 2
-                        xTopL = glyph.offset[0] - fakeBold / 2
-                        yTop = glyph.offset[1]
-                        xBotR = xBotL + glyph.size[0] * alphaCorrection + fakeBold
-                        xTopR = xTopL + glyph.size[0] * alphaCorrection + fakeBold
-                        yBot = yTop - glyph.size[1]
-                        u0 = glyph.texcoords[0]
-                        v0 = glyph.texcoords[1]
-                        u1 = glyph.texcoords[2]
-                        v1 = glyph.texcoords[3]
+                        xBotL = offsetX - fakeItalic - fakeBold / 2
+                        xTopL = offsetX - fakeBold / 2
+                        xBotR = xBotL + width + fakeBold
+                        xTopR = xTopL + width + fakeBold
                     else:
-                        glyph = font[u"·"]
-                        x = glyph.offset[0]
-                        yTop = glyph.offset[1]
-                        yBot = yTop - glyph.size[1]
+                        x = offsetX
                         xBotL = x
                         xTopL = x
                         xBotR = x
                         xTopR = x
-                        u0 = glyph.texcoords[0]
-                        v0 = glyph.texcoords[1]
-                        u1 = glyph.texcoords[2]
-                        v1 = glyph.texcoords[3]
 
                     # calculate width and update segment width
-                    w = glyph.advance[0] + fakeBold / 2
+                    w = advanceX + fakeBold / 2
                     thisSegWidth += w
 
                     # keep vertices, texcoords, width and y_advance of this character
                     vertices_list.append([[xTopL, yTop], [xBotL, yBot],
                                           [xBotR, yBot], [xTopR, yTop]])
-                    texcoords_list.append([[u0, v0], [u0, v1],
-                                           [u1, v1], [u1, v0]])
+                    texcoords_list.append(texcoords)
                     charwidth_list.append(w)
-                    y_advance_list.append(glyph.advance[1])
+                    y_advance_list.append(advanceY)
                     i += 1
 
                 # append width of this segment to the list
@@ -1187,14 +1213,13 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                             theseVertices[j][1] += current[1]
                         texcoords = texcoords_list[i]
 
-                        vertices[i * 4:i * 4 + 4] = theseVertices
-                        self._texcoords[i * 4:i * 4 + 4] = texcoords
-                        # handle character color
-                        if "color" in self._styles and self._styles['color'][i] is not None:
-                            self._colors[i*4 : i*4+4, :4] = self._styles['color'][i] # set custom color
-                        else:
-                            self._colors[i*4 : i*4+4, :4] = rgb # set default color
-                        self._lineNs[i] = lineN
+                        for corner in theseVertices:
+                            charVertices.extend(corner)
+                        charTexcoords.extend(texcoords)
+                        # handle character color (others get the default color)
+                        if colors is not None and colors[i] is not None:
+                            customColors.append((i, colors[i]))  # set custom color
+                        lineNs.append(lineN)
 
                         current[0] = current[0] + charwidth_list[i]
                         current[1] = current[1] + y_advance_list[i]
@@ -1210,7 +1235,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     current[0] = 0
                     current[1] -= font.height
                     
-                    lineBreakPt = vertices[(i-1) * 4, 0]
+                    # (float32, as when this was read from a float32 array)
+                    lineBreakPt = np.float32(charVertices[(i - 1) * 8])
                     self._lineLenChars.append(len(line))
                     _lineWidths.append(lineBreakPt)
 
@@ -1220,6 +1246,19 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         else:
             raise ValueError("Unknown lineBreaking option ({}) is"
                 "specified.".format(self._lineBreaking))
+
+        # make arrays of the values gathered for each character
+        nVerts = len(visible_text) * 4
+        vertices = np.array(
+            charVertices, dtype=np.float32).reshape((nVerts, 2))
+        self._texcoords = np.array(
+            charTexcoords, dtype=np.double).reshape((nVerts, 2))
+        charColors = np.empty((len(visible_text), 4), dtype=np.double)
+        charColors[:] = rgb
+        for i, color in customColors:
+            charColors[i] = color
+        self._colors = np.repeat(charColors, 4, axis=0)
+        self._lineNs = np.array(lineNs, dtype=int)
 
         # Add render-only characters
         for rend in self._renderChars:
