@@ -71,6 +71,12 @@ class TestWebBrowserStim:
         assert host.ping()
         assert _host.BrowserHost.get() is host
 
+    def test_badPermissions(self, win, fakeServer):
+        from psychopy import visual
+        with pytest.raises(ValueError, match='webcam'):
+            visual.WebBrowserStim(win, html='color:0,0,0',
+                                  permissions=['webcam'])
+
     def test_draw(self, win, fakeServer):
         from psychopy import visual
         stim = visual.WebBrowserStim(win, html='color:0,255,0', size=(64, 32),
