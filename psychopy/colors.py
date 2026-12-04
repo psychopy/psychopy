@@ -498,11 +498,32 @@ class Color:
     def __copy__(self):
         return self.__deepcopy__()
 
-    def __deepcopy__(self):
-        dupe = self.__class__(
-            self._requested, self._requestedSpace, self.contrast)
-        dupe.rgba = self.rgba
+    def __deepcopy__(self, memo=None):
+        # Copy the values this color holds directly, rather than making a new
+        # color from the value originally requested then overwriting it with
+        # them: parsing that value again took most of the time, and colors are
+        # copied by every operator and every uncached `render`
+        dupe = self.__class__.__new__(self.__class__)
+        dupe._cache = {}
+        dupe._renderCache = {}
+        contrast = self.contrast
+        dupe.contrast = contrast if isinstance(contrast, (int, float)) else 1
+        dupe.conematrix = self.conematrix
+        dupe._requested = self._requested
+        dupe._requestedSpace = self._requestedSpace
         dupe.valid = self.valid
+        alpha = self.alpha
+        if hasattr(self, '_franca'):
+            # same type as when the copy was made from `rgba`, i.e. with alpha
+            # appended (so an int color only stays int if its alpha is too)
+            dupe._franca = np.array(
+                self._franca, dtype=np.result_type(self._franca, alpha))
+            dupe._cache['rgb'] = dupe._franca
+            # likewise an array of colors gets an alpha for each
+            if dupe._franca.ndim > 1 and np.ndim(alpha) == 0:
+                alpha = np.full(len(dupe._franca), alpha)
+        dupe.alpha = alpha
+
         return dupe
 
     def getReadable(self, contrast=4.5/21):
