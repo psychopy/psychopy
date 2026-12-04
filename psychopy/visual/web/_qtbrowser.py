@@ -185,6 +185,7 @@ class ViewHost(QtCore.QObject):
         self.allowedUrls = cfg.get('allowedUrls') or None
         self.newWindowPolicy = cfg.get('newWindowPolicy', 'same')
         self.maxFps = float(cfg.get('maxFps') or 0)
+        self.permissions = frozenset(cfg.get('permissions') or ())
 
         # frames
         self.ring = None
@@ -466,18 +467,28 @@ class ViewHost(QtCore.QObject):
         self.send('renderGone', status=status.name, code=code)
         QtCore.QTimer.singleShot(0, self.hookProxy)
 
+    def _permitted(self, feature, origin):
+        """Whether the page was given the permissions `feature` needs (see
+        `_protocol.PERMISSION_FEATURES`), telling the stimulus either way."""
+        needs = _protocol.PERMISSION_FEATURES.get(feature)
+        granted = needs is not None and needs <= self.permissions
+        self.send('permissionGranted' if granted else 'permissionDenied',
+                  feature=feature, origin=origin)
+        return granted
+
     def _onPermission(self, permission):
-        self.send('permissionDenied',
-                  feature=permission.permissionType().name,
-                  origin=permission.origin().toString())
-        permission.deny()
+        if self._permitted(permission.permissionType().name,
+                           permission.origin().toString()):
+            permission.grant()
+        else:
+            permission.deny()
 
     def _onFeaturePermission(self, origin, feature):
-        self.send('permissionDenied', feature=feature.name,
-                  origin=origin.toString())
+        policy = QWebEnginePage.PermissionPolicy
+        granted = self._permitted(feature.name, origin.toString())
         self.page.setFeaturePermission(
-            origin, feature,
-            QWebEnginePage.PermissionPolicy.PermissionDeniedByUser)
+            origin, feature, policy.PermissionGrantedByUser if granted
+            else policy.PermissionDeniedByUser)
 
     # ----------------------------------------------------------------------
     # frames
