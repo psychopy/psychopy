@@ -448,7 +448,7 @@ def importConditions(fileName, returnFieldNames=False, selection=""):
                     if val.startswith('[') and val.endswith(']'):
                         # val = eval('%s' %unicode(val.decode('utf8')))
                         val = eval(val)
-                elif np.isnan(val):
+                elif pd.api.types.is_scalar(val) and pd.isna(val):
                     val = None
                 thisTrial[fieldName] = val
             trialList.append(thisTrial)
@@ -522,6 +522,9 @@ def importConditions(fileName, returnFieldNames=False, selection=""):
                 fieldName = fieldNames[rangeColsIndex]
                 thisTrial[fieldName] = val
             trialList.append(thisTrial)
+        # Formatting can extend the worksheet beyond the last trial.
+        while trialList and all(value is None for value in trialList[-1].values()):
+            trialList.pop()
 
     elif fileName.endswith('.pkl'):
         f = open(fileName, 'rb')
