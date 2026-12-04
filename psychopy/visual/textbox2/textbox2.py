@@ -292,7 +292,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             raise ValueError("Unknown lineBreaking option ({}) is"
                 "specified.".format(lineBreaking))
         self._lineBreaking = lineBreaking
-        # then layout the text (setting text triggers _layout())
+        # then set the text (which is laid out when first needed, see
+        # `_ensureLayout`)
         self.formattingSyntax = formattingSyntax
         self.languageStyle = languageStyle
         self._text = ''
@@ -398,7 +399,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     @foreColor.setter
     def foreColor(self, value):
         ColorMixin.foreColor.fset(self, value)
-        self._layout()
+        self._needLayout = True
         if hasattr(self, "foreColor") and hasattr(self, 'caret'):
             self.caret.color = self._foreColor
 
@@ -496,8 +497,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # Refresh pos
         self.pos = self.pos
         # lines wrap according to the size, so lay the text out again
-        if hasattr(self, "_text"):
-            self._layout()
+        self._needLayout = True
 
     @property
     def pos(self):
@@ -546,6 +546,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
     @property
     def vertices(self):
+        self._ensureLayout()
         return WindowMixin.vertices.fget(self)
 
     @vertices.setter
@@ -683,9 +684,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             value = 1
         # Set
         self.__dict__['letterSpacing'] = value
-        # If text has been set, layout
-        if hasattr(self, "_text"):
-            self._layout()
+        # Text needs laying out again
+        self._needLayout = True
 
     @property
     def fontMGR(self):
@@ -753,9 +753,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self._alignY = 'center'
 
         self._needVertexUpdate = True
-        if hasattr(self, "_text"):
-            # If text has been set, layout
-            self._layout()
+        # Text needs laying out again
+        self._needLayout = True
     
     @property
     def rawText(self):
@@ -773,12 +772,12 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     def text(self, text):
         # convert to string
         text = str(text)
-        # if the text, and everything else it's laid out with, is the same as
-        # when it was last laid out then there's nothing to do (Builder sets
-        # the text every frame when it's updated every frame, changed or not)
+        # if the text, and how it's parsed, is the same as last time then
+        # there's nothing to do (Builder sets the text every frame when it's
+        # updated every frame, changed or not), as anything else it's laid out
+        # with is checked before it's next used (see `_ensureLayout`)
         stylingKey = (text, self.formattingSyntax, self.languageStyle)
-        if (stylingKey == self.__dict__.get('_stylingKey')
-                and self.__dict__.get('_layoutKey') == self._getLayoutKey()):
+        if stylingKey == self.__dict__.get('_stylingKey'):
             return
         # split into visible text and styling array
         self._stylingObj = Styling(
@@ -789,7 +788,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self._text, self._styles = self._stylingObj.getVisibleTextAndStyling()
         self._stylingKey = stylingKey
 
-        self._layout()
+        self._needLayout = True
 
     def addCharAtCaret(self, char):
         """Allows a character to be added programmatically at the current caret"""
@@ -852,12 +851,10 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         """Get the values, besides the text, which `_layout` lays the text out
         according to.
 
-        Some of these change without the text being laid out again (e.g.
-        `opacity` changes the alpha of `_foreColor` in place, and `font` only
-        swaps `glFont`), and only take effect the next time it is, which is
-        often when the text is next set. So the text setter compares these
-        against the values the text was last laid out with (`_layoutKey`)
-        before skipping layout for text which hasn't changed.
+        Some of these change without marking the text as needing to be laid out
+        again (e.g. `opacity` changes the alpha of `_foreColor` in place, and
+        `font` only swaps `glFont`), so `_ensureLayout` compares these against
+        the values the text was last laid out with (`_layoutKey`).
 
         Returns
         -------
@@ -877,8 +874,28 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             bool(self.flipVert),
         )
 
+    def _ensureLayout(self):
+        """Lay the text out if anything it's laid out according to has changed
+        since it last was.
+
+        Setters only mark the text as needing to be laid out again (by setting
+        `_needLayout`), so that changing several things (e.g. `text`, `pos` and
+        `size` each frame) lays it out once rather than once per change. This
+        is called before anything uses the layout, i.e. when drawing, and from
+        `vertices`, `_updateVertices`, `_lineBottoms`, `_lineWidths` and the
+        caret.
+        """
+        if '_stylingKey' not in self.__dict__:
+            return  # no text yet, so nothing to lay out
+        if (self.__dict__.get('_needLayout', True)
+                or self.__dict__.get('_layoutKey') != self._getLayoutKey()):
+            self._layout()
+
     def _layout(self):
-        """Layout the text, calculating the vertex locations
+        """Layout the text, calculating the vertex locations, straight away.
+
+        Usually it's better to set `_needLayout` and let `_ensureLayout` lay
+        the text out when needed.
         """
         # values this layout depends on, stored once it's done
         layoutKey = self._getLayoutKey()
@@ -1261,6 +1278,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self.glFont._dirty = False
         self._needVertexUpdate = True
         self._layoutKey = layoutKey
+        self._needLayout = False
 
     @property
     def _lineBottoms(self):
@@ -1270,6 +1288,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         each time so they're correct wherever the textbox has since moved (or
         scrolled) to.
         """
+        self._ensureLayout()
         rel = self._lineBottomsRel
         if not len(rel):
             return rel.copy()
@@ -1288,6 +1307,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         each time so they're correct wherever the textbox has since moved (or
         scrolled) to.
         """
+        self._ensureLayout()
         rel = self._lineWidthsRel
         if not len(self._lineBottomsRel):
             return rel.copy()
@@ -1304,9 +1324,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self.box.ori = value
         self.boundingBox.ori = value
         self.contentBox.ori = value
-        # trigger layout if value has changed
+        # text needs laying out again if value has changed
         if lastOri != value:
-            self._layout()
+            self._needLayout = True
 
     def _setShader(self):
         """Select and compile the shader program to render the glyphs with.
@@ -1427,6 +1447,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
     def draw(self):
         """Draw the text to the back buffer"""
+        self._ensureLayout()
         palette = self.palette
         # Border width
         self.box.setLineWidth(palette['lineWidth']) # Use 1 as base if border width is none
@@ -1643,6 +1664,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         """Sets Stim.verticesPix and ._borderPix from pos, size, ori,
         flipVert, flipHoriz
         """
+        self._ensureLayout()
         # check whether stimulus needs flipping in either direction
         flip = np.array([1, 1])
         if hasattr(self, 'flipHoriz') and self.flipHoriz:
@@ -1954,6 +1976,7 @@ class Caret(ColorMixin):
     @property
     def row(self):
         """What row is caret on?"""
+        self.textbox._ensureLayout()
         # Check that index is with range of all character indices
         if len(self.textbox._lineNs) == 0:  # no chars at all
             return 0
@@ -1970,6 +1993,7 @@ class Caret(ColorMixin):
     @row.setter
     def row(self, value):
         """Use line to index conversion to set index according to row value"""
+        self.textbox._ensureLayout()
         # Figure out how many characters into previous row the cursor was
         charsIn = self.char
         nRows = len(self.textbox._lineLenChars)
@@ -1993,6 +2017,7 @@ class Caret(ColorMixin):
     @property
     def char(self):
         """What character within current line is caret on?"""
+        self.textbox._ensureLayout()
         # Check that index is with range of all character indices
         self.index = min(self.index, len(self.textbox._lineNs))
         self.index = max(self.index, 0)
@@ -2001,6 +2026,7 @@ class Caret(ColorMixin):
     @char.setter
     def char(self, value):
         """Set character within row"""
+        self.textbox._ensureLayout()
         # If setting char to less than 0, move to last char on previous line
         row = self.row
         if value < 0:
@@ -2029,6 +2055,7 @@ class Caret(ColorMixin):
     @property
     def vertices(self):
         textbox = self.textbox
+        textbox._ensureLayout()
         # check we have a caret index
         if self.index is None or self.index > len(textbox._text):
             self.index = len(textbox._text)
@@ -2372,22 +2399,4 @@ class PlaceholderText(TextBox2):
             lineBreaking=parent._lineBreaking,
             autoLog=False, autoDraw=False
         )
-
-    def _layout(self):
-        """Mark the text as needing to be laid out, which is then done the next
-        time it's drawn.
-
-        The placeholder is only drawn while its textbox is editable and empty,
-        but is given every change to the textbox's `pos`, `size`, `alignment`
-        etc., so laying it out each time would usually be wasted.
-        """
-        self._needLayout = True
-
-    def draw(self):
-        """Draw the text to the back buffer, laying it out first if anything has
-        changed since it last was."""
-        if self.__dict__.get('_needLayout'):
-            TextBox2._layout(self)
-            self._needLayout = False
-        TextBox2.draw(self)
 
