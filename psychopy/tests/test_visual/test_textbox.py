@@ -605,6 +605,31 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         finally:
             win.close()
 
+    def test_letter_height_change(self):
+        """
+        Check that changing the letter height after creation (before or after
+        drawing) sizes the text, and the placeholder, as if made at that height
+        """
+        args = dict(units='pix', size=(100, 60), padding=5, editable=True,
+                    placeholder="Placeholder words which wrap")
+        for kind, text in (("text", "Some words which wrap"), ("placeholder", "")):
+            fresh = TextBox2(self.win, text, "Noto Sans", letterHeight=20, **args)
+            fresh.draw()
+            for drawFirst in (False, True):
+                textbox = TextBox2(self.win, text, "Noto Sans", letterHeight=10, **args)
+                if drawFirst:
+                    textbox.draw()
+                textbox.letterHeight = 20
+                textbox.draw()
+                if kind == "placeholder":
+                    got, want = textbox._placeholder, fresh._placeholder
+                else:
+                    got, want = textbox, fresh
+                label = f"{kind}, {'after' if drawFirst else 'before'} drawing"
+                assert got.glFont.size == 20, f"{label}: font size {got.glFont.size}"
+                assert np.allclose(got._tightSize.pix, want._tightSize.pix), (
+                    f"{label}: text {got._tightSize.pix} should be {want._tightSize.pix}")
+
     def test_clear_focus(self):
         """
         Check that setting the window's current editable to None takes focus
