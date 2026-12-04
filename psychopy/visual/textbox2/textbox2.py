@@ -495,6 +495,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self.contentBox.size = self._size - self._padding * 2
         # Refresh pos
         self.pos = self.pos
+        # lines wrap according to the size, so lay the text out again
+        if hasattr(self, "_text"):
+            self._layout()
 
     @property
     def pos(self):
@@ -522,6 +525,10 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     @pos.setter
     def pos(self, value):
         WindowMixin.pos.fset(self, value)
+        # that gives the glyph vertices this textbox's pos, but they're relative
+        # to the content box, so should take its pos (see `vertices`)
+        if hasattr(self, "_vertices"):
+            self._vertices._pos = None
         if hasattr(self, "box"):
             self.box.size = self._pos
         if hasattr(self, "contentBox"):
@@ -533,9 +540,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # Set caret pos again so it recalculates its vertices
         if hasattr(self, "caret"):
             self.caret.index = self.caret.index
-
-        if hasattr(self, "_text"):
-            self._layout()
+        # the text needn't be laid out again, as it's laid out relative to the
+        # content box, so moves with it
         self._needVertexUpdate = True
 
     @property
@@ -863,7 +869,6 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self.glFont,
             tuple(self._glyphColor),
             tuple(self.contentBox._size.pix),
-            tuple(self.contentBox._pos.pix),
             self.alignment,
             self.letterSpacing,
             self.hyphenate,
@@ -1245,22 +1250,49 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # apply orientation
         self.vertices = (vertices * self.contentBox._size.pix).dot(self._rotationMatrix) / self.contentBox._size.pix
 
-        if len(_lineBottoms):
-            if self.flipVert:
-                self._lineBottoms = min(self.contentBox._vertices.pix[:, 1]) - np.array(_lineBottoms)
-            else:
-                self._lineBottoms = max(self.contentBox._vertices.pix[:, 1]) + np.array(_lineBottoms)
-            self._lineWidths = min(self.contentBox._vertices.pix[:, 0]) + np.array(_lineWidths)
-        else:
-            self._lineBottoms = np.array(_lineBottoms)
-            self._lineWidths = np.array(_lineWidths)
+        # store lines relative to the content box, so they move with it (see
+        # `_lineBottoms` and `_lineWidths`)
+        self._lineBottomsRel = np.array(_lineBottoms)
+        self._lineWidthsRel = np.array(_lineWidths)
 
-        # if we had to add more glyphs to make possible then 
+        # if we had to add more glyphs to make possible then
         if self.glFont._dirty:
             self.glFont.upload()
             self.glFont._dirty = False
         self._needVertexUpdate = True
         self._layoutKey = layoutKey
+
+    @property
+    def _lineBottoms(self):
+        """Bottom of each line of text, in 'pix' (`np.ndarray`).
+
+        These are stored relative to the top of the content box, and converted
+        each time so they're correct wherever the textbox has since moved (or
+        scrolled) to.
+        """
+        rel = self._lineBottomsRel
+        if not len(rel):
+            return rel.copy()
+        ys = self.contentBox._vertices.pix[:, 1]
+        if self.flipVert:
+            return ys.min() - rel
+
+        return ys.max() + rel
+
+    @property
+    def _lineWidths(self):
+        """Right edge of each line of text, in 'pix' (`np.ndarray`), or each
+        line's width if there are no lines yet (e.g. there's no text).
+
+        These are stored relative to the left of the content box, and converted
+        each time so they're correct wherever the textbox has since moved (or
+        scrolled) to.
+        """
+        rel = self._lineWidthsRel
+        if not len(self._lineBottomsRel):
+            return rel.copy()
+
+        return self.contentBox._vertices.pix[:, 0].min() + rel
 
     @attributeSetter
     def ori(self, value):
@@ -1929,8 +1961,8 @@ class Caret(ColorMixin):
             self.index = len(self.textbox._lineNs)
         # Get line of index
         if self.index >= len(self.textbox._lineNs):
-            if len(self.textbox._lineBottoms) - 1 > self.textbox._lineNs[-1]:
-                return len(self.textbox._lineBottoms) - 1
+            if len(self.textbox._lineBottomsRel) - 1 > self.textbox._lineNs[-1]:
+                return len(self.textbox._lineBottomsRel) - 1
             return self.textbox._lineNs[-1]
         else:
             return self.textbox._lineNs[self.index]
@@ -2021,8 +2053,8 @@ class Caret(ColorMixin):
         else:
             # Otherwise, get caret position from character vertices
             if self.index >= len(textbox._lineNs):
-                if len(textbox._lineBottoms) - 1 > textbox._lineNs[-1]:
-                    x = textbox._lineWidths[len(textbox._lineBottoms) - 1]
+                if len(textbox._lineBottomsRel) - 1 > textbox._lineNs[-1]:
+                    x = textbox._lineWidths[len(textbox._lineBottomsRel) - 1]
                 else:
                     # If the caret is after the last char, position it to the right
                     chrVerts = textbox._vertices.pix[range((ii-1) * 4, (ii-1) * 4 + 4)]
