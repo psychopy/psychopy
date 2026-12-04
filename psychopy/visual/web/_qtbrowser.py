@@ -728,7 +728,7 @@ class ViewHost(QtCore.QObject):
         try:
             compositor.makeCurrent()
             for capture in captures:
-                capture.destroy(compositor)
+                capture.destroy()
             compositor.doneCurrent()
         except Exception:
             traceback.print_exc()
@@ -974,15 +974,21 @@ class BrowserServer(QtCore.QObject):
         app.installEventFilter(self)
 
     def eventFilter(self, obj, event):
-        """Give popups pages open (e.g. a <select>'s options) to their
-        page."""
+        """Keep windows off the screen, and give popups pages open (e.g. a
+        <select>'s options) to their page."""
         if event.type() == QE.Show and isinstance(obj, QtWidgets.QWidget) \
-                and obj.isWindow() and obj.windowType() == Qt.WindowType.Popup:
-            owner = obj.parentWidget()
-            for view in self.views.values():
-                if view.view is owner:
-                    view.addPopup(obj)
-                    break
+                and obj.isWindow():
+            # pages are only seen in their frames, so windows Chromium opens
+            # itself (popups, tooltips) mustn't appear on the desktop too. A
+            # widget gets its Show event before its window is shown, so this
+            # is still in time.
+            obj.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+            if obj.windowType() == Qt.WindowType.Popup:
+                owner = obj.parentWidget()
+                for view in self.views.values():
+                    if view.view is owner:
+                        view.addPopup(obj)
+                        break
         return False
 
     def gpuCompositor(self):

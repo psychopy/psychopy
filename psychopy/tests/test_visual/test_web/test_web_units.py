@@ -307,13 +307,51 @@ def test_makeBlocking():
         b.close()
 
 
-def test_glFunctionsUnknown():
-    """Names which aren't among the OpenGL functions used raise
-    AttributeError, rather than being looked up."""
-    from psychopy.visual.web import _glext
-    gl = _glext.GLFunctions(lambda name: 0)
-    with pytest.raises(AttributeError):
-        gl.notAFunction
+# OpenGL names sharing frames on the GPU needs, from its extensions
+_SHARING_GL_NAMES = [
+    'glCreateMemoryObjectsEXT', 'glDeleteMemoryObjectsEXT',
+    'glMemoryObjectParameterivEXT', 'glTexStorageMem2DEXT',
+    'glGenSemaphoresEXT', 'glDeleteSemaphoresEXT', 'glSignalSemaphoreEXT',
+    'glWaitSemaphoreEXT', 'glGetUnsignedBytevEXT', 'glGetUnsignedBytei_vEXT',
+    'glImportMemoryFdEXT', 'glImportSemaphoreFdEXT',
+    'glImportMemoryWin32HandleEXT', 'glImportSemaphoreWin32HandleEXT',
+    'GL_DEDICATED_MEMORY_OBJECT_EXT', 'GL_TEXTURE_TILING_EXT',
+    'GL_OPTIMAL_TILING_EXT', 'GL_DEVICE_UUID_EXT', 'GL_DRIVER_UUID_EXT',
+    'GL_UUID_SIZE_EXT', 'GL_HANDLE_TYPE_OPAQUE_FD_EXT',
+    'GL_HANDLE_TYPE_OPAQUE_WIN32_EXT', 'GL_LAYOUT_GENERAL_EXT']
+
+
+def test_glextUsesPsychoPyBindings():
+    """In PsychoPy, the GPU sharing code uses `psychopy.tools.opengl`, which
+    has the extensions' functions and constants."""
+    import psychopy.tools.opengl as GL
+    from psychopy.visual.web import _glext, _gpushare
+    assert _glext.GL is GL
+    assert _gpushare.GL is GL
+    missing = [name for name in _SHARING_GL_NAMES if not hasattr(GL, name)]
+    assert not missing
+
+
+def test_glextStandalone():
+    """The server, which imports the GPU sharing code as scripts, gets its own
+    copy of the OpenGL bindings without importing PsychoPy."""
+    import subprocess
+    from psychopy.visual import web
+    script = (
+        "import sys\n"
+        "sys.path.insert(0, {webDir!r})\n"
+        "import _glext, _gpushare\n"
+        "assert _gpushare.GL is _glext.GL\n"
+        "assert _glext.GL.__name__ == '_psychopy_opengl'\n"
+        "missing = [n for n in {names!r} if not hasattr(_glext.GL, n)]\n"
+        "assert not missing, missing\n"
+        "imported = sorted(m for m in sys.modules\n"
+        "                  if m.split('.')[0] in ('psychopy', 'pyglet'))\n"
+        "assert not imported, imported\n"
+    ).format(webDir=os.path.dirname(web.__file__), names=_SHARING_GL_NAMES)
+    result = subprocess.run([sys.executable, '-c', script],
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
 
 
 def test_vulkanAllocator():

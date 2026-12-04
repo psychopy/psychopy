@@ -1,5 +1,10 @@
 """Tests for `WebBrowserStim` with real pages, which need Qt WebEngine. Pages
 are local, so no internet access is needed."""
+import os
+import re
+import shutil
+import subprocess
+import sys
 import time
 
 import numpy as np
@@ -327,6 +332,31 @@ def test_setHtmlBaseUrl(win, sites):
         stim.close()
 
 
+def _serverWindowsOnScreen():
+    """Geometries of the web browser server's windows shown on the X11
+    screen, or `None` if they can't be listed here."""
+    from psychopy.visual.web import _host
+    if not sys.platform.startswith('linux') or not os.environ.get('DISPLAY') \
+            or not (shutil.which('xwininfo') and shutil.which('xprop')):
+        return None
+    pid = _host.BrowserHost.current().proc.pid
+
+    def run(*args):
+        return subprocess.run(args, capture_output=True, text=True,
+                              timeout=10).stdout
+
+    shown = []
+    tree = run('xwininfo', '-root', '-children')
+    for wid in re.findall(r'^\s+(0x[0-9a-f]+)', tree, re.M):
+        if run('xprop', '-id', wid, '_NET_WM_PID').split('= ')[-1].strip() \
+                != str(pid):
+            continue
+        info = run('xwininfo', '-id', wid)
+        if 'IsViewable' in info:
+            shown.append(re.search(r'-geometry (\S+)', info)[1])
+    return shown
+
+
 def _assertAnimated(stim, duration=1.):
     """Check `ANIM` is shown changing, rather than stuck on one frame."""
     colors = set()
@@ -427,6 +457,8 @@ def test_selectPopup(win, gpuSharing):
         opened = frame()
         # the options are drawn below the select
         assert np.abs(opened.astype(int) - closed).sum() > 1000
+        # but not on the desktop too
+        assert _serverWindowsOnScreen() in (None, [])
 
         for symbol in (key.DOWN, key.DOWN, key.RETURN):
             handle.on_key_press(symbol, 0)
