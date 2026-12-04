@@ -223,6 +223,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # Sizing params
         self.letterHeight = letterHeight
         self.padding = padding
+        # anchor ('center', 'top_left', 'bottom-center'...), given to the box
+        # before size and pos, which place the content box by it
+        self.box.anchor = anchor
         self.size = size
         self.pos = pos
 
@@ -265,9 +268,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self._setShader()
         self._needVertexUpdate = False  # this will be set True during layout
 
-        # standard stimulus params
-        self.pos = pos
-        self.ori = 0.0
+        # orientation (which places the content box again, if not 0)
+        self.ori = ori
         # used at render time
         self._lines = None  # np.array the line numbers for each char
         self._colors = None
@@ -275,7 +277,6 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self.flipHoriz = flipHoriz
         self.flipVert = flipVert
         # params about positioning (after layout has occurred)
-        self.anchor = anchor  # 'center', 'top_left', 'bottom-center'...
         self.alignment = alignment
 
         # box border and fill
@@ -296,9 +297,6 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self.languageStyle = languageStyle
         self._text = ''
         self.text = self.startText = text if text is not None else ""
-
-        # now that we have text, set orientation
-        self.ori = ori
 
         # caret
         self.editable = editable
@@ -564,12 +562,16 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
     @attributeSetter
     def speechPoint(self, value):
+        # the box is a plain rectangle (as made) unless it has had a tail
+        hadTail = self.__dict__.get('speechPoint') is not None
         self.__dict__['speechPoint'] = value
         # Match box size to own size
         self.box.size = self.size
 
         # No tail if value is None
         if value is None:
+            if not hadTail:
+                return
             self.box.vertices = [
                 [0.5, -0.5],
                 [-0.5, -0.5],
@@ -1367,8 +1369,12 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self.contentBox.ori = value
         if hasattr(self, "_placeholder"):
             self._placeholder.ori = value
-        # text needs laying out again if value has changed
         if lastOri != value:
+            # the content box is offset from the anchor in the rotated frame,
+            # so place it again (see `pos`)
+            if hasattr(self, "_pos"):
+                self.pos = self.pos
+            # and the text needs laying out again
             self._needLayout = True
 
     def _setShader(self):

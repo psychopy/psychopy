@@ -554,6 +554,23 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
             centre = textbox.boundingBox._borderPix.mean(axis=0)
             assert textbox.contains(*centre, units='pix', tight=True)
 
+    def test_rotated_content_box(self):
+        """
+        Check that the content box of a rotated textbox with an anchor other
+        than center sits in the middle of its (rotated) box, whether the
+        orientation is given at creation or set after
+        """
+        args = dict(units='pix', pos=(20, 10), size=(100, 60), padding=5,
+                    letterHeight=12, anchor='bottom-left')
+        made = TextBox2(self.win, "Some words", "Noto Sans", ori=30, **args)
+        later = TextBox2(self.win, "Some words", "Noto Sans", **args)
+        later.ori = 30
+        for label, textbox in (("made with ori", made), ("ori set after", later)):
+            boxCentre = np.array(textbox.box._borderPix).mean(axis=0)
+            assert np.allclose(textbox.contentBox._pos.pix, boxCentre), (
+                f"{label}: content box at {textbox.contentBox._pos.pix}, "
+                f"box centre at {boxCentre}")
+
     def test_clear_focus(self):
         """
         Check that setting the window's current editable to None takes focus
