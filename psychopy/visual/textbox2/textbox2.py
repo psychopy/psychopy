@@ -2341,3 +2341,21 @@ class PlaceholderText(TextBox2):
             autoLog=False, autoDraw=False
         )
 
+    def _layout(self):
+        """Mark the text as needing to be laid out, which is then done the next
+        time it's drawn.
+
+        The placeholder is only drawn while its textbox is editable and empty,
+        but is given every change to the textbox's `pos`, `size`, `alignment`
+        etc., so laying it out each time would usually be wasted.
+        """
+        self._needLayout = True
+
+    def draw(self):
+        """Draw the text to the back buffer, laying it out first if anything has
+        changed since it last was."""
+        if self.__dict__.get('_needLayout'):
+            TextBox2._layout(self)
+            self._needLayout = False
+        TextBox2.draw(self)
+
