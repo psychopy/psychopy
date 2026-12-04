@@ -402,20 +402,36 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     @attributeSetter
     def font(self, fontName):
         if isinstance(fontName, GLFont):
+            # a font given ready-made is used at its own size, so it isn't
+            # loaded again when `letterHeight` changes
+            self._fontByName = False
             self.glFont = fontName
             self.__dict__['font'] = fontName.name
         else:
+            self._fontByName = True
             self.__dict__['font'] = fontName
-            # Glyphs are rendered at the resolution of the framebuffer, which
-            # is higher than 'pix' units on high DPI (e.g. Retina) displays,
-            # so the text is drawn sharply. They're still measured in 'pix'.
-            self.glFont = allFonts.getFont(
-                    fontName,
-                    size=self.letterHeightPix,
-                    bold=self.bold,
-                    italic=self.italic,
-                    lineSpacing=self.lineSpacing,
-                    rasterScale=self.win.pixScaleFactor)
+            self.glFont = self._loadFont()
+
+    def _loadFont(self):
+        """Get the font named by `font`, at the size of `letterHeight` (in pix)
+        and with the current `bold`, `italic` and `lineSpacing`.
+
+        Returns
+        -------
+        GLFont or bool
+            The font (shared by everything using the same font at the same
+            size), or False if no font could be found.
+        """
+        # Glyphs are rendered at the resolution of the framebuffer, which
+        # is higher than 'pix' units on high DPI (e.g. Retina) displays,
+        # so the text is drawn sharply. They're still measured in 'pix'.
+        return allFonts.getFont(
+                self.__dict__['font'],
+                size=self.letterHeightPix,
+                bold=self.bold,
+                italic=self.italic,
+                lineSpacing=self.lineSpacing,
+                rasterScale=self.win.pixScaleFactor)
 
     @attributeSetter
     def overflow(self, value):
@@ -671,6 +687,15 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         elif isinstance(value, (list, tuple, np.ndarray)):
             # If given an array, convert it to a Vector
             self._letterHeight = layout.Size(value, units=self.units, win=self.win)
+        # glyphs are got from a font loaded at the letter height, so load it
+        # again at the new one (which lays the text out again, as the layout
+        # depends on `glFont`)
+        glFont = self.__dict__.get('glFont')
+        if (glFont and self.__dict__.get('_fontByName')
+                and glFont.size != self.letterHeightPix):
+            newFont = self._loadFont()
+            if newFont:
+                self.glFont = newFont
 
     def setLetterHeight(self, value, log=None):
         setAttribute(
