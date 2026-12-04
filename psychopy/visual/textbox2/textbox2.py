@@ -487,13 +487,14 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
     @size.setter
     def size(self, value):
-        if hasattr(self, "_placeholder"):
-            self._placeholder.size = value
         WindowMixin.size.fset(self, value)
         if hasattr(self, "box"):
             self.box.size = self._size
         if hasattr(self, "contentBox"):
             self.contentBox.size = self._size - self._padding * 2
+        # placeholder text is laid out in the content box, as text would be
+        if hasattr(self, "_placeholder"):
+            self._placeholder.size = self.contentBox._size
         # Refresh pos
         self.pos = self.pos
         # lines wrap according to the size, so lay the text out again
@@ -535,8 +536,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             # set content box pos with offset for anchor (accounting for orientation)
             self.contentBox.pos = self.pos + np.dot(self.size * self.box._vertices.anchorAdjust, self._rotationMatrix)
             self.contentBox._needVertexUpdate = True
+        # placeholder text is laid out in the content box, as text would be
         if hasattr(self, "_placeholder"):
-            self._placeholder.pos = self._pos
+            self._placeholder.pos = self.contentBox._pos
         # Set caret pos again so it recalculates its vertices
         if hasattr(self, "caret"):
             self.caret.index = self.caret.index
@@ -637,6 +639,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # Update size of bounding box
         if hasattr(self, "contentBox") and hasattr(self, "_size"):
             self.contentBox.size = self._size - self._padding * 2
+        # placeholder text is laid out in the content box, as text would be
+        if hasattr(self, "_placeholder"):
+            self._placeholder.size = self.contentBox._size
 
     @property
     def letterHeight(self):
@@ -1363,6 +1368,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self.box.ori = value
         self.boundingBox.ori = value
         self.contentBox.ori = value
+        if hasattr(self, "_placeholder"):
+            self._placeholder.ori = value
         # text needs laying out again if value has changed
         if lastOri != value:
             self._needLayout = True
@@ -2422,6 +2429,7 @@ class PlaceholderText(TextBox2):
             font=parent.font, bold=parent.bold, italic=parent.italic,
             units=parent.contentBox.units, anchor=parent.contentBox.anchor,
             pos=parent.contentBox.pos,  size=parent.contentBox.size,
+            ori=parent.ori,
             letterHeight=parent.letterHeight,
             color=parent.color, colorSpace=parent.colorSpace,
             fillColor=None,
