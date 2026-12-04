@@ -530,7 +530,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         if hasattr(self, "_vertices"):
             self._vertices._pos = None
         if hasattr(self, "box"):
-            self.box.size = self._pos
+            self.box.pos = self._pos
         if hasattr(self, "contentBox"):
             # set content box pos with offset for anchor (accounting for orientation)
             self.contentBox.pos = self.pos + np.dot(self.size * self.box._vertices.anchorAdjust, self._rotationMatrix)
