@@ -84,10 +84,10 @@ stairCases = []
 # two staircases - one from the top, one from below - to average
 stairCases.append(data.StairHandler(startVal=info['highGamma'], nTrials=info['nTrials'],
         stepSizes=[0.5, 0.5, 0.1, 0.1, 0.1, 0.1, 0.05, 0.05], stepType='lin',
-        nUp=1, nDown=1))
+        nUp=1, nDown=1, extraInfo=info))
 stairCases.append(data.StairHandler(startVal=info['lowGamma'], nTrials=info['nTrials'],
         stepSizes=[0.5, 0.5, 0.1, 0.1, 0.1, 0.1, 0.05, 0.05], stepType='lin',
-        nUp=1, nDown=1))
+        nUp=1, nDown=1, extraInfo=info))
 
 def getResponse(direction):
     """if subject said up when direction was up ( + 1) then increase gamma
@@ -148,7 +148,7 @@ for trialN in range(info['nTrials']):
         presentStimulus(direction)
 
         ans = getResponse(direction)
-        stairCase.addData(ans)
+        stairCase.addResponse(ans)
 
 win.flip()
 core.wait(0.5)
@@ -156,11 +156,12 @@ core.wait(0.5)
 win.close()
 
 # save data
-fileName = gui.fileSaveDlg('.', '%s_%s' %(info['observer'], info['timeStr']))
-stairCases[1].saveAsPickle(fileName + 'hi')
-stairCases[1].saveAsText(fileName + 'hi')
-stairCases[0].saveAsPickle(fileName + 'lo')
-stairCases[0].saveAsText(fileName + 'lo')
+fileName = gui.fileSaveDlg('.', '%s_%s' % (info['observer'], info['timeStr']))
+if fileName:
+    stairCases[1].saveAsPickle(fileName + 'hi')
+    stairCases[1].saveAsText(fileName + 'hi')
+    stairCases[0].saveAsPickle(fileName + 'lo')
+    stairCases[0].saveAsText(fileName + 'lo')
 
 print('That took %.1fmins' % (globalClock.getTime() / 60.0))
 
