@@ -156,6 +156,20 @@ def test_packUnpack():
     assert _protocol.unpack(_protocol.pack(msg)) == msg
 
 
+def test_permissionFeaturesExist():
+    """Features permissions are given for are named as Qt names them, with
+    permissions `WebBrowserStim` knows."""
+    for needs in _protocol.PERMISSION_FEATURES.values():
+        assert needs <= set(_protocol.PERMISSIONS)
+    QtWebEngineCore = pytest.importorskip('PyQt6.QtWebEngineCore')
+    enums = [QtWebEngineCore.QWebEnginePage.Feature]
+    if hasattr(QtWebEngineCore, 'QWebEnginePermission'):  # Qt 6.8+
+        enums.append(QtWebEngineCore.QWebEnginePermission.PermissionType)
+    for enum in enums:
+        for feature in _protocol.PERMISSION_FEATURES:
+            assert hasattr(enum, feature), (enum, feature)
+
+
 def test_shmNameLength():
     """Names fit macOS's 31 character limit (with Python's leading slash)."""
     name = _protocol.shmName(4194304, 2 ** 31, 2 ** 31)

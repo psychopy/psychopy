@@ -1,5 +1,6 @@
 """Tests for `WebBrowserStim` with real pages, which need Qt WebEngine. Pages
 are local, so no internet access is needed."""
+import json
 import os
 import re
 import shutil
@@ -551,6 +552,53 @@ def freshServer():
     _host._shutdownHost()
     yield
     _host._shutdownHost()
+
+
+# asks for the camera and/or microphone, setting `result` to the kinds of
+# tracks got or the name of the error
+MEDIA_PAGE = """<!doctype html><body><script>
+function ask(constraints) {
+  window.result = null;
+  navigator.mediaDevices.getUserMedia(constraints).then(function (stream) {
+    var tracks = stream.getTracks();
+    tracks.forEach(function (t) { t.stop(); });
+    window.result = tracks.map(function (t) { return t.kind; }).sort().join();
+  }, function (err) { window.result = err.name; });
+}
+</script></body>"""
+
+# how Qt WebEngine rejects refused requests (Chrome gives NotAllowedError)
+REFUSED = 'AbortError'
+
+
+def test_permissions(win, monkeypatch, freshServer):
+    """Pages can use the camera and microphone when given them, and only
+    then (Chromium's fake devices stand in for real ones)."""
+    from psychopy import visual
+    monkeypatch.setenv('QTWEBENGINE_CHROMIUM_FLAGS',
+                       '--use-fake-device-for-media-stream')
+
+    def ask(permissions, **constraints):
+        stim = visual.WebBrowserStim(win, html=MEDIA_PAGE, size=(64, 48),
+                                     permissions=permissions,
+                                     waitForLoad=True)
+        try:
+            assert stim.isLoaded, stim.loadError
+            stim.runJavaScript('ask({})'.format(json.dumps(constraints)))
+            assert _flipUntil(stim, lambda: stim.evaluateJavaScript(
+                'window.result') is not None, timeout=10)
+            return stim.evaluateJavaScript('window.result')
+        finally:
+            stim.close()
+
+    assert ask(None, video=True) == REFUSED
+    assert ask(['camera'], video=True) == 'video'
+    # pages share a profile, which mustn't remember it for the site
+    assert ask(None, video=True) == REFUSED
+    assert ask('microphone', audio=True) == 'audio'
+    assert ask(['camera'], video=True, audio=True) == REFUSED
+    assert ask(['camera', 'microphone'], video=True, audio=True) == (
+        'audio,video')
 
 
 def test_gpuTurnedOffByEnvironment(win, monkeypatch, freshServer):
