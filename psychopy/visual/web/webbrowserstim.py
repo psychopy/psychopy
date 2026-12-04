@@ -132,9 +132,15 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
 
     Each page is a private (incognito) browsing session: nothing it stores is
     kept once the experiment ends. Downloads, file uploads, new windows (by
-    default), and permissions such as the camera and location are refused, and
-    dialogs (``alert()``, ``confirm()``, ``prompt()``) are dismissed straight
-    away and logged.
+    default), and permissions not given with `permissions` (such as location)
+    are refused, and dialogs (``alert()``, ``confirm()``, ``prompt()``) are
+    dismissed straight away and logged.
+
+    Pages can only use the camera and microphone in a secure context: pages
+    from ``https://`` addresses, ``http://localhost`` or ``http://127.0.0.1``,
+    and HTML given with `html` (which is loaded from a file, whatever its
+    `baseUrl`). Pages served over plain HTTP from elsewhere, e.g. another
+    computer in the lab, can't use them.
 
     Parameters
     ----------
@@ -185,6 +191,14 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
     newWindowPolicy : str
         What to do with links which would open a new window, `'same'` opens
         them in this page, `'block'` ignores them.
+    permissions : list of str or None
+        Permissions to give the page, `'camera'` and/or `'microphone'` (e.g.
+        for ``navigator.mediaDevices.getUserMedia()``). A page asking for both
+        at once needs both. Requests are answered straight away (there is no
+        prompt) and logged, and everything else is refused (``getUserMedia()``
+        then fails with an ``AbortError``, not the ``NotAllowedError`` other
+        browsers give). They are given to any site the page goes to, so use
+        `allowedUrls` to keep them to sites you trust.
     interpolate : bool
         Whether to interpolate linearly when the page is scaled to its size.
     gpuSharing : bool or str
@@ -246,6 +260,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
                  muted=False,
                  maxFrameRate=60,
                  newWindowPolicy='same',
+                 permissions=None,
                  interpolate=True,
                  gpuSharing='auto',
                  flipHoriz=False,
@@ -272,6 +287,14 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
             raise ValueError(
                 "`newWindowPolicy` must be 'same' or 'block', not {!r}".format(
                     newWindowPolicy))
+        if isinstance(permissions, str):
+            permissions = [permissions]
+        permissions = sorted(set(permissions or ()))
+        unknown = [p for p in permissions if p not in _protocol.PERMISSIONS]
+        if unknown:
+            raise ValueError(
+                "Unknown `permissions` {}, expected some of {}".format(
+                    unknown, list(_protocol.PERMISSIONS)))
 
         # used by property setters, so set first
         self._channel = None
@@ -354,7 +377,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
             bgColor=None if transparent else (255, 255, 255, 255),
             muted=self._muted, maxFps=self._maxFrameRate,
             allowedUrls=list(allowedUrls) if allowedUrls else None,
-            newWindowPolicy=newWindowPolicy)
+            newWindowPolicy=newWindowPolicy, permissions=permissions)
         if html is not None:
             cfg.update(html=html, baseUrl=baseUrl)
         elif url:
@@ -988,6 +1011,9 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
             else:
                 logging.info("{}: loaded {} again after going to another "
                              "site".format(self.name, msg['url']))
+        elif op == 'permissionGranted':
+            logging.info("{}: gave page permission for {} ({})".format(
+                self.name, msg['feature'], msg['origin']))
         elif op == 'permissionDenied':
             logging.info("{}: refused page permission for {} ({})".format(
                 self.name, msg['feature'], msg['origin']))

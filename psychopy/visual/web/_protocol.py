@@ -14,7 +14,7 @@ Messages to the server:
 
 * `create` - open a page (`w`, `h`, `url` or `html` with `baseUrl`, `zoom`,
   `javascript`, `transparent`, `bgColor`, `muted`, `maxFps`, `allowedUrls`,
-  `newWindowPolicy`).
+  `newWindowPolicy`, `permissions`).
 * `navigate` (`url`), `setHtml` (`html`, `baseUrl`), `history` (`action`, one
   of `'back'`, `'forward'`, `'reload'` or `'stop'`), `resize` (`w`, `h`),
   `zoom` (`factor`), `setMuted` (`muted`), `setMaxFps` (`fps`).
@@ -45,9 +45,10 @@ Messages from the server:
   `urlChanged` (`url`), `titleChanged` (`title`).
 * `console` (`level`, `msg`, `line`, `src`), `pageMessage` (`data`, `origin`),
   `dialog` (`kind`, `msg`).
-* `navBlocked` (`url`), `reloaded` (`url`, `form`), `permissionDenied`
-  (`feature`, `origin`), `cursor` (`shape`), `renderGone` (`status`, `code`),
-  `jsResult` (`id`, `ok`, `value` or `error`), `error` (`msg`), `closed`.
+* `navBlocked` (`url`), `reloaded` (`url`, `form`), `permissionGranted` and
+  `permissionDenied` (`feature`, `origin`), `cursor` (`shape`), `renderGone`
+  (`status`, `code`), `jsResult` (`id`, `ok`, `value` or `error`), `error`
+  (`msg`), `closed`.
 
 Messages can pass OS handles to GPU memory and semaphores (`surface` for
 frames on the GPU). On POSIX they are file descriptors sent after the message
@@ -79,6 +80,8 @@ __all__ = [
     'HEADER_SIZE',
     'HEADER_MAGIC',
     'GPU_SHARING_PLATFORM',
+    'PERMISSIONS',
+    'PERMISSION_FEATURES',
     'pack',
     'unpack',
     'shmName',
@@ -116,6 +119,19 @@ FORMATS = {
 HEADER = struct.Struct('<4sIIIIIII')
 HEADER_SIZE = 64  # the header, padded so frames start aligned
 HEADER_MAGIC = b'PWB1'
+
+# permissions a page can be given (`WebBrowserStim`'s `permissions`)
+PERMISSIONS = ('camera', 'microphone')
+
+# permissions a page needs for each feature it can ask for, by the name of the
+# feature's `QWebEnginePermission.PermissionType` (or `QWebEnginePage.Feature`
+# before Qt 6.8); others are always refused. Asking for the camera and
+# microphone at once is one feature, which needs both.
+PERMISSION_FEATURES = {
+    'MediaVideoCapture': frozenset({'camera'}),
+    'MediaAudioCapture': frozenset({'microphone'}),
+    'MediaAudioVideoCapture': frozenset({'camera', 'microphone'})
+}
 
 # whether frames can be shared on the GPU on this platform (see `_gpushare`)
 GPU_SHARING_PLATFORM = sys.platform.startswith('linux') or \
