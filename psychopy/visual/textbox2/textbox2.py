@@ -310,9 +310,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # tail
         self.speechPoint = speechPoint
 
-        # Placeholder text (don't create if this textbox IS the placeholder)
-        if not isinstance(self, PlaceholderText):
-            self._placeholder = PlaceholderText(self, placeholder)
+        # Placeholder text, shown while editable and empty (the box which shows
+        # it is made when first needed, see `_getPlaceholder`)
+        self.__dict__['placeholder'] = placeholder
 
         self.autoDraw = autoDraw
         self.autoLog = autoLog
@@ -1596,7 +1596,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
         # Draw placeholder if blank
         if self.editable and len(self.text) == 0:
-            self._placeholder.draw()
+            self._getPlaceholder().draw()
 
         if self.container is not None:
             self.container.disable()
@@ -1906,6 +1906,14 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         Set text to display when textbox is editable and has no content.
         """
         self.placeholder = value
+
+    def _getPlaceholder(self):
+        """The box which shows the placeholder text, made the first time it's
+        needed: most text boxes are never both editable and empty, and making
+        one costs about as much as making the text box itself."""
+        if '_placeholder' not in self.__dict__:
+            self._placeholder = PlaceholderText(self, self.placeholder)
+        return self._placeholder
 
 
 class Caret(ColorMixin):
