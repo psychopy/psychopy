@@ -424,11 +424,14 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self.__dict__['overflow'] = value
         self.container = None
         self.scrollbar = None
+        # the aperture and scrollbar are put in place when drawn (see
+        # `_placeOverflow`), so they follow the box as it changes
+        self._overflowKey = None
         if value in ("hidden", "scroll"):
             # If needed, create Aperture
             self.container = Aperture(
                 self.win, inverted=False,
-                size=self.contentBox.size, pos=self.contentBox.pos, anchor=self.anchor,
+                size=self.contentBox.size, pos=self.contentBox.pos, anchor='center',
                 shape='square', units=self.units,
                 autoLog=False
             )
@@ -532,6 +535,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             # set content box pos with offset for anchor (accounting for orientation)
             self.contentBox.pos = self.pos + np.dot(self.size * self.box._vertices.anchorAdjust, self._rotationMatrix)
             self.contentBox._needVertexUpdate = True
+            # where the content box rests (in pix), as scrolling moves it from
+            # here (see `_placeOverflow`)
+            self._contentRestPix = np.array(self.contentBox._pos.pix, float)
         # placeholder text is laid out in the content box, as text would be
         if hasattr(self, "_placeholder"):
             self._placeholder.pos = self.contentBox._pos
@@ -1521,29 +1527,36 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self.contentBox.draw()
             self.boundingBox.draw()
 
-        tightH = self._tightSize.pix[1]
-        areaH = self.contentBox._size.pix[1]
-        if self.overflow in ("scroll",) and tightH > areaH:
-            # Draw scrollbar
-            self.scrollbar.draw()
-            # Scroll
-            if self._alignY == "top":
-                # Top aligned means scroll between 1 and 0, and no adjust for line height
-                adjMulti = (-self.scrollbar.markerPos + 1) / 2
-                adjAdd = -self.glFont.descender
-            elif self._alignY == "bottom":
-                # Top aligned means scroll between -1 and 0, and adjust for line height
-                adjMulti = (-self.scrollbar.markerPos - 1) / 2
-                adjAdd = -self.glFont.descender
-            else:
-                # Center aligned means scroll between -0.5 and 0.5, and 50% adjust for line height
-                adjMulti = -self.scrollbar.markerPos / 2
-                adjAdd = 0
-            self.contentBox._pos.pix = self._pos.pix + (
-                0,
-                (tightH - areaH) * adjMulti + adjAdd
-            )
-            self._needVertexUpdate = True
+        if self.container is not None or self.scrollbar is not None:
+            self._placeOverflow()
+
+        if self.overflow in ("scroll",):
+            tightH = self._tightSize.pix[1]
+            areaH = self.contentBox._size.pix[1]
+            offset = 0
+            if tightH > areaH:
+                # Draw scrollbar
+                self.scrollbar.draw()
+                # Scroll
+                if self._alignY == "top":
+                    # Top aligned means scroll between 1 and 0, and no adjust for line height
+                    adjMulti = (-self.scrollbar.markerPos + 1) / 2
+                    adjAdd = -self.glFont.descender
+                elif self._alignY == "bottom":
+                    # Top aligned means scroll between -1 and 0, and adjust for line height
+                    adjMulti = (-self.scrollbar.markerPos - 1) / 2
+                    adjAdd = -self.glFont.descender
+                else:
+                    # Center aligned means scroll between -0.5 and 0.5, and 50% adjust for line height
+                    adjMulti = -self.scrollbar.markerPos / 2
+                    adjAdd = 0
+                offset = (tightH - areaH) * adjMulti + adjAdd
+            # move the content box from where it rests, along the text's own
+            # vertical axis (and back to rest once the text fits)
+            scrolled = self._contentRestPix + np.dot((0, offset), self._rotationMatrix)
+            if not np.array_equal(self.contentBox._pos.pix, scrolled):
+                self.contentBox._pos.pix = scrolled
+                self._needVertexUpdate = True
 
         if self.overflow in ("hidden", "scroll"):
             # Activate aperture
@@ -1602,6 +1615,37 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
         if self.container is not None:
             self.container.disable()
+
+    def _placeOverflow(self):
+        """Put the aperture which clips overflowing text on the content box,
+        and the scrollbar just past the box's right side, both in the box's
+        (rotated) frame, if the box has changed since they were last placed.
+        The scrollbar is upright whatever the box's orientation, as a Slider
+        can't be drawn turned.
+        """
+        rest = self._contentRestPix
+        boxSize = np.array(self._size.pix, float)
+        contentSize = np.array(self.contentBox._size.pix, float)
+        key = (tuple(rest), tuple(boxSize), tuple(contentSize), self.ori)
+        if key == self._overflowKey:
+            return
+        self._overflowKey = key
+        if self.container is not None:
+            aperture = self.container
+            # each setter redraws the aperture's mask unless told not to, so
+            # tell the first two not to
+            aperture._needReset = False
+            aperture.pos = layout.Position(rest, units='pix', win=self.win)
+            aperture._needReset = False
+            aperture.size = layout.Size(contentSize, units='pix', win=self.win)
+            aperture.ori = self.ori
+            # (redrawing the mask turns it on, but it's only wanted for the text)
+            aperture.disable()
+        if self.scrollbar is not None:
+            offset = np.dot((boxSize[0] * 1.05 / 2, 0), self._rotationMatrix)
+            self.scrollbar.pos = layout.Position(rest + offset, units='pix', win=self.win)
+            self.scrollbar.size = layout.Size(
+                (boxSize[0] * 0.05, boxSize[1] / 1.2), units='pix', win=self.win)
 
     def reset(self):
         """Resets the TextBox2 to hold **whatever it was given on initialisation**"""

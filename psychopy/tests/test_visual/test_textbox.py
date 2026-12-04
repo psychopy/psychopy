@@ -571,6 +571,40 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
                 f"{label}: content box at {textbox.contentBox._pos.pix}, "
                 f"box centre at {boxCentre}")
 
+    def test_scroll_placement(self):
+        """
+        Check that a scrolling textbox clips its text to its content box, turned
+        with the box and following it when moved, and scrolls the text along
+        its own vertical axis
+        """
+        # an aperture needs a window with a stencil buffer
+        win = Window((200, 200), monitor="testMonitor", allowGUI=False,
+                     autoLog=False, allowStencil=True)
+        try:
+            textbox = TextBox2(win, "Lots of words to scroll. " * 10, "Noto Sans",
+                               units='pix', pos=(20, 10), size=(100, 60),
+                               padding=5, letterHeight=12, anchor='top-left',
+                               ori=30, overflow='scroll')
+            for move in (None, (-30, -15)):
+                if move is not None:
+                    textbox.pos = move
+                textbox.draw()
+                boxCentre = np.array(textbox.box._borderPix).mean(axis=0)
+                rot = textbox._rotationMatrix
+                # aperture corners are the content box's, turned about the box centre
+                corners = np.array([[-45, -25], [45, -25], [45, 25], [-45, 25]])
+                expected = boxCentre + corners.dot(rot)
+                got = np.array(textbox.container._shape._borderPix)
+                for corner in expected:
+                    assert np.linalg.norm(got - corner, axis=1).min() < 0.01, (
+                        f"aperture corners {got} should be {expected}")
+                # scrolled along the text's own vertical axis, from the box centre
+                moved = (textbox.contentBox._pos.pix - boxCentre).dot(rot.T)
+                assert abs(moved[0]) < 0.01, f"scrolled sideways by {moved[0]}"
+                assert moved[1] < 0, "text should be scrolled to its top"
+        finally:
+            win.close()
+
     def test_clear_focus(self):
         """
         Check that setting the window's current editable to None takes focus
