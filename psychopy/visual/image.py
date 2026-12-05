@@ -633,17 +633,24 @@ class ImageStim(BaseVisualStim, DraggingMixin, ContainerMixin, ColorMixin,
     def image(self, value):
         """The image file to be presented (most formats supported).
 
-        This can be a path to a local image file, a Pillow image, or a NumPy
-        array of shape [H, W, C] where C are channels. The third dim will usually have
+        This can be a path-like object to a local image file, a Pillow image,
+        or a NumPy array of shape [H, W, C] where C is the number of channels.
+        The third dimension will usually have
         length 1 (defining an intensity-only image), 3 (defining an RGB image)
         or 4 (defining an RGBA image).
 
-        If passing a numpy array to the image attribute, the size attribute of
+        If passing a NumPy array to the image attribute, the size attribute of
         ImageStim must be set explicitly.
 
         For an image hosted at a URL, download it before starting the
         experiment and pass its local path or a decoded Pillow image.
         """
+        if isinstance(value, str) and value.lower().startswith(("http://", "https://")):
+            raise IOError(
+                "ImageStim cannot load a URL directly. Download it first and "
+                "pass a local path or a Pillow image."
+            )
+
         self.__dict__['image'] = self._imName = value
 
         # The texture we own is about to be replaced, so drop anything mapped

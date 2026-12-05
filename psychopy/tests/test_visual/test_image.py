@@ -50,6 +50,13 @@ class TestImage(_TestUnitsMixin, _TestBoilerplateMixin, _TestSerializationMixin)
         # self.win.getMovieFrame(buffer='back').save(Path(utils.TESTS_DATA_PATH) / "test_image_flip_anchor_horiz.png")
         utils.compareScreenshot("test_image_flip_anchor_horiz.png", self.win, crit=7)
 
+    @pytest.mark.parametrize("scheme", ["http", "https"])
+    def test_image_url_explains_local_download(self, scheme):
+        previous = self.obj.image
+        with pytest.raises(IOError, match="Download it first"):
+            self.obj.image = f"{scheme}://example.org/stimulus.png"
+        assert self.obj.image == previous
+
     def test_image_data(self):
         """
         Check that texture memory can be read and written through `.imageData`
