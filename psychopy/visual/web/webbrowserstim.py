@@ -1118,6 +1118,9 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         """
         if win is None:
             win = self.win
+        if self._interactive and win is self.win:
+            # so the window knows it's on screen (to be clicked)
+            win._drawnEditable(self)
         self._selectWindow(win)
         self._lastDrawTime = core.getTime()
         self._pumpGL()

@@ -691,6 +691,44 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
             textbox2.editable = False
             self.win.flip()
 
+    def test_focus_only_on_screen(self):
+        """
+        Check that only editables on screen (drawn before the flip, with or
+        without autoDraw) take focus when clicked or tabbed to, and that tab
+        goes through them in the order they're drawn
+        """
+        args = dict(units='pix', size=(40, 20), letterHeight=10, editable=True)
+        unshown = TextBox2(self.win, "", "Noto Sans", **args)
+        a = TextBox2(self.win, "", "Noto Sans", **args)
+        b = TextBox2(self.win, "", "Noto Sans", **args)
+        isPressedIn = self.win._mouse.isPressedIn
+        try:
+            # shown and hidden by autoDraw first, which reorders the editables
+            for box in (a, b):
+                box.autoDraw = True
+                self.win.flip()
+                box.autoDraw = False
+            self.win.currentEditable = b
+            # a click where the unshown editable is doesn't focus it
+            self.win._mouse.isPressedIn = lambda obj, *args, **kw: obj is unshown
+            a.draw()
+            b.draw()
+            self.win.flip()
+            self.win._mouse.isPressedIn = isPressedIn
+            assert b.hasFocus, "a click gave focus to an editable not drawn"
+            # tab goes through the drawn editables, in the order they're drawn
+            for want in (a, b, a):
+                self.win.currentEditable._onText('\t')
+                a.draw()
+                b.draw()
+                self.win.flip()
+                assert want.hasFocus, "tab didn't go to the next editable drawn"
+        finally:
+            self.win._mouse.isPressedIn = isPressedIn
+            for box in (unshown, a, b):
+                box.editable = False
+            self.win.flip()
+
     def test_not_kept_alive(self):
         """
         Check that textboxes aren't kept alive by their own caret, which would

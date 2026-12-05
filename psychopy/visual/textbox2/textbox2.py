@@ -1527,6 +1527,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
     def draw(self):
         """Draw the text to the back buffer"""
+        if self._editable:
+            # so the window knows it's on screen (to be clicked or tabbed to)
+            self.win._drawnEditable(self)
         self._ensureLayout()
         palette = self.palette
         # Border width
