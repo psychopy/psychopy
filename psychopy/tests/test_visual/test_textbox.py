@@ -729,6 +729,41 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
                 box.editable = False
             self.win.flip()
 
+    def test_placeholder_follows(self):
+        """
+        Check that the placeholder takes on the textbox's settings, whether
+        given when it's made or changed after the placeholder is first drawn
+        """
+        def assertFollows(textbox, label):
+            placeholder = textbox._placeholder
+            assert placeholder.glFont is textbox.glFont, f"{label}: font"
+            assert np.allclose(placeholder._foreColor.rgb, textbox._foreColor.rgb), (
+                f"{label}: color")
+            assert placeholder.contrast == textbox.contrast, f"{label}: contrast"
+            assert placeholder.opacity == 0.5 * textbox.opacity, f"{label}: opacity"
+            for name in ('flipHoriz', 'flipVert', 'letterSpacing', 'hyphenate'):
+                assert getattr(placeholder, name) == getattr(textbox, name), (
+                    f"{label}: {name}")
+
+        settings = dict(color='red', contrast=0.5, opacity=0.8, flipHoriz=True,
+                        letterSpacing=1.5, hyphenate=False)
+        args = dict(units='pix', size=(100, 60), padding=5, letterHeight=12,
+                    editable=True, placeholder="Placeholder words")
+        made = TextBox2(self.win, "", "Noto Serif", **args, **settings)
+        later = TextBox2(self.win, "", "Noto Sans", **args)
+        try:
+            made.draw()
+            later.draw()
+            later.font = "Noto Serif"
+            for name, value in settings.items():
+                setattr(later, name, value)
+            later.draw()
+            assertFollows(made, "given when made")
+            assertFollows(later, "changed after")
+        finally:
+            made.editable = False
+            later.editable = False
+
     def test_lose_focus(self):
         """
         Check that setting `hasFocus` False moves focus to the next editable

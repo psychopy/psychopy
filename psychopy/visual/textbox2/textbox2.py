@@ -2028,6 +2028,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         one costs about as much as making the text box itself."""
         if '_placeholder' not in self.__dict__:
             self._placeholder = PlaceholderText(self, self.placeholder)
+        else:
+            # settings which aren't passed on to it when they're set
+            self._placeholder.follow(self)
         return self._placeholder
 
 
@@ -2546,21 +2549,29 @@ class PlaceholderText(TextBox2):
     def __init__(self, parent, text):
         # Should only ever be called from a textbox, make sure parent is a textbox
         assert isinstance(parent, TextBox2), "Parent of PlaceholderText object must be of type visual.TextBox2"
+        # colour settings, which `follow` compares against the parent's
+        self._followedColor = self._parentColor(parent)
         # Create textbox sdfs df
         TextBox2.__init__(
             self, parent.win, text,
-            font=parent.font, bold=parent.bold, italic=parent.italic,
+            # the parent's font as it is, so it's at the same size, bold,
+            # italic and line spacing (and the same if it was given ready-made)
+            font=parent.glFont,
             units=parent.contentBox.units, anchor=parent.contentBox.anchor,
             pos=parent.contentBox.pos,  size=parent.contentBox.size,
             ori=parent.ori,
             letterHeight=parent.letterHeight,
-            color=parent.color, colorSpace=parent.colorSpace,
+            # the parent's colour as rgb, as its `color` has its contrast
+            # applied, which would then be applied again
+            color=self._followedColor[0], colorSpace='rgb',
+            contrast=parent.contrast,
             fillColor=None,
             borderColor=None,
-            opacity=0.5,
-            lineSpacing=parent.lineSpacing,
+            opacity=self._followedColor[1],
             padding=0,  # gap between box and text
             alignment=parent.alignment,
+            letterSpacing=parent.letterSpacing,
+            hyphenate=parent.hyphenate,
             flipHoriz=parent.flipHoriz,
             flipVert=parent.flipVert,
             languageStyle=parent.languageStyle,
@@ -2569,4 +2580,42 @@ class PlaceholderText(TextBox2):
             lineBreaking=parent._lineBreaking,
             autoLog=False, autoDraw=False
         )
+
+    @staticmethod
+    def _parentColor(parent):
+        """The parent's text colour (as rgb), the opacity to show placeholder
+        text at (half the parent's) and the parent's contrast."""
+        opacity = parent.opacity
+        if opacity is None:
+            opacity = 1
+        return (tuple(np.ravel(parent._foreColor.rgb)), 0.5 * opacity,
+                parent.contrast)
+
+    def follow(self, parent):
+        """Take on any of the parent's settings which have changed since this
+        was made or last followed them, other than those its setters pass on
+        as they're set (position, size, units, orientation, letter height,
+        alignment, language style and the text).
+
+        Parameters
+        ----------
+        parent : TextBox2
+            The text box this shows the placeholder text of.
+        """
+        # font (which has the parent's size, bold, italic and line spacing)
+        if self.glFont is not parent.glFont:
+            self.font = parent.glFont
+        # colour
+        color = self._parentColor(parent)
+        if color != self._followedColor:
+            self._followedColor = color
+            self.color = color[0]
+            self.contrast = color[2]
+            self.opacity = color[1]
+        # layout
+        for name in ('flipHoriz', 'flipVert', 'overflow', 'letterSpacing',
+                     'hyphenate'):
+            value = getattr(parent, name)
+            if getattr(self, name) != value:
+                setattr(self, name, value)
 
