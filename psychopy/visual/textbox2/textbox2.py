@@ -1960,10 +1960,14 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     @hasFocus.setter
     def hasFocus(self, focus):
         if focus is False and self.hasFocus:
-            # If focus is being set to False, tell window to 
+            # If focus is being set to False, tell window to
             # give focus to next editable.
             if self.win:
                 self.win.nextEditable()
+                # if there's no other to give it to, focus comes back to
+                # this one, so take it away from all of them
+                if self.win.currentEditable is self:
+                    self.win.currentEditable = None
         elif focus is True and self.hasFocus is False:
             # If focus is being set True, set textbox instance to be
             # window.currentEditable.

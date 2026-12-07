@@ -729,6 +729,35 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
                 box.editable = False
             self.win.flip()
 
+    def test_lose_focus(self):
+        """
+        Check that setting `hasFocus` False moves focus to the next editable
+        on screen, or takes it away if there's no other, and that it stays
+        away over later flips
+        """
+        args = dict(units='pix', size=(40, 20), letterHeight=10, editable=True)
+        a = TextBox2(self.win, "", "Noto Sans", **args)
+        b = TextBox2(self.win, "", "Noto Sans", **args)
+        try:
+            a.autoDraw = True
+            b.autoDraw = True
+            self.win.flip()
+            self.win.currentEditable = a
+            a.hasFocus = False
+            assert b.hasFocus, "focus didn't move to the other editable on screen"
+            # the only editable on screen
+            a.autoDraw = False
+            self.win.flip()
+            b.hasFocus = False
+            assert self.win.currentEditable is None, "focus came back to the textbox"
+            self.win.flip()
+            assert self.win.currentEditable is None, "focus came back after a flip"
+        finally:
+            for box in (a, b):
+                box.autoDraw = False
+                box.editable = False
+            self.win.flip()
+
     def test_not_kept_alive(self):
         """
         Check that textboxes aren't kept alive by their own caret, which would
