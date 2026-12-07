@@ -141,7 +141,8 @@ class Polygon(ShapeStim):
             self.__dict__['radius'] = np.array(0.5)
         else:
             self.radius = np.asarray(radius)
-        self._calcVertices()
+        # (given to ShapeStim, which tesselates them, so only once)
+        vertices = self._calcVertices()
 
         super(Polygon, self).__init__(
             win,
@@ -149,7 +150,7 @@ class Polygon(ShapeStim):
             lineWidth=lineWidth,
             lineColor=lineColor,
             fillColor=fillColor,
-            vertices=self.vertices,
+            vertices=vertices,
             closeShape=True,
             pos=pos,
             size=size,
@@ -173,6 +174,14 @@ class Polygon(ShapeStim):
         )
 
     def _calcVertices(self):
+        """Get the vertices of the polygon for its `edges` and `radius` (to
+        set as `vertices`, which tesselates them).
+
+        Returns
+        -------
+        numpy.ndarray
+            Nx2 array of vertices.
+        """
         if self.edges == "circle":
             # If circle is requested, calculate min edges needed for it to appear smooth
             edges = self._calculateMinEdges(self.__dict__['lineWidth'], threshold=1)
@@ -182,7 +191,7 @@ class Polygon(ShapeStim):
         else:
             edges = self.edges
         # calculate edges
-        self.vertices = self._calcEquilateralVertices(edges, self.radius)
+        return self._calcEquilateralVertices(edges, self.radius)
         
     @attributeSetter
     def edges(self, edges):
@@ -191,8 +200,7 @@ class Polygon(ShapeStim):
         :ref:`Operations <attrib-operations>` supported.
         """
         self.__dict__['edges'] = edges
-        self._calcVertices()
-        self.setVertices(self.vertices, log=False)
+        self.setVertices(self._calcVertices(), log=False)
 
     def setEdges(self, edges, operation='', log=None):
         """Usually you can use 'stim.attribute = value' syntax instead,
@@ -209,8 +217,9 @@ class Polygon(ShapeStim):
             "size and shape of a Circle, same as other visual stimuli."
         ))
         self.__dict__['radius'] = np.array(radius)
-        self._calcVertices()
-        self.setVertices(self.vertices, log=False)
+        # (while being made, the vertices are set, and tesselated, after this)
+        if '_tesselVertices' in self.__dict__:
+            self.setVertices(self._calcVertices(), log=False)
 
     def setRadius(self, radius, operation='', log=None):
         """Usually you can use 'stim.attribute = value' syntax instead,

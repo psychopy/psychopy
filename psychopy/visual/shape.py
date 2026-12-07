@@ -297,9 +297,9 @@ class BaseShapeStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
         can be manually specified
         """
         d = numpy.pi * 2 / edges
-        vertices = numpy.asarray(
-            [numpy.asarray((numpy.sin(e * d), numpy.cos(e * d))) * radius
-             for e in range(int(round(edges)))])
+        angles = numpy.arange(int(round(edges))) * d
+        vertices = numpy.column_stack(
+            (numpy.sin(angles), numpy.cos(angles))) * radius
         return vertices
 
     @staticmethod

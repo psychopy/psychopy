@@ -75,4 +75,28 @@ class TestCircle(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _TestS
             self.obj.draw()
             # self.win.getMovieFrame(buffer='back').save(Path(utils.TESTS_DATA_PATH) / filename)
             # utils.compareScreenshot(Path(utils.TESTS_DATA_PATH) / filename, self.win, crit=20)
-          
+
+    def test_tesselated_once(self, monkeypatch):
+        """Check that a circle (or polygon) tesselates its vertices once when
+        it's made, and once when its edges or radius change."""
+        from psychopy.visual.shape import ShapeStim
+        count = []
+        tesselate = ShapeStim._tesselate
+
+        def counted(stim, *args, **kwargs):
+            count.append(stim)
+            return tesselate(stim, *args, **kwargs)
+
+        monkeypatch.setattr(ShapeStim, '_tesselate', counted)
+        for label, make in (
+                ("circle", lambda: visual.Circle(self.win, size=0.5)),
+                ("circle by radius", lambda: visual.Circle(self.win, radius=0.3)),
+                ("polygon", lambda: visual.Polygon(self.win, edges=6, size=0.5))):
+            del count[:]
+            shape = make()
+            assert len(count) == 1, f"{label} tesselated {len(count)} times when made"
+            for name, value in (('edges', 5), ('radius', 0.2)):
+                del count[:]
+                setattr(shape, name, value)
+                assert len(count) == 1, (
+                    f"{label} tesselated {len(count)} times when {name} set")
