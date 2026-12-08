@@ -1482,6 +1482,10 @@ class Window():
                 # If editable was current, move on to next current
                 if self.currentEditable == editable:
                     self.nextEditable()
+                    # if there's no other to move to, focus comes back to
+                    # this one, so take it away from all of them
+                    if self.currentEditable is editable:
+                        self.currentEditable = None
                 self._editableChildren.remove(ref)
                 return True
             else:

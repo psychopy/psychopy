@@ -890,6 +890,42 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
                 box.editable = False
             self.win.flip()
 
+    def test_lose_focus_when_removed(self):
+        """
+        Check that a focused textbox made uneditable, or no longer autoDrawn,
+        loses focus (to another editable, or to none if there's no other), so
+        typing no longer reaches it
+        """
+        args = dict(units='pix', size=(40, 20), letterHeight=10, editable=True)
+        for remove in ("editable", "autoDraw"):
+            self.win.currentEditable = None
+            a = TextBox2(self.win, "", "Noto Sans", **args)
+            b = TextBox2(self.win, "", "Noto Sans", **args)
+            try:
+                b.editable = False
+                a.autoDraw = True
+                self.win.flip()
+                self.win.currentEditable = a
+                setattr(a, remove, False)
+                assert self.win.currentEditable is None, (
+                    f"{remove}=False: textbox kept focus")
+                self.win.flip()
+                assert self.win.currentEditable is None, (
+                    f"{remove}=False: focus came back after a flip")
+                # with another to move to
+                a.editable = b.editable = True
+                a.autoDraw = b.autoDraw = True
+                self.win.flip()
+                self.win.currentEditable = a
+                setattr(a, remove, False)
+                assert self.win.currentEditable is b, (
+                    f"{remove}=False: focus should move to the other textbox")
+            finally:
+                for box in (a, b):
+                    box.autoDraw = False
+                    box.editable = False
+                self.win.flip()
+
     def test_not_kept_alive(self):
         """
         Check that textboxes aren't kept alive by their own caret, which would
