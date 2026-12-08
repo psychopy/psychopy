@@ -899,12 +899,12 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
                         letterSpacing=1.5, hyphenate=False)
         args = dict(units='pix', size=(100, 60), padding=5, letterHeight=12,
                     editable=True, placeholder="Placeholder words")
-        made = TextBox2(self.win, "", "Noto Serif", **args, **settings)
+        made = TextBox2(self.win, "", "DejaVu Serif", **args, **settings)
         later = TextBox2(self.win, "", "Noto Sans", **args)
         try:
             made.draw()
             later.draw()
-            later.font = "Noto Serif"
+            later.font = "DejaVu Serif"
             for name, value in settings.items():
                 setattr(later, name, value)
             later.draw()
