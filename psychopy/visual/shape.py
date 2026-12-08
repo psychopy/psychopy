@@ -7,6 +7,8 @@
 # Copyright (C) 2002-2018 Jonathan Peirce (C) 2019-2025 Open Science Tools Ltd.
 # Distributed under the terms of the GNU General Public License (GPL)
 
+import copy
+
 import numpy
 
 
@@ -653,8 +655,6 @@ class ShapeStim(BaseShapeStim):
             lineColorSpace=lineColorSpace
         )
 
-        self.border = vertices
-
         # remove deprecated params (from ShapeStim.__init__):
         self._initParams = self._initParamsOrig
 
@@ -671,9 +671,7 @@ class ShapeStim(BaseShapeStim):
         # likely requires changes in ContainerMixin to iterate over each
         # border loop
         from psychopy.contrib import tesselate
-        import copy
 
-        self.border = copy.deepcopy(newVertices)
         tessVertices = []  # define to keep the linter happy
         if self.closeShape:
             # convert original vertices to triangles (= tesselation) if
@@ -712,6 +710,9 @@ class ShapeStim(BaseShapeStim):
             Nx2 array of points (eg., `[[-0.5, 0], [0, 0.5], [0.5, 0]`).
 
         """
+        # the outline, as the vertices are before tesselating (while a shape
+        # has one, `contains` tests against its outline, so holes count)
+        self.border = copy.deepcopy(newVertices)
         if USE_LEGACY_GL:
             self._legacyTesselate(newVertices)
             return
