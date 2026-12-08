@@ -605,6 +605,58 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         finally:
             win.close()
 
+    def test_scrollbar_turned(self):
+        """
+        Check that a turned scrolling textbox's scrollbar turns with it: its
+        marker sits at the box's top end (also after the box is moved), and
+        dragging along the turned bar scrolls
+        """
+        class FakeMouse:
+            units = 'pix'
+            pressed = False
+            xy = (0, 0)
+
+            def getPressed(self):
+                return [int(self.pressed), 0, 0]
+
+            def getPos(self):
+                return np.array(self.xy, float)
+
+        win = Window((200, 200), monitor="testMonitor", allowGUI=False,
+                     autoLog=False, allowStencil=True, units='pix')
+        try:
+            textbox = TextBox2(win, "Lots of words to scroll. " * 10, "Noto Sans",
+                               units='pix', pos=(-20, 10), size=(100, 60),
+                               letterHeight=12, ori=30, overflow='scroll')
+            bar = textbox.scrollbar
+
+            def along(rating):
+                # point on the bar for a rating, from the box's centre
+                centre = np.array(textbox.box._borderPix).mean(axis=0)
+                return centre + np.dot((100 * 1.05 / 2, rating * 60 / 1.2 / 2),
+                                       textbox._rotationMatrix)
+
+            for move in (None, (-30, -15)):
+                if move is not None:
+                    textbox.pos = move
+                textbox.draw()
+                got = np.ravel(bar.marker._pos.pix)
+                assert np.allclose(got, along(1), atol=0.01), (
+                    f"scrollbar marker at {got}, should be at {along(1)}")
+            # drag the marker along the turned bar
+            mouse = FakeMouse()
+            bar.mouse = mouse
+            mouse.xy, mouse.pressed = along(1), True
+            textbox.draw()
+            mouse.xy = along(-0.5)
+            textbox.draw()
+            mouse.pressed = False
+            textbox.draw()
+            assert abs(bar.markerPos + 0.5) < 0.01, (
+                f"dragged scrollbar to {bar.markerPos}, should be at -0.5")
+        finally:
+            win.close()
+
     def test_letter_height_change(self):
         """
         Check that changing the letter height after creation (before or after

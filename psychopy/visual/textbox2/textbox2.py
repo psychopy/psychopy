@@ -453,9 +453,10 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             )
             self.container.disable()
         if value in ("scroll",):
-            # If needed, create Slider
-            from ..slider import Slider  # Slider contains textboxes, so only import now
-            self.scrollbar = Slider(
+            # If needed, create scrollbar (a Slider, which contains
+            # textboxes, so only import now)
+            from .scrollbar import TextBoxScrollbar
+            self.scrollbar = TextBoxScrollbar(
                 self.win,
                 ticks=(-1, 1),
                 labels=None,
@@ -1647,9 +1648,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     def _placeOverflow(self):
         """Put the aperture which clips overflowing text on the content box,
         and the scrollbar just past the box's right side, both in the box's
-        (rotated) frame, if the box has changed since they were last placed.
-        The scrollbar is upright whatever the box's orientation, as a Slider
-        can't be drawn turned.
+        (rotated) frame and turned with it, if the box has changed since they
+        were last placed.
         """
         rest = self._contentRestPix
         boxSize = np.array(self._size.pix, float)
@@ -1671,9 +1671,10 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             aperture.disable()
         if self.scrollbar is not None:
             offset = np.dot((boxSize[0] * 1.05 / 2, 0), self._rotationMatrix)
-            self.scrollbar.pos = layout.Position(rest + offset, units='pix', win=self.win)
-            self.scrollbar.size = layout.Size(
-                (boxSize[0] * 0.05, boxSize[1] / 1.2), units='pix', win=self.win)
+            self.scrollbar.place(
+                pos=layout.Position(rest + offset, units='pix', win=self.win),
+                size=layout.Size((boxSize[0] * 0.05, boxSize[1] / 1.2), units='pix', win=self.win),
+                ori=self.ori)
 
     def reset(self):
         """Resets the TextBox2 to hold **whatever it was given on initialisation**"""
