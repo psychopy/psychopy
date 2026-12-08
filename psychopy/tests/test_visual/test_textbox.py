@@ -926,6 +926,30 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
                     box.editable = False
                 self.win.flip()
 
+    def test_remove_quietly(self, monkeypatch):
+        """
+        Check that removing a textbox which isn't one of the window's editables
+        (never editable, or removed already, e.g. by autoDraw=False) does
+        nothing, without a warning
+        """
+        import psychopy.visual.window as windowModule
+        warnings = []
+        monkeypatch.setattr(windowModule.logging, "warning",
+                            lambda msg, *args, **kwargs: warnings.append(msg))
+        args = dict(units='pix', size=(40, 20), letterHeight=10)
+        plain = TextBox2(self.win, "text", "Noto Sans", editable=False, **args)
+        typed = TextBox2(self.win, "", "Noto Sans", editable=True, **args)
+        try:
+            for box in (plain, typed):
+                box.autoDraw = True
+                self.win.flip()
+                box.autoDraw = False  # (removes an editable)
+                box.editable = False
+                assert self.win.removeEditable(box) is False
+            assert not warnings, f"warned: {warnings}"
+        finally:
+            self.win.flip()
+
     def test_not_kept_alive(self):
         """
         Check that textboxes aren't kept alive by their own caret, which would

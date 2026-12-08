@@ -1480,6 +1480,17 @@ class Window():
         self._cleanEditables()
 
     def removeEditable(self, editable):
+        """Removes an element from the window's editables (e.g. as it's no
+        longer editable or drawn), so it no longer receives typed text: if it
+        had focus, focus moves on to another editable (or none).
+
+        Anything which isn't one of the window's editables (e.g. a stimulus
+        which never was editable, or one removed already) is left alone, as
+        every stimulus is removed when its `autoDraw` is set False.
+
+        :param editable:
+        :return: Whether it was one of the window's editables.
+        """
         # If editable is present, remove it from editables list
         for ref in weakref.getweakrefs(editable):
             if ref in self._editableChildren:
@@ -1492,9 +1503,6 @@ class Window():
                         self.currentEditable = None
                 self._editableChildren.remove(ref)
                 return True
-            else:
-                logging.warning(f"Request to remove editable object {editable} could not be completed as weakref "
-                                f"to this object could not be found in window.")
         # Clean editables list
         self._cleanEditables()
 
