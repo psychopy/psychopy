@@ -433,6 +433,55 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 lineSpacing=self.lineSpacing,
                 rasterScale=self.win.pixScaleFactor)
 
+    def _reloadFont(self):
+        """Load the font again after `bold`, `italic` or `lineSpacing` has
+        changed, if it was given by name and has been loaded (a font given
+        ready-made is used as it is). Swapping `glFont` lays the text out
+        again when it's next used.
+        """
+        if not (self.__dict__.get('glFont') and self.__dict__.get('_fontByName')):
+            return
+        newFont = self._loadFont()
+        if newFont:
+            self.glFont = newFont
+        else:
+            logging.warn(
+                f"Font `{self.font}` not available with bold={self.bold!r}, "
+                f"italic={self.italic!r}, so TextBox2 `{self.name}` keeps "
+                f"its current font."
+            )
+
+    @attributeSetter
+    def bold(self, value):
+        """Whether the text is bold: `True`/`False`, or a weight such as
+        `'semibold'` or `600`. Loads the font again in that weight.
+        """
+        old = self.__dict__.get('bold')
+        self.__dict__['bold'] = value
+        if old != value:
+            self._reloadFont()
+
+    @attributeSetter
+    def italic(self, value):
+        """Whether the text is italic. Loads the font again in that style.
+        """
+        old = self.__dict__.get('italic')
+        self.__dict__['italic'] = value
+        if old != value:
+            self._reloadFont()
+
+    @attributeSetter
+    def lineSpacing(self, value):
+        """Spacing between lines, as a multiple of the font's own line height
+        (`None` gives 1). Loads the font again with that spacing.
+        """
+        if value is None:
+            value = 1.0
+        old = self.__dict__.get('lineSpacing')
+        self.__dict__['lineSpacing'] = value
+        if old != value:
+            self._reloadFont()
+
     @attributeSetter
     def overflow(self, value):
         if 'overflow' in self.__dict__ and value == self.__dict__['overflow']:

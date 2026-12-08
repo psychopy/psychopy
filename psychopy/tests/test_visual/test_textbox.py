@@ -682,6 +682,31 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
                 assert np.allclose(got._tightSize.pix, want._tightSize.pix), (
                     f"{label}: text {got._tightSize.pix} should be {want._tightSize.pix}")
 
+    def test_font_style_change(self):
+        """
+        Check that changing `bold`, `italic` or `lineSpacing` after creation
+        (before or after drawing) gives the font, and text size, of a textbox
+        made with them
+        """
+        args = dict(units='pix', size=(200, 100), letterHeight=12)
+        text = "Some words\nover lines"
+        for change in (dict(bold=True), dict(italic=True), dict(lineSpacing=1.5),
+                       dict(bold=True, italic=True)):
+            fresh = TextBox2(self.win, text, "Noto Sans", **change, **args)
+            fresh.draw()
+            for drawFirst in (False, True):
+                textbox = TextBox2(self.win, text, "Noto Sans", **args)
+                if drawFirst:
+                    textbox.draw()
+                for name, value in change.items():
+                    setattr(textbox, name, value)
+                textbox.draw()
+                label = f"{change}, {'after' if drawFirst else 'before'} drawing"
+                assert textbox.glFont is fresh.glFont, (
+                    f"{label}: font {textbox.glFont.name} should be {fresh.glFont.name}")
+                assert np.allclose(textbox._tightSize.pix, fresh._tightSize.pix), (
+                    f"{label}: text {textbox._tightSize.pix} should be {fresh._tightSize.pix}")
+
     def test_clear_focus(self):
         """
         Check that setting the window's current editable to None takes focus
