@@ -412,3 +412,30 @@ def log(msg, level, t=None, obj=None):
     Log the msg, at a  given level on the root logger
     """
     root.log(msg, level=level, t=t, obj=obj)
+
+
+def isEnabledFor(level, logger=root):
+    """Whether a message at the given level would be kept, i.e. whether a
+    target of the logger (e.g. a LogFile, or the console) receives messages of
+    that level. Messages of lower levels are thrown away when logged.
+
+    Use this to avoid making a message which is slow to make (e.g. one
+    describing a whole stimulus) when it would only be thrown away::
+
+        if logging.isEnabledFor(logging.EXP):
+            logging.exp("Created %s = %s" % (stim.name, stim))
+
+    Parameters
+    ----------
+    level : int
+        Level of the message, e.g. `logging.EXP`.
+    logger : _Logger
+        Logger the message would be sent to (the root logger by default, as
+        used by `exp`, `data` etc.).
+
+    Returns
+    -------
+    bool
+        True if a message at that level would be logged.
+    """
+    return level >= logger.lowestTarget

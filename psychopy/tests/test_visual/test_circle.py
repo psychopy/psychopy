@@ -76,6 +76,22 @@ class TestCircle(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _TestS
             # self.win.getMovieFrame(buffer='back').save(Path(utils.TESTS_DATA_PATH) / filename)
             # utils.compareScreenshot(Path(utils.TESTS_DATA_PATH) / filename, self.win, crit=20)
 
+    def test_created_message_only_if_logged(self, monkeypatch):
+        """Check that the message logged when a circle is made (which describes
+        the whole circle, so is slow to make) is only made if it'd be logged."""
+        from psychopy import logging
+        made = []
+        monkeypatch.setattr(type(self.obj), '__str__',
+                            lambda stim: made.append(stim) or "circle")
+        # nothing takes messages of the level it's logged at
+        monkeypatch.setattr(logging.root, 'lowestTarget', logging.WARNING)
+        visual.Circle(self.win, size=0.5, autoLog=True)
+        assert not made, "message made though it wouldn't be logged"
+        # something does
+        monkeypatch.setattr(logging.root, 'lowestTarget', logging.EXP)
+        visual.Circle(self.win, size=0.5, autoLog=True)
+        assert made, "message not made though it would be logged"
+
     def test_tesselated_once(self, monkeypatch):
         """Check that a circle (or polygon) tesselates its vertices once when
         it's made, and once when its edges or radius change."""

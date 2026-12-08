@@ -260,7 +260,7 @@ class Slider(MinimalStim, WindowMixin, ColorMixin):
 
         # set autoLog (now that params have been initialised)
         self.autoLog = autoLog
-        if autoLog:
+        if autoLog and logging.isEnabledFor(logging.EXP):
             logging.exp("Created %s = %s" % (self.name, repr(self)))
         self.status = NOT_STARTED
         self.responseClock = core.Clock()

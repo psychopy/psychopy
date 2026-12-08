@@ -179,7 +179,7 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
 
         self.style = style
 
-        if self.autoLog:
+        if self.autoLog and logging.isEnabledFor(logging.EXP):
             logging.exp("Created {} = {}".format(self.name, repr(self)))
 
     def __repr__(self, complete=False):

@@ -57,7 +57,7 @@ class Brush(MinimalStim):
         self.autoLog = autoLog
         self.autoDraw = autoDraw
 
-        if self.autoLog:
+        if self.autoLog and logging.isEnabledFor(logging.EXP):
             logging.exp("Created {name} = {obj}".format(name=self.name,
                                                         obj=str(self)))
 

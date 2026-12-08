@@ -121,7 +121,7 @@ class Aperture(MinimalStim, ContainerMixin):
         # set autoLog now that params have been initialised
         wantLog = autoLog is None and self.win.autoLog
         self.__dict__['autoLog'] = autoLog or wantLog
-        if self.autoLog:
+        if self.autoLog and logging.isEnabledFor(logging.EXP):
             logging.exp("Created {} = {}".format(self.name, self))
 
     def _reset(self):

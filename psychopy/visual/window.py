@@ -880,7 +880,7 @@ class Window():
         openWindows.append(self)
 
         self.autoLog = autoLog
-        if self.autoLog:
+        if self.autoLog and logging.isEnabledFor(logging.EXP):
             logging.exp("Created %s = %s" % (self.name, str(self)))
 
         # Make sure this window's close method is called when exiting, even in
