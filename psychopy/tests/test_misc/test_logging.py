@@ -18,3 +18,54 @@ def test_isEnabledFor():
     logger.log("dropped", logging.EXP)
     logger.log("kept", logging.WARNING)
     assert [entry.message for entry in logger.toFlush] == ["kept"]
+
+
+def test_attribute_logged_only_if_kept():
+    """An attribute change is only described (the reprs of its value and object
+    made, which can be slow) and queued for the window's flip when a log would
+    keep it."""
+    from psychopy.tools.attributetools import logAttrib
+    from psychopy.visual.window import Window
+
+    reprs = []
+
+    class Value:
+        def __repr__(self):
+            reprs.append('value')
+            return "Value()"
+
+    class FakeWin:
+        def __init__(self):
+            self._toLog = []
+
+        def logOnFlip(self, msg, level, obj=None):
+            return Window.logOnFlip(self, msg, level, obj=obj)
+
+    class Stim:
+        name = 'stim'
+        autoLog = True
+
+        def __init__(self):
+            self.win = FakeWin()
+
+        def __repr__(self):
+            reprs.append('obj')
+            return "Stim()"
+
+    # only the targets of this test (e.g. not a console at EXP)
+    targets = logging.root.targets
+    logging.root.targets = []
+    logging.root._calcLowestTarget()
+    try:
+        stim = Stim()
+        logAttrib(stim, log=None, attrib='thing', value=Value())
+        assert reprs == [] and stim.win._toLog == [], "described with no log to keep it"
+        # (a log file takes EXP, so keeps it: it adds itself to the root logger)
+        logging.LogFile(io.StringIO(), level=logging.EXP)
+        logAttrib(stim, log=None, attrib='thing', value=Value())
+        assert sorted(reprs) == ['obj', 'value']
+        assert stim.win._toLog == [
+            {'msg': "stim: thing = Value()", 'level': logging.EXP, 'obj': "Stim()"}]
+    finally:
+        logging.root.targets = targets
+        logging.root._calcLowestTarget()

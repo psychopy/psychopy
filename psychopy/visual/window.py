@@ -1282,6 +1282,10 @@ class Window():
             desired.
 
         """
+        # the repr of `obj` can be slow, so isn't made for a message no log
+        # would keep (whether it would is decided now, rather than at the flip)
+        if not logging.isEnabledFor(level):
+            return
         self._toLog.append({'msg': msg, 'level': level, 'obj': repr(obj)})
 
     def callOnFlip(self, function, *args, **kwargs):
