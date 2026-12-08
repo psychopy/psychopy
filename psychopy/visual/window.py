@@ -815,6 +815,9 @@ class Window():
 
         self.refreshThreshold = 1.0  # initial val needed by flip()
 
+        # the aperture whose mask is in the stencil buffer, as a weakref (see
+        # `Aperture._drawMask`)
+        self._stencilMask = None
         # store editable stimuli
         self._editableChildren = []
         self._currentEditableRef = None
@@ -2121,6 +2124,7 @@ class Window():
 
         if stencil:
             clearBufferBits |= GL.GL_STENCIL_BUFFER_BIT
+            self._stencilMask = None  # no aperture's mask is there now
 
         # reset returned buffer for next frame
         GL.glClear(clearBufferBits)
@@ -4567,6 +4571,7 @@ class Window():
         GL.glClear(GL.GL_COLOR_BUFFER_BIT)
         GL.glClear(GL.GL_STENCIL_BUFFER_BIT)
         GL.glClear(GL.GL_DEPTH_BUFFER_BIT)
+        self._stencilMask = None  # no aperture's mask is there now
 
         return True
 

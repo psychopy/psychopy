@@ -9,6 +9,7 @@
 # Distributed under the terms of the GNU General Public License (GPL).
 
 import os
+import weakref
 
 import psychopy.tools.opengl as GL
 
@@ -132,39 +133,51 @@ class Aperture(MinimalStim, ContainerMixin):
         if not self._needReset:
             self._needReset = True
         else:
-            self.enabled = True  # attributeSetter, turns on.
-            GL.glClearStencil(0)
-            GL.glClear(GL.GL_STENCIL_BUFFER_BIT)
+            self._drawMask()
 
-            if self.win.USE_LEGACY_GL:
-                GL.glPushMatrix()
+    def _drawMask(self):
+        """Draw the aperture's shape into the window's stencil buffer, in
+        place of whatever was there, and turn the aperture on.
 
-            if self.__dict__['filename'] == False:
-                self.win.setScale('pix')
+        The stencil buffer holds one aperture's mask at a time, so the window
+        keeps track of whose it is (`win._stencilMask`), and an aperture draws
+        its mask again when it's turned on after another's was drawn.
+        """
+        # noted first, so turning the aperture on doesn't draw it again
+        self.win._stencilMask = weakref.ref(self)
+        self.enabled = True  # attributeSetter, turns on.
+        GL.glClearStencil(0)
+        GL.glClear(GL.GL_STENCIL_BUFFER_BIT)
 
-            GL.glDisable(GL.GL_LIGHTING)
-            self.win.depthTest = False
-            self.win.depthMask = False
-            GL.glStencilFunc(GL.GL_NEVER, 0, 0)
-            GL.glStencilOp(GL.GL_INCR, GL.GL_INCR, GL.GL_INCR)
+        if self.win.USE_LEGACY_GL:
+            GL.glPushMatrix()
 
-            if isinstance(self._shape, ImageStim):
-                GL.glEnable(GL.GL_ALPHA_TEST)
-                GL.glAlphaFunc(GL.GL_GREATER, 0)
-                self._shape.draw()
-                GL.glDisable(GL.GL_ALPHA_TEST)
-            else:
-                # draw without push/pop matrix
-                self._shape.draw(keepMatrix=True)
+        if self.__dict__['filename'] == False:
+            self.win.setScale('pix')
 
-            if self.inverted:
-                GL.glStencilFunc(GL.GL_EQUAL, 0, 1)
-            else:
-                GL.glStencilFunc(GL.GL_EQUAL, 1, 1)
-            GL.glStencilOp(GL.GL_KEEP, GL.GL_KEEP, GL.GL_KEEP)
+        GL.glDisable(GL.GL_LIGHTING)
+        self.win.depthTest = False
+        self.win.depthMask = False
+        GL.glStencilFunc(GL.GL_NEVER, 0, 0)
+        GL.glStencilOp(GL.GL_INCR, GL.GL_INCR, GL.GL_INCR)
 
-            if self.win.USE_LEGACY_GL:
-                GL.glPopMatrix()
+        if isinstance(self._shape, ImageStim):
+            GL.glEnable(GL.GL_ALPHA_TEST)
+            GL.glAlphaFunc(GL.GL_GREATER, 0)
+            self._shape.draw()
+            GL.glDisable(GL.GL_ALPHA_TEST)
+        else:
+            # draw without push/pop matrix
+            self._shape.draw(keepMatrix=True)
+
+        if self.inverted:
+            GL.glStencilFunc(GL.GL_EQUAL, 0, 1)
+        else:
+            GL.glStencilFunc(GL.GL_EQUAL, 1, 1)
+        GL.glStencilOp(GL.GL_KEEP, GL.GL_KEEP, GL.GL_KEEP)
+
+        if self.win.USE_LEGACY_GL:
+            GL.glPopMatrix()
 
     @property
     def size(self):
@@ -312,6 +325,11 @@ class Aperture(MinimalStim, ContainerMixin):
                 self._shape._updateVertices()
             self.win.stencilTest = True
             self.status = STARTED
+            # if another aperture's mask has been drawn since this one's (or
+            # the stencil buffer cleared), draw this one's again
+            mask = getattr(self.win, '_stencilMask', None)
+            if mask is None or mask() is not self:
+                self._drawMask()
         else:
             self.win.stencilTest = False
             self.status = STOPPED
