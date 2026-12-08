@@ -682,6 +682,26 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
                 assert np.allclose(got._tightSize.pix, want._tightSize.pix), (
                     f"{label}: text {got._tightSize.pix} should be {want._tightSize.pix}")
 
+    def test_default_padding_follows(self):
+        """
+        Check that the default padding (half the letter height) follows later
+        changes to the letter height, and that padding which was given doesn't
+        """
+        args = dict(units='pix', size=(100, 60))
+        for padding, expected in ((None, 10), (3, 3)):
+            for drawFirst in (False, True):
+                textbox = TextBox2(self.win, "Some words", "Noto Sans",
+                                   letterHeight=10, padding=padding, **args)
+                if drawFirst:
+                    textbox.draw()
+                textbox.letterHeight = 20
+                textbox.draw()
+                label = f"padding={padding}, {'after' if drawFirst else 'before'} drawing"
+                assert np.allclose(textbox._padding.pix, expected), (
+                    f"{label}: padding {textbox._padding.pix} should be {expected}")
+                assert np.allclose(textbox.contentBox._size.pix, (100 - 2 * expected, 60 - 2 * expected)), (
+                    f"{label}: content box {textbox.contentBox._size.pix}")
+
     def test_font_style_change(self):
         """
         Check that changing `bold`, `italic` or `lineSpacing` after creation

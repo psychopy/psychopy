@@ -326,7 +326,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             bold=self.bold,
             italic=self.italic,
             lineSpacing=self.lineSpacing,
-            padding=self.padding,  # gap between box and text
+            # gap between box and text (the default follows the letter height)
+            padding=None if self._paddingDefault else self.padding,
             anchor=self.anchor,
             alignment=self.alignment,
             flipHoriz=self.flipHoriz,
@@ -703,7 +704,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
     @padding.setter
     def padding(self, value):
-        # Substitute None for a default value
+        # None gives half the letter height, which follows later changes to
+        # `letterHeight` (until padding is given)
+        self._paddingDefault = value is None
         if value is None:
             value = self.letterHeight / 2
         # Create a Size object to handle padding
@@ -737,6 +740,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         elif isinstance(value, (list, tuple, np.ndarray)):
             # If given an array, convert it to a Vector
             self._letterHeight = layout.Size(value, units=self.units, win=self.win)
+        # the default padding is half the letter height, so follows it
+        if self.__dict__.get('_paddingDefault'):
+            self.padding = None
         # glyphs are got from a font loaded at the letter height, so load it
         # again at the new one (which lays the text out again, as the layout
         # depends on `glFont`)
