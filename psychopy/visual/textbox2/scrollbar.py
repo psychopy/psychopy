@@ -67,6 +67,3 @@ class TextBoxScrollbar(Slider):
         Slider._layout(self)
         for stim in (self.line, self.marker, self.validArea):
             stim.ori = self.ori
-        # laying out puts the marker at the rating (or the middle, if there's
-        # none yet), so put it back at markerPos when next drawn
-        self._updateMarkerPos = True
