@@ -151,7 +151,10 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         size : Specifying None gets the default size for this type of unit.
             Specifying [None, None] gets a TextBox that's expandable in both
             dimensions. Specifying [0.75, None] gets a textbox that expands in the
-            length but fixed at 0.75 units in the width
+            length but fixed at 0.75 units in the width. A dimension given as
+            None fits the text (plus padding): a width of None doesn't wrap the
+            text (other than at new lines), and an empty editable textbox fits
+            its placeholder text
         color
         colorSpace
         contrast
@@ -542,17 +545,25 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
     @property
     def size(self):
-        """The (requested) size of the TextBox (w,h) in whatever units the stimulus is using
+        """The size of the TextBox (w,h) in whatever units the stimulus is using
 
         This determines the outer extent of the area.
 
         If the width is set to None then the text will continue extending and not wrap.
         If the height is set to None then the text will continue to grow downwards as needed.
+        Either way, the size given back is the size the textbox has with its
+        current text.
         """
+        # a box which fits its text is the size of its text as laid out
+        if any(self.__dict__.get('_sizeFits', ())):
+            self._ensureLayout()
         return WindowMixin.size.fget(self)
 
     @size.setter
     def size(self, value):
+        # a width or height given as None fits the text (see `_fitToText`),
+        # until then it's the default (the window's) in that dimension
+        self._sizeFits = self._noneDims(value)
         WindowMixin.size.fset(self, value)
         if hasattr(self, "box"):
             self.box.size = self._size
@@ -560,7 +571,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self.contentBox.size = self._size - self._padding * 2
         # placeholder text is laid out in the content box, as text would be
         if hasattr(self, "_placeholder"):
-            self._placeholder.size = self.contentBox._size
+            self._placeholder.size = self._placeholderSize()
         # Refresh pos
         self.pos = self.pos
         # lines wrap according to the size, so lay the text out again
@@ -592,7 +603,12 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     @pos.setter
     def pos(self, value):
         WindowMixin.pos.fset(self, value)
-        # that gives the glyph vertices this textbox's pos, but they're relative
+        self._placeContent()
+
+    def _placeContent(self):
+        """Put the box, content box (by the anchor), placeholder and caret
+        where they go for the textbox's position and size."""
+        # setting the position gives the glyph vertices this textbox's pos, but they're relative
         # to the content box, so should take its pos (see `vertices`)
         if hasattr(self, "_vertices"):
             self._vertices._pos = None
@@ -600,7 +616,10 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self.box.pos = self._pos
         if hasattr(self, "contentBox"):
             # set content box pos with offset for anchor (accounting for orientation)
-            self.contentBox.pos = self.pos + np.dot(self.size * self.box._vertices.anchorAdjust, self._rotationMatrix)
+            # (the size as it is: a textbox which fits its text is placed
+            # while it's laid out)
+            size = getattr(self._size, self.units)
+            self.contentBox.pos = self.pos + np.dot(size * self.box._vertices.anchorAdjust, self._rotationMatrix)
             self.contentBox._needVertexUpdate = True
             # where the content box rests (in pix), as scrolling moves it from
             # here (see `_placeOverflow`)
@@ -716,7 +735,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self.contentBox.size = self._size - self._padding * 2
         # placeholder text is laid out in the content box, as text would be
         if hasattr(self, "_placeholder"):
-            self._placeholder.size = self.contentBox._size
+            self._placeholder.size = self._placeholderSize()
 
     @property
     def letterHeight(self):
@@ -964,6 +983,11 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self._lineBreaking,
             self.__dict__.get('ori'),
             bool(self.flipVert),
+            self.__dict__.get('_sizeFits'),
+            # an empty editable textbox which fits its text fits its placeholder
+            (self.__dict__.get('_editable'), self.__dict__.get('placeholder'))
+            if any(self.__dict__.get('_sizeFits', ())) and not self._text
+            else None,
         )
 
     def _ensureLayout(self):
@@ -979,6 +1003,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         """
         if '_stylingKey' not in self.__dict__:
             return  # no text yet, so nothing to lay out
+        if self.__dict__.get('_layingOut'):
+            return  # (asked while being laid out, e.g. for its size)
         if (self.__dict__.get('_needLayout', True)
                 or self.__dict__.get('_layoutKey') != self._getLayoutKey()):
             self._layout()
@@ -989,6 +1015,16 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         Usually it's better to set `_needLayout` and let `_ensureLayout` lay
         the text out when needed.
         """
+        # (a textbox which fits its text is resized while being laid out, so
+        # nothing asked of it meanwhile should lay it out again)
+        self._layingOut = True
+        try:
+            self._layoutText()
+        finally:
+            self._layingOut = False
+
+    def _layoutText(self):
+        """Lay the text out (see `_layout`)."""
         # values this layout depends on, stored once it's done
         layoutKey = self._getLayoutKey()
 
@@ -1023,7 +1059,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self._lineLenChars = []  #
         _lineWidths = []  # width in stim units of each line
 
-        lineMax = self.contentBox._size.pix[0]
+        # a textbox which fits the width of its text only wraps at new lines
+        fitWidth, fitHeight = self.__dict__.get('_sizeFits', (False, False))
+        lineMax = np.inf if fitWidth else self.contentBox._size.pix[0]
         current = [0, 0 - font.ascender]
         fakeItalic = 0.0
         fakeBold = 0.0
@@ -1362,6 +1400,14 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 glyph=rend['glyph'],
                 alphaCorrection=alphaCorrection
             )
+
+        # a textbox which fits its text takes the size of its text (in the
+        # dimensions it fits), which the text is then aligned in
+        if fitWidth or fitHeight:
+            lastLine = min(_lineBottoms) if len(_lineBottoms) else current[1]
+            textSize = (max(_lineWidths, default=0), -(lastLine + font.descender))
+            if self._fitToText(textSize):
+                layoutKey = self._getLayoutKey()
 
         # Apply vertical alignment
         if self.alignment[1] in ("bottom", "center"):
@@ -2089,6 +2135,65 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self._placeholder.follow(self)
         return self._placeholder
 
+    def _placeholderSize(self):
+        """The size of the box showing the placeholder text: the content
+        box's, with None in the dimensions this textbox fits its text in, so
+        the placeholder fits its own text likewise."""
+        size = list(getattr(self.contentBox._size, self.contentBox.units))
+        for i, fits in enumerate(self.__dict__.get('_sizeFits', (False, False))):
+            if fits:
+                size[i] = None
+        return size
+
+    @staticmethod
+    def _noneDims(value):
+        """Which dimensions of a size are given as None, i.e. fit the text
+        (a size of None as a whole is the default size, which doesn't)."""
+        if isinstance(value, (list, tuple)) or (
+                isinstance(value, np.ndarray) and value.dtype == object):
+            if len(value) == 2:
+                return tuple(v is None for v in value)
+        return (False, False)
+
+    def _fitToText(self, textSize):
+        """Size the textbox to fit its text (plus padding), in the dimensions
+        given as None, keeping it at its anchor point. An empty editable
+        textbox fits its placeholder text instead.
+
+        Parameters
+        ----------
+        textSize : tuple
+            Width (of the widest line) and height of the text, in pix.
+
+        Returns
+        -------
+        bool
+            Whether the size changed.
+        """
+        fits = self._sizeFits
+        # (read as set, as this can be laid out before it's been set)
+        placeholder = self.__dict__.get('placeholder')
+        if not self._text and self.__dict__.get('_editable') and placeholder:
+            placeholder = self._getPlaceholder()
+            placeholder._ensureLayout()
+            textSize = placeholder.contentBox._size.pix
+        contentSize = np.array(self.contentBox._size.pix, float)
+        for i in range(2):
+            if fits[i]:
+                # (at least a pixel, as the text is laid out relative to it)
+                contentSize[i] = max(float(textSize[i]), 1.0)
+        if np.array_equal(contentSize, self.contentBox._size.pix):
+            return False
+        self._size = layout.Size(
+            contentSize + 2 * np.array(self._padding.pix, float), units='pix',
+            win=self.win)
+        self.box.size = self._size
+        self.contentBox.size = layout.Size(contentSize, units='pix', win=self.win)
+        if hasattr(self, "_placeholder"):
+            self._placeholder.size = self._placeholderSize()
+        self._placeContent()
+        return True
+
 
 class Caret(ColorMixin):
     """
@@ -2614,7 +2719,7 @@ class PlaceholderText(TextBox2):
             # italic and line spacing (and the same if it was given ready-made)
             font=parent.glFont,
             units=parent.contentBox.units, anchor=parent.contentBox.anchor,
-            pos=parent.contentBox.pos,  size=parent.contentBox.size,
+            pos=parent.contentBox.pos,  size=parent._placeholderSize(),
             ori=parent.ori,
             letterHeight=parent.letterHeight,
             # the parent's colour as rgb, as its `color` has its contrast

@@ -727,6 +727,59 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
                 assert np.allclose(textbox._tightSize.pix, fresh._tightSize.pix), (
                     f"{label}: text {textbox._tightSize.pix} should be {fresh._tightSize.pix}")
 
+    def test_size_fits_text(self):
+        """
+        Check that a width or height of None fits the text (plus padding): a
+        None height is as tall as the wrapped lines, a None width doesn't wrap,
+        the size refits when the text changes, and an empty editable box fits
+        its placeholder
+        """
+        args = dict(units='pix', letterHeight=10, padding=5)
+        para = "Some words which wrap over a few lines"
+
+        def textHeight(textbox, nLines):
+            font = textbox.glFont
+            return font.ascender - font.descender + (nLines - 1) * font.height
+
+        def laidOut(text, width):
+            # lines and widest line of text laid out in a box with room to spare
+            ref = TextBox2(self.win, text, "Noto Sans", size=(width, 2000), units='pix',
+                           letterHeight=10, padding=0)
+            ref._ensureLayout()
+            return len(ref._lineWidthsRel), max(ref._lineWidthsRel)
+
+        # height fits wrapped lines
+        textbox = TextBox2(self.win, para, "Noto Sans", size=(100, None), **args)
+        nLines, _ = laidOut(para, 90)
+        assert nLines > 1
+        expected = (100, textHeight(textbox, nLines) + 10)
+        assert np.allclose(textbox.size, expected, atol=0.6), (
+            f"height fit: size {textbox.size} should be {expected}")
+        # width fits without wrapping (other than at new lines)
+        text = "A line\nA much longer line"
+        textbox = TextBox2(self.win, text, "Noto Sans", size=(None, None), **args)
+        nLines, width = laidOut(text, 2000)
+        assert nLines == 2
+        expected = (width + 10, textHeight(textbox, 2) + 10)
+        assert np.allclose(textbox.size, expected, atol=0.6), (
+            f"width and height fit: size {textbox.size} should be {expected}")
+        # refits when the text changes
+        textbox.text = "A line"
+        _, width = laidOut("A line", 2000)
+        expected = (width + 10, textHeight(textbox, 1) + 10)
+        assert np.allclose(textbox.size, expected, atol=0.6), (
+            f"after new text: size {textbox.size} should be {expected}")
+        # an empty editable box fits its placeholder
+        textbox = TextBox2(self.win, "", "Noto Sans", size=(None, None), editable=True,
+                           placeholder="Type here", **args)
+        try:
+            _, width = laidOut("Type here", 2000)
+            expected = (width + 10, textHeight(textbox, 1) + 10)
+            assert np.allclose(textbox.size, expected, atol=0.6), (
+                f"placeholder fit: size {textbox.size} should be {expected}")
+        finally:
+            textbox.editable = False
+
     def test_clear_focus(self):
         """
         Check that setting the window's current editable to None takes focus
