@@ -10,8 +10,10 @@ and keyboard."""
 
 import collections
 import itertools
+import os
 import time
 import weakref
+from pathlib import Path
 
 import numpy as np
 
@@ -29,6 +31,12 @@ __all__ = ['WebBrowserStim']
 
 # page size when neither `size` nor `resolution` give one
 DEFAULT_RESOLUTION = (1024, 768)
+
+# ways `WebBrowserStim` can read its `source`
+SOURCE_TYPES = ('auto', 'url', 'html', 'folder')
+
+# page shown when there is no `source`, as the server shows
+_BLANK_HTML = '<!doctype html><html><body></body></html>'
 
 # seconds to wait for the size to stop changing before resizing the page to
 # match it (with `resolution='auto'`), as each resize re-lays out the page
@@ -109,6 +117,60 @@ def _gpuSupportFor(win):
     return result
 
 
+def _folderUrl(path):
+    """The ``file://`` address of a folder's ``index.html``, raising an error
+    if the folder or the file is missing."""
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError("Folder {} doesn't exist".format(path))
+    if not path.is_dir():
+        raise NotADirectoryError("{} isn't a folder".format(path))
+    index = path / 'index.html'
+    if not index.is_file():
+        raise FileNotFoundError(
+            "Folder {} has no index.html to show".format(path))
+    return index.resolve().as_uri()
+
+
+def _resolveSource(source, sourceType='auto'):
+    """Work out what to load for a `WebBrowserStim` `source`.
+
+    Parameters
+    ----------
+    source : str, path-like or None
+        The source, as given to `WebBrowserStim`.
+    sourceType : str
+        How to read `source`, one of `SOURCE_TYPES`.
+
+    Returns
+    -------
+    tuple
+        `(kind, value)`: `('url', address)`, `('html', html)`, or
+        `(None, None)` for a blank page.
+
+    """
+    if sourceType not in SOURCE_TYPES:
+        raise ValueError("`sourceType` must be one of {}, not {!r}".format(
+            ', '.join(repr(t) for t in SOURCE_TYPES), sourceType))
+    if source is None or (isinstance(source, str) and not source):
+        return None, None
+    if sourceType == 'url':
+        return 'url', str(source)
+    if sourceType == 'html':
+        return 'html', str(source)
+    if sourceType == 'folder':
+        return 'url', _folderUrl(os.fspath(source))
+    # 'auto', checking for HTML first so it isn't looked for as a file
+    if isinstance(source, str) and source.lstrip().startswith('<'):
+        return 'html', source
+    path = os.fspath(source)
+    if os.path.isdir(path):
+        return 'url', _folderUrl(path)
+    if os.path.isfile(path):
+        return 'url', Path(path).resolve().as_uri()
+    return 'url', str(path)
+
+
 class WebBrowserStim(BaseVisualStim, ContainerMixin):
     """A web page drawn as a stimulus, which participants can use with the
     mouse and keyboard.
@@ -138,21 +200,25 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
 
     Pages can only use the camera and microphone in a secure context: pages
     from ``https://`` addresses, ``http://localhost`` or ``http://127.0.0.1``,
-    and HTML given with `html` (which is loaded from a file, whatever its
-    `baseUrl`). Pages served over plain HTTP from elsewhere, e.g. another
-    computer in the lab, can't use them.
+    local files and folders, and HTML given as the `source` (which is loaded
+    from a file, whatever its `baseUrl`). Pages served over plain HTTP from
+    elsewhere, e.g. another computer in the lab, can't use them.
 
     Parameters
     ----------
     win : :class:`~psychopy.visual.Window`
         Window to draw the page in.
-    url : str or None
-        Address of the page to show.
-    html : str or None
-        HTML of the page to show, in place of `url`.
+    source : str, path-like or None
+        Page to show, read as `sourceType` says. `None` shows a blank page.
+    sourceType : str
+        How to read `source`: `'url'` as the address of a page, `'html'` as
+        the HTML of a page, `'folder'` as a folder whose ``index.html`` is
+        shown (so it can load images, scripts etc. from the folder), and
+        `'auto'` as a folder if it is one, a local file if it is one, HTML if
+        it starts with ``<``, and an address otherwise.
     baseUrl : str or None
-        Address relative links in `html` are relative to, e.g. a ``file://``
-        folder to load local images from (see `setHtml`).
+        Address relative links are relative to when `source` is HTML, e.g. a
+        ``file://`` folder to load local images from (see `setHtml`).
     resolution : str or ArrayLike
         Size `(w, h)` of the page in pixels. `'auto'` uses the size it is
         drawn at on screen, so it is as sharp as possible.
@@ -230,7 +296,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
     --------
     Show a questionnaire, and wait for it to send its answers::
 
-        page = visual.WebBrowserStim(win, url='https://example.org/form',
+        page = visual.WebBrowserStim(win, source='https://example.org/form',
                                      size=(1.6, 0.9), units='height')
         answers = None
         while answers is None:
@@ -242,8 +308,8 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
     """
     def __init__(self,
                  win,
-                 url=None,
-                 html=None,
+                 source=None,
+                 sourceType='auto',
                  baseUrl=None,
                  resolution='auto',
                  zoom=None,
@@ -279,6 +345,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         super(WebBrowserStim, self).__init__(
             win, units=units, name=name, autoLog=False)
 
+        sourceKind, sourceValue = _resolveSource(source, sourceType)
         if gpuSharing not in (True, False, 'auto'):
             raise ValueError(
                 "`gpuSharing` must be True, False or 'auto', not {!r}".format(
@@ -321,7 +388,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         self._maxFrameRate = float(maxFrameRate or 0)
 
         # page state, from the server's messages
-        self._url = url or ''
+        self._url = sourceValue if sourceKind == 'url' else ''
         self._title = ''
         self._loadProgress = 0
         self._isLoading = True
@@ -378,10 +445,10 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
             muted=self._muted, maxFps=self._maxFrameRate,
             allowedUrls=list(allowedUrls) if allowedUrls else None,
             newWindowPolicy=newWindowPolicy, permissions=permissions)
-        if html is not None:
-            cfg.update(html=html, baseUrl=baseUrl)
-        elif url:
-            cfg.update(url=url)
+        if sourceKind == 'html':
+            cfg.update(html=sourceValue, baseUrl=baseUrl)
+        elif sourceKind == 'url':
+            cfg.update(url=sourceValue)
         if gpuSharing:
             if host.info.get('gpu') != 'auto':
                 uuids, reason = None, "it is turned off for the web browser"
@@ -563,6 +630,34 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
     @url.setter
     def url(self, value):
         self.setUrl(value)
+
+    def setSource(self, source, sourceType='auto', baseUrl=None, log=None):
+        """Show another page, given as for the stimulus' `source`.
+
+        Parameters
+        ----------
+        source : str, path-like or None
+            Page to show, read as `sourceType` says. `None` shows a blank
+            page.
+        sourceType : str
+            How to read `source`: `'url'` as the address of a page, `'html'`
+            as the HTML of a page, `'folder'` as a folder whose ``index.html``
+            is shown, and `'auto'` as a folder if it is one, a local file if it
+            is one, HTML if it starts with ``<``, and an address otherwise.
+        baseUrl : str or None
+            Address relative links are relative to when `source` is HTML (see
+            `setHtml`).
+        log : bool or None
+            Whether to log the change, `autoLog` if `None`.
+
+        """
+        kind, value = _resolveSource(source, sourceType)
+        if kind == 'url':
+            self.setUrl(value, log=log)
+        elif kind == 'html':
+            self.setHtml(value, baseUrl, log=log)
+        else:
+            self.setHtml(_BLANK_HTML, log=log)
 
     def setUrl(self, url, log=None):
         """Go to another page.
