@@ -1215,8 +1215,12 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     wordLen += 1
                     charsThisLine += 1
 
-                # end line with auto-wrap on space
-                if current[0] >= lineMax and wordLen > 0:
+                # end line with auto-wrap on space (but not after the first
+                # character of a word alone on its line: it stays, as there's
+                # nothing to move or break, and the word goes on, or the next
+                # one goes to the next line, as after any other word)
+                if (current[0] >= lineMax and wordLen > 0
+                        and not charsThisLine == wordLen == 1):
                     wordStart = i - wordLen + 1
                     if charsThisLine == wordLen:
                         # if the word is all there is on this line, moving it
@@ -1228,10 +1232,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                             if penX[j] + hyphenWidth <= lineMax:
                                 keep = j
                                 break
-                        # the rest goes to the next line (none of it, if this
-                        # is its first character)
+                        # the rest goes to the next line
                         nMoved = i - keep + 1
-                        lineBreakPt = penX[keep] if nMoved else current[0]
+                        lineBreakPt = penX[keep]
                         # add hyphen (drawn, but not part of the text)
                         if self.hyphenate:
                             self._renderChars.append({

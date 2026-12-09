@@ -1170,6 +1170,19 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         textbox._layout()
         assert textbox._lineLenChars[0] == len("i\n")
         assert 0 not in textbox._lineLenChars, textbox._lineLenChars
+        # in a box narrower than a letter, a word's first letter stays on its
+        # line with the space after it, there being nothing to move or break
+        # it at: a one letter word isn't hyphenated, nor is the space after
+        # it left on a line of its own (only "go" is broken, after its "g")
+        text = "x a\nb go"
+        args['size'] = (5, 300)
+        textbox = TextBox2(self.win, text, **args)
+        textbox._layout()
+        lines = []
+        for n in textbox._lineLenChars:
+            lines.append(text[sum(map(len, lines)):][:n])
+        assert lines == ["x ", "a\n", "b ", "g", "o"], lines
+        assert [rend['line'] for rend in textbox._renderChars] == [3]
 
     def test_line_before_newline_wraps(self):
         # text on a line ending in a new line wraps where it's too wide, as on
