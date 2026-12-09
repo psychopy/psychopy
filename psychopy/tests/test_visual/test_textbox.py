@@ -1183,6 +1183,22 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
             lines.append(text[sum(map(len, lines)):][:n])
         assert lines == ["x ", "a\n", "b ", "g", "o"], lines
         assert [rend['line'] for rend in textbox._renderChars] == [3]
+        # what's moved to the next line is broken again if it doesn't fit
+        # there either ("de" is 15 px wide, "i-" and "d-" 7 and 12 px), each
+        # line below the last
+        text = "b wide"
+        args['size'] = (12, 300)
+        textbox = TextBox2(self.win, text, **args)
+        textbox._layout()
+        lines = []
+        for n in textbox._lineLenChars:
+            lines.append(text[sum(map(len, lines)):][:n])
+        assert lines == ["b ", "w", "i", "d", "e"], lines
+        assert [rend['line'] for rend in textbox._renderChars] == [1, 2, 3]
+        assert np.allclose(np.diff(textbox._lineBottoms),
+                           -textbox.glFont.height)
+        tops = textbox.verticesPix.reshape(-1, 4, 2)[[2, 3, 4, 5], 0, 1]
+        assert np.all(np.diff(tops) < 0), tops
 
     def test_line_before_newline_wraps(self):
         # text on a line ending in a new line wraps where it's too wide, as on

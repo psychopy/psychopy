@@ -1218,8 +1218,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 # end line with auto-wrap on space (but not after the first
                 # character of a word alone on its line: it stays, as there's
                 # nothing to move or break, and the word goes on, or the next
-                # one goes to the next line, as after any other word)
-                if (current[0] >= lineMax and wordLen > 0
+                # one goes to the next line, as after any other word), again
+                # while what's moved to the next line doesn't fit there either
+                while (current[0] >= lineMax and wordLen > 0
                         and not charsThisLine == wordLen == 1):
                     wordStart = i - wordLen + 1
                     if charsThisLine == wordLen:
@@ -1263,6 +1264,10 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                         lineNs[j] += 1
                         penX[j] -= lineBreakPt
                     self._lineLenChars.append(charsThisLine - nMoved)
+                    # (the line ended may have had no character added after
+                    # wrapping to it, so its top/bottom isn't stored yet)
+                    if lineN + 1 > len(_lineBottoms):
+                        _lineBottoms.append(current[1])
                     lineN += 1
                     # and set current to correct location
                     current[0] = wordWidth
