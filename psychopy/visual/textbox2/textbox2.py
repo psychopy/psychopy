@@ -1348,8 +1348,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                         xBotR = x
                         xTopR = x
 
-                    # calculate width and update segment width
-                    w = advanceX + fakeBold / 2
+                    # calculate width (spaced out by letterSpacing, as with the
+                    # default line breaking) and update segment width
+                    w = (advanceX + fakeBold / 2) * letterSpacing
                     thisSegWidth += w
 
                     # keep vertices, texcoords, width and y_advance of this character
@@ -1366,7 +1367,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             # concatenate segments to build line
             lines = []
             # room needed for the hyphen after a broken word
-            hyphenWidth = font["-"].advance[0] if self.hyphenate else 0
+            hyphenWidth = (font["-"].advance[0] * letterSpacing
+                           if self.hyphenate else 0)
             # whether each line ends part way through a word
             wordBroken = []
             # index (in the text) of the first character of text_seg[0]
