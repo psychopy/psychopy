@@ -139,8 +139,8 @@ def _resolveSource(source, sourceType='auto'):
     ----------
     source : str, path-like or None
         The source, as given to `WebBrowserStim`.
-    sourceType : str
-        How to read `source`, one of `SOURCE_TYPES`.
+    sourceType : str or None
+        How to read `source`, one of `SOURCE_TYPES`, `None` for `'auto'`.
 
     Returns
     -------
@@ -149,6 +149,8 @@ def _resolveSource(source, sourceType='auto'):
         `(None, None)` for a blank page.
 
     """
+    if sourceType is None:
+        sourceType = 'auto'
     if sourceType not in SOURCE_TYPES:
         raise ValueError("`sourceType` must be one of {}, not {!r}".format(
             ', '.join(repr(t) for t in SOURCE_TYPES), sourceType))
@@ -210,12 +212,12 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         Window to draw the page in.
     source : str, path-like or None
         Page to show, read as `sourceType` says. `None` shows a blank page.
-    sourceType : str
+    sourceType : str or None
         How to read `source`: `'url'` as the address of a page, `'html'` as
         the HTML of a page, `'folder'` as a folder whose ``index.html`` is
         shown (so it can load images, scripts etc. from the folder), and
-        `'auto'` as a folder if it is one, a local file if it is one, HTML if
-        it starts with ``<``, and an address otherwise.
+        `'auto'` (or `None`) as a folder if it is one, a local file if it is
+        one, HTML if it starts with ``<``, and an address otherwise.
     baseUrl : str or None
         Address relative links are relative to when `source` is HTML, e.g. a
         ``file://`` folder to load local images from (see `setHtml`).
@@ -639,11 +641,12 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         source : str, path-like or None
             Page to show, read as `sourceType` says. `None` shows a blank
             page.
-        sourceType : str
+        sourceType : str or None
             How to read `source`: `'url'` as the address of a page, `'html'`
             as the HTML of a page, `'folder'` as a folder whose ``index.html``
-            is shown, and `'auto'` as a folder if it is one, a local file if it
-            is one, HTML if it starts with ``<``, and an address otherwise.
+            is shown, and `'auto'` (or `None`) as a folder if it is one, a
+            local file if it is one, HTML if it starts with ``<``, and an
+            address otherwise.
         baseUrl : str or None
             Address relative links are relative to when `source` is HTML (see
             `setHtml`).
