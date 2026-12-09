@@ -1126,8 +1126,10 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
             assert textbox._lineLenChars == default._lineLenChars, hyphenate
         # what stays on a line leaves room for the hyphen, so no glyph goes
         # past the end of a line (but for the pixel LCD rendering pads glyphs
-        # with), whatever the width (spaces can, but aren't seen)
-        ink = [i for i, char in enumerate(text) if not char.isspace()]
+        # with), whatever the width (spaces can, but aren't seen, and "f" is
+        # drawn past where it ends, by design)
+        ink = [i for i, char in enumerate(text)
+               if not char.isspace() and char != "f"]
         for hyphenate in (True, False):
             for width in range(40, 201, 3):
                 textbox = TextBox2(self.win, text, font="Noto Sans",
@@ -1192,6 +1194,40 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         # and typing there puts the letter there
         textbox.addCharAtCaret("X")
         assert textbox.text == text[:firstLine] + "X" + text[firstLine:]
+
+    def test_lines_aligned(self):
+        # right aligned lines end at the right of the box: the end of their
+        # last letter, or of the hyphen where a word's broken (not the start
+        # of the last letter, nor spacing after it), and a box which fits its
+        # text is as wide as it (to within the pixel LCD rendering pads
+        # glyphs with)
+        # (lines ending in spaces, a new line, a hyphen and the text's end,
+        # after letters whose glyphs end where they do, unlike "f")
+        text = ("A PsychoPy zealot knows a smidge\n"
+                "wx and antidisestablishmentarianism")
+        args = dict(font="Noto Sans", units='pix', padding=0, letterHeight=13,
+                    lineBreaking=self.textbox._lineBreaking)
+        for spacing in (1, 2.0):
+            textbox = TextBox2(self.win, text, size=(150, 300),
+                               alignment='top right', letterSpacing=spacing,
+                               **args)
+            glyphs = textbox.verticesPix.reshape(-1, 4, 2)
+            right = textbox.contentBox._vertices.pix[:, 0].max()
+            hyphenLines = [rend['line'] for rend in textbox._renderChars]
+            assert hyphenLines, spacing
+            start = 0
+            for lineN, nChars in enumerate(textbox._lineLenChars):
+                ink = [i for i in range(start, start + nChars)
+                       if not text[i].isspace()]
+                if lineN in hyphenLines:
+                    ink.append(len(text) + hyphenLines.index(lineN))
+                lineEnd = glyphs[ink][:, :, 0].max()
+                assert lineEnd == pytest.approx(right, abs=1), (spacing, lineN)
+                start += nChars
+        textbox = TextBox2(self.win, text, size=(None, None), **args)
+        glyphs = textbox.verticesPix.reshape(-1, 4, 2)
+        right = textbox.contentBox._vertices.pix[:, 0].max()
+        assert glyphs[:, :, 0].max() == pytest.approx(right, abs=1)
 
     def test_letter_spacing_layout(self):
         # letters are spaced out (or squeezed together) by letterSpacing, the
