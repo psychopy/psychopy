@@ -336,6 +336,47 @@ def test_setHtmlBaseUrl(win, sites):
         stim.close()
 
 
+def test_folderSource(win, tmp_path):
+    """A folder's index.html is shown, loading scripts and images from the
+    folder, when given at first and with `setSource`."""
+    from psychopy import visual
+    (tmp_path / 'index.html').write_text(
+        '<!doctype html><html><head><script src="js/page.js"></script></head>'
+        '<body><img id="img" src="img/dot.svg"></body></html>',
+        encoding='utf-8')
+    (tmp_path / 'js').mkdir()
+    (tmp_path / 'js' / 'page.js').write_text(
+        "window.addEventListener('load', function () {"
+        " psychopy.send({folder: document.getElementById('img').naturalWidth});"
+        " });", encoding='utf-8')
+    (tmp_path / 'img').mkdir()
+    (tmp_path / 'img' / 'dot.svg').write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="7" height="7"/>',
+        encoding='utf-8')
+    indexUrl = (tmp_path / 'index.html').resolve().as_uri()
+
+    def shown(stim):
+        messages = []
+        assert _flipUntil(stim, lambda: messages.extend(stim.getMessages())
+                          or messages)
+        assert messages == [{'folder': 7}]
+        assert stim.url == indexUrl
+
+    stim = visual.WebBrowserStim(win, source=tmp_path, sourceType='folder',
+                                 size=(64, 48), waitForLoad=True)
+    try:
+        assert stim.isLoaded, stim.loadError
+        shown(stim)
+        stim.setSource(PAGE, 'html')
+        assert stim.waitForLoad()
+        stim.getMessages()
+        stim.setSource(tmp_path)  # 'auto' finds it is a folder
+        assert stim.waitForLoad()
+        shown(stim)
+    finally:
+        stim.close()
+
+
 def _serverWindowsOnScreen():
     """Geometries of the web browser server's windows shown on the X11
     screen, or `None` if they can't be listed here."""
