@@ -834,6 +834,80 @@ class TestMovieStimPlayback:
                 mov.seek(timestamp)
                 assert mov.movieTime == pytest.approx(timestamp, abs=0.05)
 
+    def test_frameIndexFollowsSeek(self, win, movieLib):
+        """`frameIndex` is the index of the frame shown after a seek."""
+        with movieStim(win, movieLib) as mov:
+            mov.play()
+            mov.draw()
+            assert mov.frameIndex == 0
+
+            # includes seeking backwards
+            for timestamp in (SAMPLE_LATE, SAMPLE_EARLY, 0.0):
+                mov.seek(timestamp)
+                expected = int(round(timestamp / MOVIE_FRAME_INTERVAL))
+                assert mov.frameIndex == expected
+                assert mov.getCurrentFrameNumber() == expected
+                assert mov.frameIndex == \
+                    int(round(mov.pts / MOVIE_FRAME_INTERVAL))
+
+    def test_frameIndexAdvancesDuringPlayback(self, win, movieLib,
+                                              monkeypatch):
+        """`frameIndex` counts up by one for each new frame shown."""
+        tFlip = [core.getTime() + 10.0]  # flips stood in for
+
+        # a display refreshing at the movie frame rate
+        monkeypatch.setattr(win, 'monitorFramePeriod', MOVIE_FRAME_INTERVAL)
+        monkeypatch.setattr(
+            win, 'getFutureFlipTime',
+            lambda targetTime=0, clock=None: tFlip[0])
+
+        with movieStim(win, movieLib) as mov:
+            mov.play()
+
+            shown = []
+            for _ in range(30):
+                assert mov.updateVideoFrame()
+                shown.append(mov.frameIndex)
+                tFlip[0] += MOVIE_FRAME_INTERVAL
+
+        assert shown == list(range(30))
+
+    def test_frameIndexWithoutMovie(self, win, movieLib):
+        """`frameIndex` is -1 when there is no movie to have a frame of."""
+        mov = visual.MovieStim(
+            win, None, movieLib=movieLib, noAudio=True, autoStart=False)
+        assert mov.frameIndex == -1
+
+        with movieStim(win, movieLib) as mov:
+            mov.play()
+            mov.seek(SAMPLE_EARLY)
+            assert mov.frameIndex > 0
+
+            mov.unload()
+            assert mov.frameIndex == -1
+
+    def test_timestampToFrameIndex(self, win, movieLib):
+        """Timestamps convert to the index of the frame they fall in, even
+        when they fall a hair short of the frame's nominal start time."""
+        reader = MovieFileReader(str(MOVIE_PATH), decoderLib=movieLib)
+        assert reader._timestampToFrameIndex(0.0) == -1  # not open yet
+
+        reader.open()
+        try:
+            interval = reader.frameInterval
+            for index in (0, 1, 3, 10, MOVIE_FRAME_COUNT - 1):
+                pts = index * interval
+                assert reader._timestampToFrameIndex(pts) == index
+                # as from a stream time base which doesn't divide evenly
+                assert reader._timestampToFrameIndex(pts - 1e-9) == index
+                assert reader._timestampToFrameIndex(pts + 1e-9) == index
+
+            assert reader._timestampToFrameIndex(-1e-9) == 0
+        finally:
+            reader.close()
+
+        assert reader._timestampToFrameIndex(0.0) == -1  # closed
+
     def test_rewindAndFastForward(self, win, movieLib):
         """`rewind()` and `fastForward()` move by a relative offset."""
         with movieStim(win, movieLib) as mov:

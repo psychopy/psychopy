@@ -3025,8 +3025,18 @@ class MovieStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
 
     @property
     def frameIndex(self):
-        """Current frame index being displayed (`int`)."""
-        return 0
+        """Index of the movie frame most recently displayed (`int`), counting
+        from 0 for the first frame of the movie. Returns `-1` if no movie is
+        loaded.
+
+        This is derived from `pts` and the movie's nominal frame rate, so for
+        a movie with a variable frame rate it is approximate.
+
+        """
+        if not self._player:
+            return -1
+
+        return self._player._timestampToFrameIndex(self._pts)
 
     def getCurrentFrameNumber(self):
         """Get the current movie frame number (`int`), same as `frameIndex`.
