@@ -426,7 +426,7 @@ def test_resolveSourceTypes(site):
     assert _resolveSource(str(folder), 'url') == ('url', str(folder))
     assert _resolveSource(folder, 'folder') == ('url', indexUrl)
     assert _resolveSource(str(folder), 'folder') == ('url', indexUrl)
-    for sourceType in ('auto', 'url', 'html', 'folder'):
+    for sourceType in (None, 'auto', 'url', 'html', 'folder'):
         assert _resolveSource(None, sourceType) == (None, None)
         assert _resolveSource('', sourceType) == (None, None)
 
@@ -442,6 +442,9 @@ def test_resolveSourceAuto(site):
     assert _resolveSource('https://example.org/') == (
         'url', 'https://example.org/')
     assert _resolveSource('example.org') == ('url', 'example.org')
+    # `None` is 'auto'
+    for source in (folder, index, '<p>hi</p>', 'https://example.org/'):
+        assert _resolveSource(source, None) == _resolveSource(source, 'auto')
 
 
 def test_resolveSourceErrors(site, tmp_path):
