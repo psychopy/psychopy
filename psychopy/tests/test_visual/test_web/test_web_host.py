@@ -77,6 +77,49 @@ class TestWebBrowserStim:
             visual.WebBrowserStim(win, source='color:0,0,0', sourceType='html',
                                   permissions=['webcam'])
 
+    def test_badSource(self, win, fakeServer, tmp_path):
+        """A source that can't be shown raises before the server starts."""
+        from psychopy import visual
+        with pytest.raises(ValueError, match='sourceType'):
+            visual.WebBrowserStim(win, source='color:0,0,0',
+                                  sourceType='website')
+        with pytest.raises(FileNotFoundError, match='index.html'):
+            visual.WebBrowserStim(win, source=tmp_path, sourceType='folder')
+        assert _host.BrowserHost.current() is None
+
+    def test_setSource(self, win, fakeServer, tmp_path):
+        """Each type of source is sent to the server as an address or
+        HTML."""
+        from psychopy import visual
+        (tmp_path / 'index.html').write_text('<p>hi</p>', encoding='utf-8')
+        indexUrl = (tmp_path / 'index.html').resolve().as_uri()
+        stim = visual.WebBrowserStim(win, source='color:0,0,0',
+                                     sourceType='html', size=(16, 16))
+        sent = []
+
+        def loads():
+            sent.extend((m['op'], m.get('url', m.get('html')))
+                        for m in stim.getMessages()
+                        if m.get('op') in ('navigate', 'setHtml'))
+            return len(sent) == 6
+
+        try:
+            stim.setSource(tmp_path)
+            stim.setSource(str(tmp_path), 'folder')
+            stim.setSource('<p>hi</p>')
+            stim.setSource('https://example.org/')
+            stim.setSource('color:0,0,0', 'html')
+            stim.setSource(None)
+            assert _waitFor(stim, loads)
+            assert sent == [
+                ('navigate', indexUrl), ('navigate', indexUrl),
+                ('setHtml', '<p>hi</p>'),
+                ('navigate', 'https://example.org/'),
+                ('setHtml', 'color:0,0,0'),
+                ('setHtml', '<!doctype html><html><body></body></html>')]
+        finally:
+            stim.close()
+
     def test_draw(self, win, fakeServer):
         from psychopy import visual
         stim = visual.WebBrowserStim(win, source='color:0,255,0',

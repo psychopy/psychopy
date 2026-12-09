@@ -1,6 +1,6 @@
 """Tests for the parts of `psychopy.visual.web` which need neither Qt nor a
-window: page geometry, key mapping, the protocol, shared memory and the
-watchdog."""
+window: page geometry, key mapping, the protocol, shared memory, the
+watchdog and page sources."""
 import os
 import sys
 
@@ -398,3 +398,61 @@ def test_vulkanAllocator():
         allocator.destroy()
     with pytest.raises(_vkshare.VulkanError, match="No Vulkan device"):
         _vkshare.VulkanAllocator('00' * 16, '00' * 16)
+
+
+# --------------------------------------------------------------------------
+# page sources
+#
+
+@pytest.fixture
+def site(tmp_path):
+    """A folder with an ``index.html``, and one without."""
+    folder = tmp_path / 'site'
+    folder.mkdir()
+    (folder / 'index.html').write_text('<p>hi</p>', encoding='utf-8')
+    empty = tmp_path / 'empty'
+    empty.mkdir()
+    return folder, empty
+
+
+def test_resolveSourceTypes(site):
+    from psychopy.visual.web.webbrowserstim import _resolveSource
+    folder, _ = site
+    indexUrl = (folder / 'index.html').resolve().as_uri()
+    assert _resolveSource('https://example.org/', 'url') == (
+        'url', 'https://example.org/')
+    # given as the type says, even if it would be read otherwise
+    assert _resolveSource('color:0,0,0', 'html') == ('html', 'color:0,0,0')
+    assert _resolveSource(str(folder), 'url') == ('url', str(folder))
+    assert _resolveSource(folder, 'folder') == ('url', indexUrl)
+    assert _resolveSource(str(folder), 'folder') == ('url', indexUrl)
+    for sourceType in ('auto', 'url', 'html', 'folder'):
+        assert _resolveSource(None, sourceType) == (None, None)
+        assert _resolveSource('', sourceType) == (None, None)
+
+
+def test_resolveSourceAuto(site):
+    from psychopy.visual.web.webbrowserstim import _resolveSource
+    folder, _ = site
+    index = folder / 'index.html'
+    assert _resolveSource(folder) == ('url', index.resolve().as_uri())
+    assert _resolveSource(str(folder)) == ('url', index.resolve().as_uri())
+    assert _resolveSource(index) == ('url', index.resolve().as_uri())
+    assert _resolveSource('  \n<p>hi</p>') == ('html', '  \n<p>hi</p>')
+    assert _resolveSource('https://example.org/') == (
+        'url', 'https://example.org/')
+    assert _resolveSource('example.org') == ('url', 'example.org')
+
+
+def test_resolveSourceErrors(site, tmp_path):
+    from psychopy.visual.web.webbrowserstim import _resolveSource
+    folder, empty = site
+    for sourceType in ('auto', 'folder'):
+        with pytest.raises(FileNotFoundError, match='index.html'):
+            _resolveSource(empty, sourceType)
+    with pytest.raises(NotADirectoryError):
+        _resolveSource(folder / 'index.html', 'folder')
+    with pytest.raises(FileNotFoundError, match="doesn't exist"):
+        _resolveSource(tmp_path / 'missing', 'folder')
+    with pytest.raises(ValueError, match='sourceType'):
+        _resolveSource('https://example.org/', 'website')
