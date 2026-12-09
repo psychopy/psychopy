@@ -1033,6 +1033,87 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
             gc.enable()
         self.win.flip()
 
+    def test_glyph_buffer_kept(self, monkeypatch):
+        """
+        Check that the glyphs are sent to the graphics card once for static
+        text, rather than every draw, and again once they change
+        """
+        from psychopy.visual.textbox2 import textbox2
+
+        fills = []
+        glBufferData = textbox2.gl.glBufferData
+        def countFills(*args):
+            fills.append(args[1])  # (size, in bytes)
+            return glBufferData(*args)
+        monkeypatch.setattr(textbox2.gl, 'glBufferData', countFills)
+
+        textbox = TextBox2(self.win, "Hello", "Noto Sans", units='height',
+                           size=(0.5, 0.5), letterHeight=0.1)
+        for _ in range(3):
+            textbox.draw()
+        # 5 glyphs, of 4 vertices, of 8 float32 values
+        assert fills == [5 * 4 * 8 * 4]
+
+        for attr, value in [('text', "Hello there"), ('pos', (0.1, 0.1)),
+                            ('ori', 45), ('color', 'red')]:
+            fills.clear()
+            setattr(textbox, attr, value)
+            textbox.draw()
+            textbox.draw()
+            assert len(fills) == 1, (
+                f"Glyphs sent {len(fills)} times after changing {attr}")
+        self.win.flip()
+
+    def test_glyph_buffer_follows_changes(self):
+        """
+        Check that what's drawn from the kept glyphs looks the same as a new
+        textbox made with the change, whatever changed since the last draw
+        """
+        def frame(textbox):
+            self.win.clearBuffer()
+            textbox.draw()
+            return np.asarray(self.win.getMovieFrame(buffer='back'))
+
+        params = dict(text="Hello", font="Noto Sans", units='height',
+                      size=(0.8, 0.8), letterHeight=0.15, color='white')
+        changes = [('text', "Bye now"), ('pos', (0.1, -0.1)), ('ori', 30),
+                   ('color', 'red'), ('letterHeight', 0.1), ('text', "")]
+        textbox = TextBox2(self.win, **params)
+        frame(textbox)
+        for attr, value in changes:
+            setattr(textbox, attr, value)
+            params[attr] = value
+            expected = TextBox2(self.win, **params)
+            assert np.array_equal(frame(textbox), frame(expected)), (
+                f"Textbox drawn wrong after changing {attr}")
+        self.win.flip()
+
+    def test_glyph_buffer_freed(self, monkeypatch):
+        """
+        Check that a textbox's glyphs are deleted from the graphics card when
+        it's dropped
+        """
+        import gc
+        from psychopy.visual.textbox2 import textbox2
+
+        deleted = []
+        monkeypatch.setattr(textbox2, '_deleteGlyphBuffer', deleted.append)
+
+        textbox = TextBox2(self.win, "Hello", "Noto Sans", units='height',
+                           size=(0.5, 0.5), letterHeight=0.1)
+        textbox.draw()
+        buffer = textbox._glyphBuffer
+        assert buffer is not None
+        gc.collect()
+        gc.disable()  # so only reference counting can free it
+        try:
+            del textbox
+            # (others may be freed meanwhile, e.g. from failed tests)
+            assert any(freed is buffer for freed in deleted)
+        finally:
+            gc.enable()
+        self.win.flip()
+
     def test_alignment(self):
         # Define classic use cases
         exemplars = [
