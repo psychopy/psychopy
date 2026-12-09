@@ -3036,13 +3036,7 @@ class MovieStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
         if not self._player:
             return -1
 
-        frameInterval = self._player.frameInterval
-        if frameInterval <= 0.0:  # movie not opened, frame rate unknown
-            return -1
-
-        # Rounded, not truncated, since a timestamp converted from the stream's
-        # time base can fall a hair short of the frame's nominal start time
-        return max(0, int(round(self._pts / frameInterval)))
+        return self._player._timestampToFrameIndex(self._pts)
 
     def getCurrentFrameNumber(self):
         """Get the current movie frame number (`int`), same as `frameIndex`.
