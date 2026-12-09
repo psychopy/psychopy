@@ -1171,6 +1171,28 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         assert textbox._lineLenChars[0] == len("i\n")
         assert 0 not in textbox._lineLenChars, textbox._lineLenChars
 
+    def test_line_before_newline_wraps(self):
+        # text on a line ending in a new line wraps where it's too wide, as on
+        # any other line, rather than running out of the box (the new line
+        # isn't seen, so needs no room), whatever the width and with either
+        # line breaking
+        text = ("A PsychoPy zealot knows a smidge\nwx and JavaScript\n"
+                "is the question, also\nwhat")
+        # (glyphs but for spaces and new lines, which aren't seen, and "f",
+        # which is drawn past where it ends, by design)
+        ink = [i for i, char in enumerate(text)
+               if not char.isspace() and char != "f"]
+        for width in range(40, 201, 3):
+            textbox = TextBox2(self.win, text, font="Noto Sans", units='pix',
+                               size=(width, 400), padding=5, letterHeight=13,
+                               lineBreaking=self.textbox._lineBreaking)
+            glyphs = textbox.verticesPix.reshape(-1, 4, 2)
+            # (render-only glyphs, i.e. hyphens, come after the text's)
+            drawn = ink + list(range(len(text), len(glyphs)))
+            right = textbox.contentBox._vertices.pix[:, 0].max()
+            # (but for the pixel LCD rendering pads glyphs with)
+            assert glyphs[drawn][:, :, 0].max() <= right + 1, width
+
     def test_caret_after_hyphen(self):
         # the hyphen where a word is broken is drawn but isn't part of the
         # text, so doesn't put the caret out by a character after it

@@ -1405,15 +1405,22 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                         segStart += k
                         continue
                 line_width = 0
+                segEnd = segStart  # index (in the text) after text_seg[i]
                 for i in range(len(text_seg)):
-                    # if this segment is \n, break line here.
-                    if text_seg[i][-1] == '\n':
-                        i+=1 # increment index to include \n to current line
-                        break
-                    # concatenate next segment
+                    segEnd += len(text_seg[i])
+                    endsLine = text_seg[i][-1] == '\n'
+                    # concatenate next segment (a \n ending it isn't seen,
+                    # so needs no room)
                     line_width += segwidth_list[i]
-                    # break if line_width is greater than lineMax
+                    if endsLine:
+                        line_width -= charwidth_list[segEnd - 1]
+                    # break if line_width is greater than lineMax (the
+                    # segment going on the next line, even one ending in \n)
                     if lineMax < line_width:
+                        break
+                    # if this segment ends in \n, break line after it
+                    if endsLine:
+                        i += 1  # increment index to include \n to current line
                         break
                 else:
                     # if for sentence finished without break, all segments 
