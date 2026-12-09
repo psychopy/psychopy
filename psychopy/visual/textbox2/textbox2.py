@@ -1119,6 +1119,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             glyphValues = {}
             # where along its line each character starts
             penX = []
+            # how wide each character is, without letterSpacing (which is
+            # spacing between characters)
+            glyphWidths = []
             # room needed for the hyphen after a broken word
             hyphenWidth = (font["-"].advance[0] * letterSpacing
                            if self.hyphenate else 0)
@@ -1188,6 +1191,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     customColors.append((i, colors[i]))  # set custom color
                 lineNs.append(lineN)
                 penX.append(current[0])
+                glyphWidths.append(advanceX + fakeBold / 2)
                 current[0] = current[0] + (advanceX + fakeBold / 2) * letterSpacing
                 current[1] = current[1] + advanceY
 
@@ -1196,13 +1200,11 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     # check if we have stored the top/bottom of the previous line yet
                     if lineN + 1 > len(_lineBottoms):
                         _lineBottoms.append(current[1])
-                    lineWPix = current[0]
                     current[0] = 0
                     current[1] -= font.height
                     lineN += 1
                     charsThisLine += 1
                     self._lineLenChars.append(charsThisLine)
-                    _lineWidths.append(lineWPix)
                     charsThisLine = 0
                     # (the next word starts on the new line)
                     wordLen = 0
@@ -1238,11 +1240,11 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                                 "glyph": font["-"]
                             })
                     else:
-                        # move the current word to next line (vertices are
-                        # float32, as they were when this read them from a
-                        # float32 array)
+                        # move the current word to next line, starting from
+                        # the start of the line as text on any line does (its
+                        # first glyph keeps the space it has to the left)
                         nMoved = wordLen
-                        lineBreakPt = np.float32(charVertices[wordStart * 8])
+                        lineBreakPt = penX[wordStart]
                     wordWidth = current[0] - lineBreakPt
                     # shift the chars moving left by lineBreakPt (as float32
                     # values, as they were when these were float32 arrays)
@@ -1258,7 +1260,6 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                         lineNs[j] += 1
                         penX[j] -= lineBreakPt
                     self._lineLenChars.append(charsThisLine - nMoved)
-                    _lineWidths.append(lineBreakPt)
                     lineN += 1
                     # and set current to correct location
                     current[0] = wordWidth
@@ -1272,8 +1273,20 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     _lineBottoms.append(current[1])
 
             # add length of this (unfinished) line
-            _lineWidths.append(current[0])
             self._lineLenChars.append(charsThisLine)
+
+            # where each line's text is seen to end, for aligning it: after
+            # its last character other than spaces (and not letterSpacing
+            # after it, as no character follows), or its hyphen if a word's
+            # broken there (from where characters ended up, once moved)
+            lineEnds = [0] * len(self._lineLenChars)
+            for j, charcode in enumerate(self._text):
+                if not charcode.isspace():
+                    lineEnds[lineNs[j]] = penX[j] + glyphWidths[j]
+            for rend in self._renderChars:
+                lineEnds[rend['line']] = (
+                    rend['current'][0] + rend['glyph'].advance[0])
+            _lineWidths.extend(lineEnds)
 
         elif self._lineBreaking == 'uax14':
 
@@ -1283,6 +1296,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
             lineN = 0
             charwidth_list = []
+            # widths of characters without letterSpacing, which is spacing
+            # between them (so not seen after the last of a line)
+            glyphwidth_list = []
             segwidth_list = []
             y_advance_list = []
             vertices_list = []
@@ -1358,6 +1374,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                                           [xBotR, yBot], [xTopR, yTop]])
                     texcoords_list.append(texcoords)
                     charwidth_list.append(w)
+                    glyphwidth_list.append(advanceX + fakeBold / 2)
                     y_advance_list.append(advanceY)
                     i += 1
 
@@ -1414,6 +1431,10 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             i = 0 # index of the current character
             if lines:
                 for line, broken in zip(lines, wordBroken):
+                    # where the line's text is seen to end, for aligning it:
+                    # after its last character other than spaces (and not
+                    # letterSpacing after it, as no character follows)
+                    lineEnd = 0
                     for c in line:
                         theseVertices = vertices_list[i]
                         #update vertices
@@ -1430,9 +1451,11 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                             customColors.append((i, colors[i]))  # set custom color
                         lineNs.append(lineN)
 
+                        if not c.isspace():
+                            lineEnd = current[0] + glyphwidth_list[i]
                         current[0] = current[0] + charwidth_list[i]
                         current[1] = current[1] + y_advance_list[i]
-                        
+
                         # have we stored the top/bottom of this line yet
                         if lineN + 1 > len(_lineBottoms):
                             _lineBottoms.append(current[1])
@@ -1448,15 +1471,15 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                             "current": (current[0], current[1]),
                             "glyph": font["-"]
                         })
+                        # (which is seen at the end of the line)
+                        lineEnd = current[0] + font["-"].advance[0]
 
                     # prepare for next line
                     current[0] = 0
                     current[1] -= font.height
 
-                    # (float32, as when this was read from a float32 array)
-                    lineBreakPt = np.float32(charVertices[(i - 1) * 8])
                     self._lineLenChars.append(len(line))
-                    _lineWidths.append(lineBreakPt)
+                    _lineWidths.append(lineEnd)
 
                     # need not increase lineN when the last line doesn't end with '\n'
                     if lineN < len(lines)-1 or line[-1] == '\n' :
