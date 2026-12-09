@@ -1111,9 +1111,8 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         # of the box, in the same place with either line breaking
         text = ("i need a word which will go off the page, "
                 "antidisestablishmentarianism is a very long word")
-        # (not 100 wide, which "a very long word" exactly fills: the default
-        # line breaking wraps text reaching the end of a line, uax14 doesn't)
-        args = dict(font="Noto Sans", units='pix', size=(101, 200),
+        # (100 wide, which "a very long word" exactly fills)
+        args = dict(font="Noto Sans", units='pix', size=(100, 200),
                     padding=0, letterHeight=13)
         for hyphenate in (True, False):
             textbox = TextBox2(self.win, text, hyphenate=hyphenate,
@@ -1199,6 +1198,34 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
                            -textbox.glFont.height)
         tops = textbox.verticesPix.reshape(-1, 4, 2)[[2, 3, 4, 5], 0, 1]
         assert np.all(np.diff(tops) < 0), tops
+
+    def test_line_fits_to_edge(self):
+        # text reaching the end of a line exactly fits on it, and spaces after
+        # it aren't seen, so need no room ("a very long word" is 100 px wide,
+        # and with the space after it 103)
+        text = "a very long word and more"
+        args = dict(font="Noto Sans", units='pix', padding=0, letterHeight=13)
+        textbox = TextBox2(self.win, text, size=(100, 200),
+                           lineBreaking=self.textbox._lineBreaking, **args)
+        textbox._layout()
+        assert textbox._lineLenChars[0] == len("a very long word "), \
+            textbox._lineLenChars
+        # so either line breaking breaks lines in the same places, whatever
+        # the width and letterSpacing (where text reaches is added up the
+        # same way, so is the same to the last bit, as letterSpacing makes
+        # widths which can't be held exactly)
+        text = ("A PsychoPy zealot knows a smidge\nwx and JavaScript\n"
+                "is the question, antidisestablishmentarianism")
+        for spacing in (1, 1.4):
+            for width in range(40, 201, 3):
+                lineLens = []
+                for lineBreaking in ('default', self.textbox._lineBreaking):
+                    textbox = TextBox2(self.win, text, size=(width, 600),
+                                       letterSpacing=spacing,
+                                       lineBreaking=lineBreaking, **args)
+                    textbox._layout()
+                    lineLens.append(textbox._lineLenChars)
+                assert lineLens[0] == lineLens[1], (spacing, width)
 
     def test_line_before_newline_wraps(self):
         # text on a line ending in a new line wraps where it's too wide, as on
