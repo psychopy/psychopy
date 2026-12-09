@@ -1728,6 +1728,12 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             cache[key] = shaders.Shader(
                 shaders.vertSimple,
                 fragShader)
+            if win is None or win.USE_LEGACY_GL:
+                # the glyph atlas is always on texture unit 0, and a program
+                # keeps its uniforms' values, so this needn't be set each draw
+                cache[key].bind()
+                cache[key].setInt('texture', 0)
+                cache[key].unbind()
 
         self.shader = cache[key]
         self._shaderKey = key
@@ -1756,15 +1762,12 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         gl.glEnableClientState(gl.GL_VERTEX_ARRAY)
         gl.glEnableClientState(gl.GL_COLOR_ARRAY)
         gl.glEnableClientState(gl.GL_TEXTURE_COORD_ARRAY)
-        gl.glEnableClientState(gl.GL_VERTEX_ARRAY)
 
         gl.glVertexPointer(2, gl.GL_DOUBLE, 0, self.verticesPix.ctypes)
         gl.glColorPointer(4, gl.GL_DOUBLE, 0, self._colors.ctypes)
         gl.glTexCoordPointer(2, gl.GL_DOUBLE, 0, self._texcoords.ctypes)
 
-        self.shader.bind()
-        self.shader.setInt('texture', 0)
-        self.shader.setFloat('pixel', [1.0 / 512, 1.0 / 512])
+        self.shader.bind()  # (its sampler is set to unit 0 by `_setShader`)
         nVerts = (len(self._text) + len(self._renderChars)) * 4
 
         gl.glDrawArrays(gl.GL_QUADS, 0, nVerts)
