@@ -1105,6 +1105,29 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
 
         self.obj.speechPoint = None
 
+    def test_long_word_broken(self):
+        # a word too long for a line on its own is broken part way through
+        # (with a hyphen, unless `hyphenate` is False) rather than running out
+        # of the box, in the same place with either line breaking
+        text = ("i need a word which will go off the page, "
+                "antidisestablishmentarianism is a very long word")
+        args = dict(font="Noto Sans", units='pix', size=(100, 200),
+                    padding=0, letterHeight=13)
+        for hyphenate in (True, False):
+            textbox = TextBox2(self.win, text, hyphenate=hyphenate,
+                               lineBreaking=self.textbox._lineBreaking, **args)
+            default = TextBox2(self.win, text, hyphenate=hyphenate,
+                               lineBreaking='default', **args)
+            textbox._layout()
+            default._layout()
+            # only hyphens start past the end of a line (they go after the
+            # character which reaches it)
+            lefts = textbox.verticesPix.reshape(-1, 4, 2)[:, :, 0].min(axis=1)
+            right = textbox.contentBox._vertices.pix[:, 0].max()
+            assert (lefts >= right).sum() == int(hyphenate), hyphenate
+            assert len(textbox._renderChars) == int(hyphenate)
+            assert textbox._lineLenChars == default._lineLenChars, hyphenate
+
     def test_letter_spacing(self):
         cases = (0.6, 0.8, 1, None, 1.2, 1.4, 1.6, 1.8, 2.0)
 

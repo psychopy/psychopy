@@ -461,6 +461,44 @@ def test_glFont_rasterScale_atlas():
     assert GLFont(path, 200, rasterScale=2.).atlas.width == 4096
 
 
+@pytest.mark.parametrize('size, wholeSize, rasterScale', [
+    (12.5, 12, 1.), (19.8, 19, 1.), (25.7, 25, 1.),
+    # rendered at 39.6 texels, whole size below is 39 (19.5 * 2)
+    (19.8, 19.5, 2.), (12.7, 12.5, 2.),
+])
+def test_glFont_fractional_size(size, wholeSize, rasterScale):
+    # sizes in other units rarely come out to whole pixels, and glyphs are
+    # rendered at the size given, not the whole number of pixels below it
+    import freetype as ft
+    import string
+    from psychopy.tools.fontmanager import GLFont
+
+    path = _fontPath()
+    chars = string.ascii_letters
+    font = GLFont(path, size, rasterScale=rasterScale)
+    smaller = GLFont(path, wholeSize, rasterScale=rasterScale)
+
+    def advance(font):
+        return sum(font[c].advance[0] for c in chars)
+
+    def texels(font):
+        return sum((font[c].texcoords[2] - font[c].texcoords[0])
+                   * font.atlas.width for c in chars)
+
+    # glyphs are hinted to whole pixels, so are compared over many glyphs
+    assert texels(font) > texels(smaller)
+    if rasterScale == 1:
+        # (advances are measured at `size` whatever the resolution)
+        assert advance(font) > advance(smaller)
+    # text is as wide as the font's design says
+    face = ft.Face(str(path))
+    design = 0
+    for c in chars:
+        face.load_char(c, ft.FT_LOAD_NO_SCALE)
+        design += face.glyph.advance.x / face.units_per_EM
+    assert advance(font) == pytest.approx(design * size, rel=0.015)
+
+
 def test_fontManager_rasterScale():
     # fonts rendered at different resolutions are kept separately
     from psychopy.tools.fontmanager import FontManager
