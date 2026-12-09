@@ -19,13 +19,11 @@ defaultHTML = """<script>
         );
         // send data
         psychopy.send({
-            type: "data",
             data: data
         })
         // mark finished
         psychopy.send({
-            type: "status",
-            status: "FINISHED"
+            status: -1
         })
     }
 </script>
@@ -44,7 +42,7 @@ class WebBrowserComponent(BaseVisualComponent):
     categories = ['Stimuli', 'Responses']
     targets = ['PsychoPy']
     version = "2027.1.0"
-    iconFile = Path(__file__).parent / 'webBrowser.png'
+    iconFile = Path(__file__).parent / 'webbrowser.png'
     iconSVG = Path(__file__).parent / 'WebBrowserComponent.svg'
     tooltip = _translate("Show an interactive web page")
     beta = True
