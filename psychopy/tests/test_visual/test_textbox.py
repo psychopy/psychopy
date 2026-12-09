@@ -1111,7 +1111,9 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         # of the box, in the same place with either line breaking
         text = ("i need a word which will go off the page, "
                 "antidisestablishmentarianism is a very long word")
-        args = dict(font="Noto Sans", units='pix', size=(100, 200),
+        # (not 100 wide, which "a very long word" exactly fills: the default
+        # line breaking wraps text reaching the end of a line, uax14 doesn't)
+        args = dict(font="Noto Sans", units='pix', size=(101, 200),
                     padding=0, letterHeight=13)
         for hyphenate in (True, False):
             textbox = TextBox2(self.win, text, hyphenate=hyphenate,
@@ -1120,13 +1122,48 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
                                lineBreaking='default', **args)
             textbox._layout()
             default._layout()
-            # only hyphens start past the end of a line (they go after the
-            # character which reaches it)
-            lefts = textbox.verticesPix.reshape(-1, 4, 2)[:, :, 0].min(axis=1)
-            right = textbox.contentBox._vertices.pix[:, 0].max()
-            assert (lefts >= right).sum() == int(hyphenate), hyphenate
             assert len(textbox._renderChars) == int(hyphenate)
             assert textbox._lineLenChars == default._lineLenChars, hyphenate
+        # what stays on a line leaves room for the hyphen, so no glyph goes
+        # past the end of a line (but for the pixel LCD rendering pads glyphs
+        # with), whatever the width (spaces can, but aren't seen)
+        ink = [i for i, char in enumerate(text) if not char.isspace()]
+        for hyphenate in (True, False):
+            for width in range(40, 201, 3):
+                textbox = TextBox2(self.win, text, font="Noto Sans",
+                                   units='pix', size=(width, 400), padding=5,
+                                   letterHeight=13, hyphenate=hyphenate,
+                                   lineBreaking=self.textbox._lineBreaking)
+                glyphs = textbox.verticesPix.reshape(-1, 4, 2)
+                # (render-only glyphs, i.e. hyphens, come after the text's)
+                drawn = ink + list(range(len(text), len(glyphs)))
+                right = textbox.contentBox._vertices.pix[:, 0].max()
+                assert glyphs[drawn][:, :, 0].max() <= right + 1, \
+                    (hyphenate, width)
+
+    def test_caret_after_hyphen(self):
+        # the hyphen where a word is broken is drawn but isn't part of the
+        # text, so doesn't put the caret out by a character after it
+        text = "antidisestablishmentarianism"
+        textbox = TextBox2(self.win, text, font="Noto Sans", units='pix',
+                           size=(100, 200), padding=0, letterHeight=13,
+                           editable=True,
+                           lineBreaking=self.textbox._lineBreaking)
+        textbox._layout()
+        assert len(textbox._renderChars) == 1
+        firstLine = textbox._lineLenChars[0]
+        assert sum(textbox._lineLenChars) == len(text)
+        glyphs = textbox.verticesPix.reshape(-1, 4, 2)
+        # caret at the end goes after the last letter (right edge)
+        textbox.caret.index = len(text)
+        assert textbox.caret.vertices[0][0] == pytest.approx(glyphs[len(text) - 1][2][0])
+        # at the start of the second line, before its first letter (left edge)
+        textbox.caret.index = firstLine
+        assert textbox.caret.row == 1
+        assert textbox.caret.vertices[0][0] == pytest.approx(glyphs[firstLine][1][0])
+        # and typing there puts the letter there
+        textbox.addCharAtCaret("X")
+        assert textbox.text == text[:firstLine] + "X" + text[firstLine:]
 
     def test_letter_spacing(self):
         cases = (0.6, 0.8, 1, None, 1.2, 1.4, 1.6, 1.8, 2.0)
