@@ -74,12 +74,56 @@ class TestWebBrowserStim:
     def test_badPermissions(self, win, fakeServer):
         from psychopy import visual
         with pytest.raises(ValueError, match='webcam'):
-            visual.WebBrowserStim(win, html='color:0,0,0',
+            visual.WebBrowserStim(win, source='color:0,0,0', sourceType='html',
                                   permissions=['webcam'])
+
+    def test_badSource(self, win, fakeServer, tmp_path):
+        """A source that can't be shown raises before the server starts."""
+        from psychopy import visual
+        with pytest.raises(ValueError, match='sourceType'):
+            visual.WebBrowserStim(win, source='color:0,0,0',
+                                  sourceType='website')
+        with pytest.raises(FileNotFoundError, match='index.html'):
+            visual.WebBrowserStim(win, source=tmp_path, sourceType='folder')
+        assert _host.BrowserHost.current() is None
+
+    def test_setSource(self, win, fakeServer, tmp_path):
+        """Each type of source is sent to the server as an address or
+        HTML."""
+        from psychopy import visual
+        (tmp_path / 'index.html').write_text('<p>hi</p>', encoding='utf-8')
+        indexUrl = (tmp_path / 'index.html').resolve().as_uri()
+        stim = visual.WebBrowserStim(win, source='color:0,0,0',
+                                     sourceType='html', size=(16, 16))
+        sent = []
+
+        def loads():
+            sent.extend((m['op'], m.get('url', m.get('html')))
+                        for m in stim.getMessages()
+                        if m.get('op') in ('navigate', 'setHtml'))
+            return len(sent) == 6
+
+        try:
+            stim.setSource(tmp_path)
+            stim.setSource(str(tmp_path), 'folder')
+            stim.setSource('<p>hi</p>')
+            stim.setSource('https://example.org/')
+            stim.setSource('color:0,0,0', 'html')
+            stim.setSource(None)
+            assert _waitFor(stim, loads)
+            assert sent == [
+                ('navigate', indexUrl), ('navigate', indexUrl),
+                ('setHtml', '<p>hi</p>'),
+                ('navigate', 'https://example.org/'),
+                ('setHtml', 'color:0,0,0'),
+                ('setHtml', '<!doctype html><html><body></body></html>')]
+        finally:
+            stim.close()
 
     def test_draw(self, win, fakeServer):
         from psychopy import visual
-        stim = visual.WebBrowserStim(win, html='color:0,255,0', size=(64, 32),
+        stim = visual.WebBrowserStim(win, source='color:0,255,0',
+                                     sourceType='html', size=(64, 32),
                                      waitForLoad=True)
         try:
             assert stim.resolution == (64 * win.pixScaleFactor,
@@ -94,8 +138,9 @@ class TestWebBrowserStim:
 
     def test_opacity(self, win, fakeServer):
         from psychopy import visual
-        stim = visual.WebBrowserStim(win, html='color:255,255,255',
-                                     size=(64, 32), opacity=0.5)
+        stim = visual.WebBrowserStim(win, source='color:255,255,255',
+                                     sourceType='html', size=(64, 32),
+                                     opacity=0.5)
         try:
             assert _waitFor(stim, lambda: stim.frameSeq > 0)
             stim.draw()
@@ -109,7 +154,8 @@ class TestWebBrowserStim:
         the page."""
         from psychopy import visual
         from pyglet.window import mouse
-        stim = visual.WebBrowserStim(win, html='color:0,0,255', pos=(10, 0),
+        stim = visual.WebBrowserStim(win, source='color:0,0,255',
+                                     sourceType='html', pos=(10, 0),
                                      size=(64, 32), resolution=(640, 320))
         try:
             assert _waitFor(stim, lambda: stim.frameSeq > 0)
@@ -147,7 +193,8 @@ class TestWebBrowserStim:
         shortcuts straight away."""
         from psychopy import visual
         from pyglet.window import key
-        stim = visual.WebBrowserStim(win, html='color:0,0,255', size=(64, 32))
+        stim = visual.WebBrowserStim(win, source='color:0,0,255',
+                                     sourceType='html', size=(64, 32))
         try:
             assert _waitFor(stim, lambda: stim.frameSeq > 0)
             stim.focus()
@@ -182,7 +229,8 @@ class TestWebBrowserStim:
     def test_resize(self, win, fakeServer):
         """Frames of the new size are drawn after the stimulus is resized."""
         from psychopy import visual
-        stim = visual.WebBrowserStim(win, html='color:255,0,0', size=(64, 32))
+        stim = visual.WebBrowserStim(win, source='color:255,0,0',
+                                     sourceType='html', size=(64, 32))
         try:
             assert _waitFor(stim, lambda: stim.frameSeq > 0)
             stim.size = (32, 64)
@@ -202,8 +250,8 @@ class TestWebBrowserStim:
         drawn: zoomed and scrolled, in any units."""
         from psychopy import layout, visual
         stim = visual.WebBrowserStim(
-            win, html='color:0,0,255;scroll:100,500', pos=(10, 0),
-            size=(64, 32), resolution=(640, 320), zoom=2.)
+            win, source='color:0,0,255;scroll:100,500', sourceType='html',
+            pos=(10, 0), size=(64, 32), resolution=(640, 320), zoom=2.)
         try:
             # nothing scrolled before the first frame
             assert stim.scrollPosition == (0., 0.)
@@ -234,7 +282,8 @@ class TestWebBrowserStim:
 
     def test_javascript(self, win, fakeServer):
         from psychopy import visual
-        stim = visual.WebBrowserStim(win, html='color:0,0,0', size=(16, 16))
+        stim = visual.WebBrowserStim(win, source='color:0,0,0',
+                                     sourceType='html', size=(16, 16))
         try:
             assert stim.evaluateJavaScript('1 + 2') == 5  # fake gives length
             results = []
@@ -249,7 +298,8 @@ class TestWebBrowserStim:
         """The stimulus keeps drawing its last frame if the server stops, and
         a new server is started for the next one."""
         from psychopy import visual
-        stim = visual.WebBrowserStim(win, html='color:0,255,0', size=(64, 32))
+        stim = visual.WebBrowserStim(win, source='color:0,255,0',
+                                     sourceType='html', size=(64, 32))
         try:
             assert _waitFor(stim, lambda: stim.frameSeq > 0)
             stim.runJavaScript('crash')
@@ -261,7 +311,8 @@ class TestWebBrowserStim:
                 stim.evaluateJavaScript('1', timeout=0.2)
         finally:
             stim.close()
-        stim = visual.WebBrowserStim(win, html='color:0,0,0', size=(16, 16))
+        stim = visual.WebBrowserStim(win, source='color:0,0,0',
+                                     sourceType='html', size=(16, 16))
         try:
             assert stim.waitForLoad()
         finally:
@@ -272,7 +323,8 @@ class TestWebBrowserStim:
         from psychopy import visual
         win = visual.Window((64, 64), winType='pyglet', allowGUI=False,
                             autoLog=False)
-        stim = visual.WebBrowserStim(win, html='color:0,0,0', size=(16, 16),
+        stim = visual.WebBrowserStim(win, source='color:0,0,0',
+                                     sourceType='html', size=(16, 16),
                                      units='pix', autoDraw=True)
         win.flip()
         channel = stim._channel
@@ -289,7 +341,8 @@ def test_freedOnGLThread(win, fakeServer, glDeletes):  # noqa: F811
     from psychopy import visual
     from ..test_glThread import collectorOnOtherThread, _letGo, _textureExists
     with collectorOnOtherThread():
-        stim = visual.WebBrowserStim(win, html='color:0,0,0', size=(16, 16))
+        stim = visual.WebBrowserStim(win, source='color:0,0,0',
+                                     sourceType='html', size=(16, 16))
         for _ in range(300):
             stim.draw()
             win.flip()
