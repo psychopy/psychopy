@@ -1210,13 +1210,25 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         textbox._layout()
         assert textbox._lineLenChars[0] == len("a very long word "), \
             textbox._lineLenChars
+        # nor does letterSpacing after the last letter (it's between letters),
+        # so text fits in a box as wide as a box fitted to it, at any spacing
+        for spacing in (0.6, 1.4, 2):
+            fitted = TextBox2(self.win, text, size=(None, None),
+                              letterSpacing=spacing,
+                              lineBreaking=self.textbox._lineBreaking, **args)
+            width = fitted.contentBox._size.pix[0]
+            textbox = TextBox2(self.win, text, size=(width, 200),
+                               letterSpacing=spacing,
+                               lineBreaking=self.textbox._lineBreaking, **args)
+            textbox._layout()
+            assert textbox._lineLenChars == [len(text)], (spacing, width)
         # so either line breaking breaks lines in the same places, whatever
         # the width and letterSpacing (where text reaches is added up the
         # same way, so is the same to the last bit, as letterSpacing makes
         # widths which can't be held exactly)
         text = ("A PsychoPy zealot knows a smidge\nwx and JavaScript\n"
                 "is the question, antidisestablishmentarianism")
-        for spacing in (1, 1.4):
+        for spacing in (1, 1.4, 2):
             for width in range(40, 201, 3):
                 lineLens = []
                 for lineBreaking in ('default', self.textbox._lineBreaking):

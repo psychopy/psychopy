@@ -83,23 +83,28 @@ def _getArabicReshaper():
 wordBreaks = " -\n"  # what about ",."?
 
 
-def _overlongBreak(segment, charWidths, lineMax, hyphenWidth=0):
+def _overlongBreak(segment, charWidths, glyphWidths, lineMax, hyphenWidth=0):
     """Where to break a piece of text too wide for a line on its own (as with
-    the default line breaking): after as many characters as fit on the line
-    with the hyphen after them, or after the first if none do (so that each
-    line has some of it).
+    the default line breaking): at its first character after the first which
+    goes past the line, or before it, after as many characters as fit on the
+    line with the hyphen after them, or after the first if none do (so that
+    each line has some of it).
 
     Parameters
     ----------
     segment : str
         The text, which is laid out from the start of a line.
     charWidths : list of float
-        How far along the line each character of `segment` takes it.
+        How far along the line each character of `segment` takes it (with
+        letterSpacing).
+    glyphWidths : list of float
+        How far along the line each character of `segment` is seen to go
+        (without letterSpacing, which is between characters).
     lineMax : float
         Width of a line.
     hyphenWidth : float
         How far along the line the hyphen drawn after the characters which
-        stay on it takes it (0 if there isn't one).
+        stay on it is seen to go (0 if there isn't one).
 
     Returns
     -------
@@ -109,15 +114,23 @@ def _overlongBreak(segment, charWidths, lineMax, hyphenWidth=0):
         a single character).
     """
     nWord = len(segment.rstrip())
-    if nWord < 2 or sum(charWidths[:nWord]) <= lineMax:
-        return None
-    x = charWidths[0]
-    keep = 1
-    for k in range(1, nWord):
-        x += charWidths[k]
-        if x + hyphenWidth > lineMax:
+    # where each character starts (added up a character at a time, as where
+    # they're drawn is, so that it's the same to the last bit), up to the
+    # first after the first which goes past the line
+    penX = []
+    x = 0
+    for k in range(nWord):
+        penX.append(x)
+        if k > 0 and x + glyphWidths[k] > lineMax:
             break
-        keep = k + 1
+        x = x + charWidths[k]
+    else:
+        return None
+    keep = 1
+    for k in range(len(penX) - 1, 0, -1):
+        if penX[k] + hyphenWidth <= lineMax:
+            keep = k
+            break
     return keep
 
 
@@ -1122,9 +1135,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             # how wide each character is, without letterSpacing (which is
             # spacing between characters)
             glyphWidths = []
-            # room needed for the hyphen after a broken word
-            hyphenWidth = (font["-"].advance[0] * letterSpacing
-                           if self.hyphenate else 0)
+            # room needed for the hyphen after a broken word (its glyph, as
+            # nothing follows it)
+            hyphenWidth = font["-"].advance[0] if self.hyphenate else 0
 
             for i, charcode in enumerate(self._text):
                 # handle formatting codes
@@ -1220,9 +1233,10 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 # nothing to move or break, and the word goes on, or the next
                 # one goes to the next line, as after any other word), again
                 # while what's moved to the next line doesn't fit there either
-                # (text reaching lineMax fits; spaces aren't seen, so can go
-                # past it)
-                while (current[0] > lineMax and wordLen > 0
+                # (where the character is seen to end being past lineMax:
+                # text reaching it fits, as does letterSpacing after it, and
+                # spaces aren't seen, so can go past it)
+                while (penX[i] + glyphWidths[i] > lineMax and wordLen > 0
                         and not charsThisLine == wordLen == 1):
                     wordStart = i - wordLen + 1
                     if charsThisLine == wordLen:
@@ -1313,7 +1327,6 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             # widths of characters without letterSpacing, which is spacing
             # between them (so not seen after the last of a line)
             glyphwidth_list = []
-            segwidth_list = []
             y_advance_list = []
             vertices_list = []
             texcoords_list = []
@@ -1322,11 +1335,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             glyphValues = {}
             # keep track of simple char index
             i = 0
-            # calculate width of each segments
+            # calculate width of each character
             for this_seg in range(len(text_seg)):
-
-                thisSegWidth = 0 # width of this segment
-
                 for charcode in text_seg[this_seg]:
                     # handle formatting codes
                     fakeItalic = 0.0
@@ -1379,9 +1389,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                         xTopR = x
 
                     # calculate width (spaced out by letterSpacing, as with the
-                    # default line breaking) and update segment width
+                    # default line breaking)
                     w = (advanceX + fakeBold / 2) * letterSpacing
-                    thisSegWidth += w
 
                     # keep vertices, texcoords, width and y_advance of this character
                     vertices_list.append([[xTopL, yTop], [xBotL, yBot],
@@ -1392,14 +1401,11 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     y_advance_list.append(advanceY)
                     i += 1
 
-                # append width of this segment to the list
-                segwidth_list.append(thisSegWidth)
-
             # concatenate segments to build line
             lines = []
-            # room needed for the hyphen after a broken word
-            hyphenWidth = (font["-"].advance[0] * letterSpacing
-                           if self.hyphenate else 0)
+            # room needed for the hyphen after a broken word (its glyph, as
+            # nothing follows it)
+            hyphenWidth = font["-"].advance[0] if self.hyphenate else 0
             # whether each line ends part way through a word
             wordBroken = []
             # index (in the text) of the first character of text_seg[0]
@@ -1407,33 +1413,35 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             while text_seg:
                 # a segment too wide for a line on its own is broken part way
                 # through, the rest of it starting the next line
-                if segwidth_list[0] > lineMax:
-                    seg = text_seg[0]
-                    widths = charwidth_list[segStart:segStart + len(seg)]
-                    k = _overlongBreak(seg, widths, lineMax, hyphenWidth)
-                    if k is not None:
-                        lines.append(seg[:k])
-                        wordBroken.append(True)
-                        text_seg[0] = seg[k:]
-                        segwidth_list[0] = sum(widths[k:])
-                        segStart += k
-                        continue
+                seg = text_seg[0]
+                segSlice = slice(segStart, segStart + len(seg))
+                k = _overlongBreak(seg, charwidth_list[segSlice],
+                                   glyphwidth_list[segSlice], lineMax,
+                                   hyphenWidth)
+                if k is not None:
+                    lines.append(seg[:k])
+                    wordBroken.append(True)
+                    text_seg[0] = seg[k:]
+                    segStart += k
+                    continue
                 line_width = 0
                 segEnd = segStart  # index (in the text) after text_seg[i]
                 for i in range(len(text_seg)):
                     seg = text_seg[i]
                     segEnd += len(seg)
                     endsLine = seg[-1] == '\n'
-                    # where the line's text reaches with this segment: spaces
-                    # and a \n ending it aren't seen, so need no room (added
+                    # how far this segment's characters are seen to go on the
+                    # line: spaces and a \n ending it aren't seen, so need no
+                    # room, nor does letterSpacing after a character (added
                     # up a character at a time, as where they're drawn is, so
                     # that it's the same to the last bit)
-                    inkEnd = penEnd = line_width
+                    inkEnd = 0
+                    penEnd = line_width
                     seenEnd = segEnd - (len(seg) - len(seg.rstrip()))
                     for c in range(segEnd - len(seg), segEnd):
-                        penEnd = penEnd + charwidth_list[c]
                         if c < seenEnd:
-                            inkEnd = penEnd
+                            inkEnd = max(inkEnd, penEnd + glyphwidth_list[c])
+                        penEnd = penEnd + charwidth_list[c]
                     # break if that's past lineMax (the segment going on the
                     # next line, even one ending in \n), text reaching it
                     # fitting, as with the default line breaking
@@ -1455,7 +1463,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 lines.append(line)
                 wordBroken.append(False)
                 segStart += len(line)
-                del text_seg[:p], segwidth_list[:p] #, avoid[:p]
+                del text_seg[:p]
 
             # build lines
             i = 0 # index of the current character
