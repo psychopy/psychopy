@@ -1193,6 +1193,28 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         textbox.addCharAtCaret("X")
         assert textbox.text == text[:firstLine] + "X" + text[firstLine:]
 
+    def test_letter_spacing_layout(self):
+        # letters are spaced out (or squeezed together) by letterSpacing, the
+        # same with either line breaking, including where they're broken
+        text = "A PsychoPy zealot knows a smidge of wx"
+        ink = [i for i, char in enumerate(text) if not char.isspace()]
+        args = dict(font="Noto Sans", units='pix', padding=0, letterHeight=13)
+
+        def glyphsX(lineBreaking, spacing, size):
+            textbox = TextBox2(self.win, text, letterSpacing=spacing,
+                               lineBreaking=lineBreaking, size=size, **args)
+            return textbox.verticesPix.reshape(-1, 4, 2)[ink][:, 1, 0]
+
+        unspaced = glyphsX(self.textbox._lineBreaking, 1, (1000, 100))
+        for spacing in (0.6, 1.4, 2.0):
+            spaced = glyphsX(self.textbox._lineBreaking, spacing, (1000, 100))
+            assert np.ptp(spaced) == pytest.approx(np.ptp(unspaced) * spacing,
+                                                   abs=2), spacing
+            assert np.allclose(spaced, glyphsX('default', spacing, (1000, 100)))
+        # (a word broken across lines, at 2 a letter and a hyphen are wider)
+        broken = glyphsX(self.textbox._lineBreaking, 2, (90, 400))
+        assert np.allclose(broken, glyphsX('default', 2, (90, 400)))
+
     def test_letter_spacing(self):
         cases = (0.6, 0.8, 1, None, 1.2, 1.4, 1.6, 1.8, 2.0)
 
