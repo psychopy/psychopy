@@ -1113,7 +1113,6 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
             wordLen = 0
             charsThisLine = 0
-            wordsThisLine = 0
             lineN = 0
             # values from the glyph for each character, got the first time the
             # character comes up (glyphs don't change once they're fetched)
@@ -1205,11 +1204,11 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     self._lineLenChars.append(charsThisLine)
                     _lineWidths.append(lineWPix)
                     charsThisLine = 0
-                    wordsThisLine = 0
+                    # (the next word starts on the new line)
+                    wordLen = 0
                 elif charcode in wordBreaks:
                     wordLen = 0
                     charsThisLine += 1
-                    wordsThisLine += 1
                 elif printable:
                     wordLen += 1
                     charsThisLine += 1
@@ -1217,9 +1216,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 # end line with auto-wrap on space
                 if current[0] >= lineMax and wordLen > 0:
                     wordStart = i - wordLen + 1
-                    if wordsThisLine <= 1:
-                        # if whole line is just 1 word, wrap regardless of
-                        # presence of wordbreak: as much of the word as fits
+                    if charsThisLine == wordLen:
+                        # if the word is all there is on this line, moving it
+                        # wouldn't help, so it's broken: as much of it as fits
                         # with the hyphen after it stays, or its first
                         # character if none does (so each line has some of it)
                         keep = wordStart + 1
@@ -1267,7 +1266,6 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     # (what's moved is the start of the word on the next line)
                     wordLen = nMoved
                     charsThisLine = nMoved
-                    wordsThisLine = 1
 
                 # have we stored the top/bottom of this line yet
                 if lineN + 1 > len(_lineBottoms):
