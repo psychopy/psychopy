@@ -549,7 +549,10 @@ class GLFont:
         for charcode in charcodes:
             if charcode in self.glyphs:
                 continue
-            face.set_pixel_sizes(int(self.size), int(self.size))
+            # set in 26.6 fixed point (as for the metrics in `size`), as
+            # `set_pixel_sizes` only takes whole pixels, so would draw a
+            # fractional size (e.g. from 'height' units) a size smaller
+            face.set_char_size(int(self.size * self.scale))
 
             self._dirty = True
             flags = ft.FT_LOAD_RENDER | ft.FT_LOAD_FORCE_AUTOHINT
@@ -563,8 +566,8 @@ class GLFont:
             advance = (face.glyph.advance.x / self.scale,
                        face.glyph.advance.y / self.scale)
             if self.rasterScale != 1:
-                rasterSize = int(self.size * self.rasterScale)
-                face.set_pixel_sizes(rasterSize, rasterSize)
+                face.set_char_size(
+                    int(self.size * self.rasterScale * self.scale))
                 face.load_char(charcode, flags)
             bitmap = face.glyph.bitmap
             # check if this looks like a blank (same as a prev glyph)

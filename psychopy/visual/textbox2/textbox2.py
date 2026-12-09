@@ -83,6 +83,37 @@ def _getArabicReshaper():
 wordBreaks = " -\n"  # what about ",."?
 
 
+def _overlongBreak(segment, charWidths, lineMax):
+    """Where to break a piece of text too wide for a line on its own (as with
+    the default line breaking): after the first character of a word to reach
+    the end of the line, if any of the word is left after it.
+
+    Parameters
+    ----------
+    segment : str
+        The text, which is laid out from the start of a line.
+    charWidths : list of float
+        How far along the line each character of `segment` takes it.
+    lineMax : float
+        Width of a line.
+
+    Returns
+    -------
+    int or None
+        How many characters of `segment` go on this line, or None if it isn't
+        to be broken.
+    """
+    x = 0
+    for k, char in enumerate(segment):
+        x += charWidths[k]
+        if x >= lineMax and char not in wordBreaks:
+            # (nothing to move if all that's left is spacing)
+            if segment[k + 1:].strip():
+                return k + 1
+            return None
+    return None
+
+
 END_OF_THIS_LINE = 983349843
 
 # Setting debug to True will make the sub-elements on TextBox2 to be outlined in red, making it easier to determine their position
@@ -1310,7 +1341,24 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
             # concatenate segments to build line
             lines = []
+            # whether each line ends part way through a word
+            wordBroken = []
+            # index (in the text) of the first character of text_seg[0]
+            segStart = 0
             while text_seg:
+                # a segment too wide for a line on its own is broken part way
+                # through, the rest of it starting the next line
+                if segwidth_list[0] > lineMax:
+                    seg = text_seg[0]
+                    widths = charwidth_list[segStart:segStart + len(seg)]
+                    k = _overlongBreak(seg, widths, lineMax)
+                    if k is not None:
+                        lines.append(seg[:k])
+                        wordBroken.append(True)
+                        text_seg[0] = seg[k:]
+                        segwidth_list[0] -= sum(widths[:k])
+                        segStart += k
+                        continue
                 line_width = 0
                 for i in range(len(text_seg)):
                     # if this segment is \n, break line here.
@@ -1328,13 +1376,16 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     i = len(text_seg)
                 p = max(1, i)
                 # concatenate segments and remove from segment list
-                lines.append("".join(text_seg[:p]))
+                line = "".join(text_seg[:p])
+                lines.append(line)
+                wordBroken.append(False)
+                segStart += len(line)
                 del text_seg[:p], segwidth_list[:p] #, avoid[:p]
 
             # build lines
             i = 0 # index of the current character
             if lines:
-                for line in lines:
+                for line, broken in zip(lines, wordBroken):
                     for c in line:
                         theseVertices = vertices_list[i]
                         #update vertices
@@ -1361,13 +1412,25 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                         # next chacactor
                         i += 1
 
+                    # a word broken part way through is hyphenated with a
+                    # character which is drawn but isn't part of the text (and
+                    # counted in the line, as with the default line breaking)
+                    nChars = len(line)
+                    if broken and self.hyphenate:
+                        self._renderChars.append({
+                            "i": i - 1,
+                            "current": (current[0], current[1]),
+                            "glyph": font["-"]
+                        })
+                        nChars += 1
+
                     # prepare for next line
                     current[0] = 0
                     current[1] -= font.height
-                    
+
                     # (float32, as when this was read from a float32 array)
                     lineBreakPt = np.float32(charVertices[(i - 1) * 8])
-                    self._lineLenChars.append(len(line))
+                    self._lineLenChars.append(nChars)
                     _lineWidths.append(lineBreakPt)
 
                     # need not increase lineN when the last line doesn't end with '\n'
