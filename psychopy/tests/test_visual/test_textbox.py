@@ -1141,6 +1141,34 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
                 assert glyphs[drawn][:, :, 0].max() <= right + 1, \
                     (hyphenate, width)
 
+    def test_long_word_after_others(self):
+        # a long word after others on a line goes to the next line before
+        # it's broken, on the first line or after a new line as on any other
+        # (and with either line breaking)
+        args = dict(font="Noto Sans", units='pix', size=(101, 300), padding=0,
+                    letterHeight=13, lineBreaking=self.textbox._lineBreaking)
+        cases = [
+            ("go antidisestablishmentarianism", "antidisestablish"),
+            ("first line\ngo antidisestablishmentarianism", "antidisestablish"),
+            ("anti-disestablishmentarianism", "disestablishmen"),
+        ]
+        for text, lineStart in cases:
+            textbox = TextBox2(self.win, text, **args)
+            textbox._layout()
+            lines = []
+            for n in textbox._lineLenChars:
+                lines.append(text[sum(map(len, lines)):][:n])
+            assert lineStart in lines, (text, lines)
+        # a word after a new line is broken as a word of its own, even where
+        # not one character and a hyphen fit ("i" does, "a" and "-" don't),
+        # rather than leaving a line with just a hyphen on it
+        text = "i\nantidisestablishmentarianism"
+        args['size'] = (6, 300)
+        textbox = TextBox2(self.win, text, **args)
+        textbox._layout()
+        assert textbox._lineLenChars[0] == len("i\n")
+        assert 0 not in textbox._lineLenChars, textbox._lineLenChars
+
     def test_caret_after_hyphen(self):
         # the hyphen where a word is broken is drawn but isn't part of the
         # text, so doesn't put the caret out by a character after it
