@@ -1220,7 +1220,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 # nothing to move or break, and the word goes on, or the next
                 # one goes to the next line, as after any other word), again
                 # while what's moved to the next line doesn't fit there either
-                while (current[0] >= lineMax and wordLen > 0
+                # (text reaching lineMax fits; spaces aren't seen, so can go
+                # past it)
+                while (current[0] > lineMax and wordLen > 0
                         and not charsThisLine == wordLen == 1):
                     wordStart = i - wordLen + 1
                     if charsThisLine == wordLen:
@@ -1249,7 +1251,6 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                         # first glyph keeps the space it has to the left)
                         nMoved = wordLen
                         lineBreakPt = penX[wordStart]
-                    wordWidth = current[0] - lineBreakPt
                     # shift the chars moving left by lineBreakPt (as float32
                     # values, as they were when these were float32 arrays)
                     start, end = (i - nMoved + 1) * 8, (i + 1) * 8
@@ -1259,10 +1260,15 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     word[:, 0] -= lineBreakPt
                     word[:, 1] -= font.height
                     charVertices[start:end] = word.ravel().tolist()
-                    # update line values
+                    # update line values (pen positions added up from the
+                    # start of the line, as for text starting it, rather than
+                    # less lineBreakPt, so that where text reaches is the same
+                    # to the last bit, for telling whether it fits)
+                    penEnd = 0
                     for j in range(i - nMoved + 1, i + 1):
                         lineNs[j] += 1
-                        penX[j] -= lineBreakPt
+                        penX[j] = penEnd
+                        penEnd = penEnd + glyphWidths[j] * letterSpacing
                     self._lineLenChars.append(charsThisLine - nMoved)
                     # (the line ended may have had no character added after
                     # wrapping to it, so its top/bottom isn't stored yet)
@@ -1270,7 +1276,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                         _lineBottoms.append(current[1])
                     lineN += 1
                     # and set current to correct location
-                    current[0] = wordWidth
+                    current[0] = penEnd
                     current[1] -= font.height
                     # (what's moved is the start of the word on the next line)
                     wordLen = nMoved
@@ -1409,23 +1415,32 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                         lines.append(seg[:k])
                         wordBroken.append(True)
                         text_seg[0] = seg[k:]
-                        segwidth_list[0] -= sum(widths[:k])
+                        segwidth_list[0] = sum(widths[k:])
                         segStart += k
                         continue
                 line_width = 0
                 segEnd = segStart  # index (in the text) after text_seg[i]
                 for i in range(len(text_seg)):
-                    segEnd += len(text_seg[i])
-                    endsLine = text_seg[i][-1] == '\n'
-                    # concatenate next segment (a \n ending it isn't seen,
-                    # so needs no room)
-                    line_width += segwidth_list[i]
-                    if endsLine:
-                        line_width -= charwidth_list[segEnd - 1]
-                    # break if line_width is greater than lineMax (the
-                    # segment going on the next line, even one ending in \n)
-                    if lineMax < line_width:
+                    seg = text_seg[i]
+                    segEnd += len(seg)
+                    endsLine = seg[-1] == '\n'
+                    # where the line's text reaches with this segment: spaces
+                    # and a \n ending it aren't seen, so need no room (added
+                    # up a character at a time, as where they're drawn is, so
+                    # that it's the same to the last bit)
+                    inkEnd = penEnd = line_width
+                    seenEnd = segEnd - (len(seg) - len(seg.rstrip()))
+                    for c in range(segEnd - len(seg), segEnd):
+                        penEnd = penEnd + charwidth_list[c]
+                        if c < seenEnd:
+                            inkEnd = penEnd
+                    # break if that's past lineMax (the segment going on the
+                    # next line, even one ending in \n), text reaching it
+                    # fitting, as with the default line breaking
+                    if lineMax < inkEnd:
                         break
+                    # concatenate next segment
+                    line_width = penEnd
                     # if this segment ends in \n, break line after it
                     if endsLine:
                         i += 1  # increment index to include \n to current line
