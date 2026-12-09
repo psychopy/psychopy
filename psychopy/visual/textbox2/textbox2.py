@@ -83,10 +83,11 @@ def _getArabicReshaper():
 wordBreaks = " -\n"  # what about ",."?
 
 
-def _overlongBreak(segment, charWidths, lineMax):
+def _overlongBreak(segment, charWidths, lineMax, hyphenWidth=0):
     """Where to break a piece of text too wide for a line on its own (as with
-    the default line breaking): after the first character of a word to reach
-    the end of the line, if any of the word is left after it.
+    the default line breaking): after as many characters as fit on the line
+    with the hyphen after them, or after the first if none do (so that each
+    line has some of it).
 
     Parameters
     ----------
@@ -96,22 +97,28 @@ def _overlongBreak(segment, charWidths, lineMax):
         How far along the line each character of `segment` takes it.
     lineMax : float
         Width of a line.
+    hyphenWidth : float
+        How far along the line the hyphen drawn after the characters which
+        stay on it takes it (0 if there isn't one).
 
     Returns
     -------
     int or None
         How many characters of `segment` go on this line, or None if it isn't
-        to be broken.
+        to be broken (as only spacing at its end goes past the line, or it's
+        a single character).
     """
-    x = 0
-    for k, char in enumerate(segment):
+    nWord = len(segment.rstrip())
+    if nWord < 2 or sum(charWidths[:nWord]) <= lineMax:
+        return None
+    x = charWidths[0]
+    keep = 1
+    for k in range(1, nWord):
         x += charWidths[k]
-        if x >= lineMax and char not in wordBreaks:
-            # (nothing to move if all that's left is spacing)
-            if segment[k + 1:].strip():
-                return k + 1
-            return None
-    return None
+        if x + hyphenWidth > lineMax:
+            break
+        keep = k + 1
+    return keep
 
 
 END_OF_THIS_LINE = 983349843
@@ -1111,6 +1118,11 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             # values from the glyph for each character, got the first time the
             # character comes up (glyphs don't change once they're fetched)
             glyphValues = {}
+            # where along its line each character starts
+            penX = []
+            # room needed for the hyphen after a broken word
+            hyphenWidth = (font["-"].advance[0] * letterSpacing
+                           if self.hyphenate else 0)
 
             for i, charcode in enumerate(self._text):
                 # handle formatting codes
@@ -1176,6 +1188,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 if colors is not None and colors[i] is not None:
                     customColors.append((i, colors[i]))  # set custom color
                 lineNs.append(lineN)
+                penX.append(current[0])
                 current[0] = current[0] + (advanceX + fakeBold / 2) * letterSpacing
                 current[1] = current[1] + advanceY
 
@@ -1203,44 +1216,57 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
                 # end line with auto-wrap on space
                 if current[0] >= lineMax and wordLen > 0:
-                    # move the current word to next line (vertices are float32,
-                    # as they were when this read them from a float32 array)
-                    lineBreakPt = np.float32(charVertices[(i - wordLen + 1) * 8])
+                    wordStart = i - wordLen + 1
                     if wordsThisLine <= 1:
-                        # if whole line is just 1 word, wrap regardless of presence of wordbreak
-                        wordLen = 0
-                        wordsThisLine += 1
-                        # add hyphen
+                        # if whole line is just 1 word, wrap regardless of
+                        # presence of wordbreak: as much of the word as fits
+                        # with the hyphen after it stays, or its first
+                        # character if none does (so each line has some of it)
+                        keep = wordStart + 1
+                        for j in range(i, wordStart, -1):
+                            if penX[j] + hyphenWidth <= lineMax:
+                                keep = j
+                                break
+                        # the rest goes to the next line (none of it, if this
+                        # is its first character)
+                        nMoved = i - keep + 1
+                        lineBreakPt = penX[keep] if nMoved else current[0]
+                        # add hyphen (drawn, but not part of the text)
                         if self.hyphenate:
-                            charsThisLine += 1
                             self._renderChars.append({
-                                "i": i,
-                                "current": (current[0], current[1]),
+                                "line": lineN,
+                                "current": (lineBreakPt, current[1]),
                                 "glyph": font["-"]
                             })
-                        # store linebreak point
-                        lineBreakPt = current[0]
+                    else:
+                        # move the current word to next line (vertices are
+                        # float32, as they were when this read them from a
+                        # float32 array)
+                        nMoved = wordLen
+                        lineBreakPt = np.float32(charVertices[wordStart * 8])
                     wordWidth = current[0] - lineBreakPt
-                    # shift all chars of the word left by wordStartX (as float32
+                    # shift the chars moving left by lineBreakPt (as float32
                     # values, as they were when these were float32 arrays)
-                    if wordLen:
-                        start, end = (i - wordLen + 1) * 8, (i + 1) * 8
-                        word = np.array(
-                            charVertices[start:end], dtype=np.float32
-                        ).reshape((-1, 2))
-                        word[:, 0] -= lineBreakPt
-                        word[:, 1] -= font.height
-                        charVertices[start:end] = word.ravel().tolist()
+                    start, end = (i - nMoved + 1) * 8, (i + 1) * 8
+                    word = np.array(
+                        charVertices[start:end], dtype=np.float32
+                    ).reshape((-1, 2))
+                    word[:, 0] -= lineBreakPt
+                    word[:, 1] -= font.height
+                    charVertices[start:end] = word.ravel().tolist()
                     # update line values
-                    for j in range(i - wordLen + 1, i + 1):
+                    for j in range(i - nMoved + 1, i + 1):
                         lineNs[j] += 1
-                    self._lineLenChars.append(charsThisLine - wordLen)
+                        penX[j] -= lineBreakPt
+                    self._lineLenChars.append(charsThisLine - nMoved)
                     _lineWidths.append(lineBreakPt)
                     lineN += 1
                     # and set current to correct location
                     current[0] = wordWidth
                     current[1] -= font.height
-                    charsThisLine = wordLen
+                    # (what's moved is the start of the word on the next line)
+                    wordLen = nMoved
+                    charsThisLine = nMoved
                     wordsThisLine = 1
 
                 # have we stored the top/bottom of this line yet
@@ -1341,6 +1367,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
             # concatenate segments to build line
             lines = []
+            # room needed for the hyphen after a broken word
+            hyphenWidth = font["-"].advance[0] if self.hyphenate else 0
             # whether each line ends part way through a word
             wordBroken = []
             # index (in the text) of the first character of text_seg[0]
@@ -1351,7 +1379,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 if segwidth_list[0] > lineMax:
                     seg = text_seg[0]
                     widths = charwidth_list[segStart:segStart + len(seg)]
-                    k = _overlongBreak(seg, widths, lineMax)
+                    k = _overlongBreak(seg, widths, lineMax, hyphenWidth)
                     if k is not None:
                         lines.append(seg[:k])
                         wordBroken.append(True)
@@ -1413,16 +1441,13 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                         i += 1
 
                     # a word broken part way through is hyphenated with a
-                    # character which is drawn but isn't part of the text (and
-                    # counted in the line, as with the default line breaking)
-                    nChars = len(line)
+                    # character which is drawn but isn't part of the text
                     if broken and self.hyphenate:
                         self._renderChars.append({
-                            "i": i - 1,
+                            "line": lineN,
                             "current": (current[0], current[1]),
                             "glyph": font["-"]
                         })
-                        nChars += 1
 
                     # prepare for next line
                     current[0] = 0
@@ -1430,7 +1455,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
                     # (float32, as when this was read from a float32 array)
                     lineBreakPt = np.float32(charVertices[(i - 1) * 8])
-                    self._lineLenChars.append(nChars)
+                    self._lineLenChars.append(len(line))
                     _lineWidths.append(lineBreakPt)
 
                     # need not increase lineN when the last line doesn't end with '\n'
@@ -1453,10 +1478,10 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self._colors = np.repeat(charColors, 4, axis=0)
         self._lineNs = np.array(lineNs, dtype=int)
 
-        # Add render-only characters
+        # Add render-only characters, after all of the text's, so that the
+        # text's characters keep their indices (e.g. for the caret)
         for rend in self._renderChars:
             vertices = self._addRenderOnlyChar(
-                i=rend['i'],
                 x=rend['current'][0],
                 y=rend['current'][1],
                 vertices=vertices,
@@ -1497,8 +1522,11 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             if self.alignment[0] == "center":
                 # Calculate adjust value per line
                 lineAdjustX = (self.contentBox._size.pix[0] - np.array(_lineWidths)) / 2
-            # Get adjust value per vertex
-            adjustX = lineAdjustX[np.repeat(self._lineNs, 4)]
+            # Get adjust value per vertex (render-only characters are last)
+            charLines = np.concatenate([
+                self._lineNs, [rend['line'] for rend in self._renderChars]
+            ]).astype(int)
+            adjustX = lineAdjustX[np.repeat(charLines, 4)]
             # Adjust vertices
             vertices[:, 0] = vertices[:, 0] + adjustX
 
@@ -1901,19 +1929,19 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         else:
             return self.box.overlaps(polygon)
 
-    def _addRenderOnlyChar(self, i, x, y, vertices, glyph, alphaCorrection=1):
+    def _addRenderOnlyChar(self, x, y, vertices, glyph, alphaCorrection=1):
         """
-        Add a character at index i which is drawn but not actually part of the text
+        Add a character which is drawn but not actually part of the text (e.g.
+        a hyphen where a word is broken), after the characters of the text so
+        that theirs are still found by their index in the text
         """
-        i4 = i * 4
         # Get coordinates of glyph texture
         self._texcoords = np.vstack([
-            self._texcoords[:i4],
+            self._texcoords,
             [glyph.texcoords[0], glyph.texcoords[1]],
             [glyph.texcoords[0], glyph.texcoords[3]],
             [glyph.texcoords[2], glyph.texcoords[3]],
             [glyph.texcoords[2], glyph.texcoords[1]],
-            self._texcoords[i4:]
         ])
         # Get coords of box corners
         top = y + glyph.offset[1]
@@ -1922,27 +1950,19 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         left = mid - glyph.size[0] * alphaCorrection / 2
         right = mid + glyph.size[0] * alphaCorrection / 2
         vertices = np.vstack([
-            vertices[:i4],
+            vertices,
             [left, top],
             [left, bot],
             [right, bot],
             [right, top],
-            vertices[i4:]
         ])
         # Make same colour as other text
         self._colors = np.vstack([
-            self._colors[:i4],
+            self._colors,
             self._glyphColor,
             self._glyphColor,
             self._glyphColor,
             self._glyphColor,
-            self._colors[i4:]
-        ])
-        # Extend line numbers array
-        self._lineNs = np.hstack([
-            self._lineNs[:i],
-            self._lineNs[i-1],
-            self._lineNs[i:]
         ])
 
         return vertices
@@ -2084,8 +2104,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         """
         px, py = pos[0] * 2.0, pos[1] * 2.0   # why x2?
 
-        # read verticies in blocks of 4
-        for i in range(0, len(self.vertices), 4):
+        # read verticies in blocks of 4 (only the text's characters, which come
+        # before any which are only drawn, such as hyphens)
+        for i in range(0, len(self._text) * 4, 4):
             # get the four corners of the character
             charVertices = self.vertices[i:i + 4]
             
