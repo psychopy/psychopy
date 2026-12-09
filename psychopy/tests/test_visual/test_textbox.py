@@ -1239,6 +1239,30 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
                     lineLens.append(textbox._lineLenChars)
                 assert lineLens[0] == lineLens[1], (spacing, width)
 
+    def test_hyphen_in_word_fits(self):
+        # a "-" in the text is seen, so needs room on the line as the rest of
+        # the word it ends does (it doesn't go past the end of the line, and
+        # the word goes on the next line, or is broken, as it would be for
+        # any other letter), the same with either line breaking
+        text = "a well-known anti-establishment view\nx-y-z mid-air re-entry"
+        # (glyphs but for spaces and new lines, which aren't seen)
+        ink = [i for i, char in enumerate(text) if not char.isspace()]
+        args = dict(font="Noto Sans", units='pix', padding=5, letterHeight=13)
+        for width in range(30, 201, 3):
+            lineLens = []
+            for lineBreaking in ('default', self.textbox._lineBreaking):
+                textbox = TextBox2(self.win, text, size=(width, 600),
+                                   lineBreaking=lineBreaking, **args)
+                glyphs = textbox.verticesPix.reshape(-1, 4, 2)
+                # (render-only glyphs, i.e. hyphens, come after the text's)
+                drawn = ink + list(range(len(text), len(glyphs)))
+                right = textbox.contentBox._vertices.pix[:, 0].max()
+                # (but for the pixel LCD rendering pads glyphs with)
+                assert glyphs[drawn][:, :, 0].max() <= right + 1, \
+                    (lineBreaking, width)
+                lineLens.append(textbox._lineLenChars)
+            assert lineLens[0] == lineLens[1], width
+
     def test_line_before_newline_wraps(self):
         # text on a line ending in a new line wraps where it's too wide, as on
         # any other line, rather than running out of the box (the new line

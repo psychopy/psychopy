@@ -80,8 +80,6 @@ def _getArabicReshaper():
 
     return _arabicReshaper
 
-wordBreaks = " -\n"  # what about ",."?
-
 
 def _overlongBreak(segment, charWidths, glyphWidths, lineMax, hyphenWidth=0):
     """Where to break a piece of text too wide for a line on its own (as with
@@ -1221,10 +1219,12 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     charsThisLine = 0
                     # (the next word starts on the new line)
                     wordLen = 0
-                elif charcode in wordBreaks:
+                elif charcode == " ":
                     wordLen = 0
                     charsThisLine += 1
                 elif printable:
+                    # (a "-" too: it's seen, so needs room on the line as the
+                    # rest of the word it ends does, as with uax14)
                     wordLen += 1
                     charsThisLine += 1
 
@@ -1295,6 +1295,12 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     # (what's moved is the start of the word on the next line)
                     wordLen = nMoved
                     charsThisLine = nMoved
+
+                # a "-" ends the word it's in (once it's on a line it fits
+                # on): what follows it starts a new one, which can go on the
+                # next line
+                if charcode == "-":
+                    wordLen = 0
 
                 # have we stored the top/bottom of this line yet
                 if lineN + 1 > len(_lineBottoms):
