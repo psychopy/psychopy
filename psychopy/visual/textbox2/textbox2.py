@@ -17,6 +17,7 @@ some more added:
 """
 from ast import literal_eval
 
+import ctypes
 import numpy as np
 import sys
 from arabic_reshaper import ArabicReshaper
@@ -36,6 +37,7 @@ from psychopy.colors import Color
 from psychopy.tools.fontmanager import FontManager, GLFont
 from psychopy.tools import gltools as gt
 from .. import shaders
+from ..helpers import callOnGLThread
 from ..rect import Rect
 from ... import core, alerts, layout
 
@@ -49,6 +51,27 @@ allFonts = FontManager()
 rgbShader = None
 alphaShader = None
 showWhiteSpace = False
+
+# Layout of the buffer each textbox keeps its glyphs in on the graphics card
+# (see `TextBox2._bindGlyphBuffer`): every vertex is its position (x, y) in
+# 'pix', its texture coordinates (s, t) in the font atlas and its color
+# (r, g, b, a), all `float32`. Each attribute is given as (its index for
+# non-legacy OpenGL, its number of values, its offset in bytes).
+_GLYPH_STRIDE = 8 * 4
+_GLYPH_ATTRIBS = (
+    (gt.VERTEX_ATTRIBS['gl_Vertex'], 2, 0),
+    (gt.VERTEX_ATTRIBS['gl_MultiTexCoord0'], 2, 2 * 4),
+    (gt.VERTEX_ATTRIBS['gl_Color'], 4, 4 * 4),
+)
+
+
+def _deleteGlyphBuffer(buffer):
+    """Delete a textbox's buffer of glyphs, see `TextBox2.__del__`.
+
+    A function of its own, rather than a method, so that a textbox being
+    garbage collected isn't kept alive while this waits to be called.
+    """
+    gl.glDeleteBuffers(1, ctypes.byref(buffer))
 
 codes = {'BOLD_START': u'\uE100',
          'BOLD_END': u'\uE101',
@@ -319,6 +342,12 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self._shaderKey = None
         self._setShader()
         self._needVertexUpdate = False  # this will be set True during layout
+        # the glyphs' vertices, texture coordinates and colors, kept on the
+        # graphics card between draws (made when first drawn, see
+        # `_bindGlyphBuffer`) and filled again only once any have changed
+        self._glyphBuffer = None
+        self._glyphBufferStale = True
+        self._glyphBufferCount = 0
 
         # orientation (which places the content box again, if not 0)
         self.ori = ori
@@ -1612,6 +1641,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self.glFont.upload()
             self.glFont._dirty = False
         self._needVertexUpdate = True
+        self._glyphBufferStale = True  # (new texture coordinates and colors)
         self._layoutKey = layoutKey
         self._needLayout = False
 
@@ -1748,9 +1778,65 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
         return self.shader
 
+    def _bindGlyphBuffer(self):
+        """Bind the buffer holding the glyphs' vertices, texture coordinates
+        and colors (laid out as `_GLYPH_ATTRIBS` describes) as the
+        `GL_ARRAY_BUFFER`, first filling it if any of them have changed since
+        it was last filled.
+
+        Static text keeps the same glyphs from one draw to the next, so keeping
+        them on the graphics card saves sending them every draw. The buffer is
+        made in the current OpenGL context the first time it's needed. Windows
+        share OpenGL objects with all the others of their backend (the font
+        atlas texture the glyphs are drawn from is shared by them too), so the
+        one buffer serves whichever window the textbox is drawn to.
+
+        Returns
+        -------
+        int
+            The number of vertices in the buffer (four per glyph).
+
+        """
+        if self._glyphBuffer is None:
+            self._glyphBuffer = gl.GLuint()
+            gl.glGenBuffers(1, ctypes.byref(self._glyphBuffer))
+            self._glyphBufferStale = True
+        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._glyphBuffer)
+
+        if self._glyphBufferStale:
+            verts = self.verticesPix
+            data = np.empty((len(verts), 8), dtype=np.float32)
+            data[:, 0:2] = verts
+            data[:, 2:4] = self._texcoords
+            data[:, 4:8] = self._colors
+            gl.glBufferData(
+                gl.GL_ARRAY_BUFFER, data.nbytes, data.ctypes.data,
+                gl.GL_STATIC_DRAW)
+            self._glyphBufferCount = len(data)
+            self._glyphBufferStale = False
+
+        return self._glyphBufferCount
+
+    def __del__(self):
+        """Delete the buffer of glyphs from the graphics card (see
+        `_bindGlyphBuffer`), as it would otherwise outlive the textbox.
+        """
+        buffer = self.__dict__.get('_glyphBuffer')
+        if buffer is None:
+            return
+        try:
+            # the garbage collector may be running on any thread, so it's
+            # deleted on the one with the window's OpenGL context
+            callOnGLThread(
+                self.__dict__.get('win'), _deleteGlyphBuffer, buffer)
+        except (ImportError, ModuleNotFoundError, TypeError, AttributeError,
+                gl.GLException):
+            pass  # has probably been garbage-collected already
+
     def _drawLegacyGL(self):
         """Legacy draw routine for older GL versions.
         """
+        self._selectWindow(self.win)
         gl.glPushMatrix()
         self.win.setScale('pix')
 
@@ -1759,25 +1845,27 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         gl.glEnable(gl.GL_TEXTURE_2D)
         gl.glDisable(gl.GL_DEPTH_TEST)
 
-        gl.glEnableClientState(gl.GL_VERTEX_ARRAY)
-        gl.glEnableClientState(gl.GL_COLOR_ARRAY)
-        gl.glEnableClientState(gl.GL_TEXTURE_COORD_ARRAY)
+        nVerts = self._bindGlyphBuffer()
+        if nVerts:
+            gl.glEnableClientState(gl.GL_VERTEX_ARRAY)
+            gl.glEnableClientState(gl.GL_COLOR_ARRAY)
+            gl.glEnableClientState(gl.GL_TEXTURE_COORD_ARRAY)
 
-        gl.glVertexPointer(2, gl.GL_DOUBLE, 0, self.verticesPix.ctypes)
-        gl.glColorPointer(4, gl.GL_DOUBLE, 0, self._colors.ctypes)
-        gl.glTexCoordPointer(2, gl.GL_DOUBLE, 0, self._texcoords.ctypes)
+            # (offsets into the buffer bound above, see `_GLYPH_ATTRIBS`)
+            gl.glVertexPointer(2, gl.GL_FLOAT, _GLYPH_STRIDE, 0)
+            gl.glTexCoordPointer(2, gl.GL_FLOAT, _GLYPH_STRIDE, 2 * 4)
+            gl.glColorPointer(4, gl.GL_FLOAT, _GLYPH_STRIDE, 4 * 4)
 
-        self.shader.bind()  # (its sampler is set to unit 0 by `_setShader`)
-        nVerts = (len(self._text) + len(self._renderChars)) * 4
+            self.shader.bind()  # (its sampler is set to unit 0 by `_setShader`)
+            gl.glDrawArrays(gl.GL_QUADS, 0, nVerts)
+            self.shader.unbind()
 
-        gl.glDrawArrays(gl.GL_QUADS, 0, nVerts)
-        self.shader.unbind()
-
-        # removed the colors and font texture
-        gl.glDisableClientState(gl.GL_COLOR_ARRAY)
-        gl.glDisableClientState(gl.GL_TEXTURE_COORD_ARRAY)
-        gl.glDisableVertexAttribArray(1)
-        gl.glDisableClientState(gl.GL_VERTEX_ARRAY)
+            # removed the colors and font texture
+            gl.glDisableClientState(gl.GL_COLOR_ARRAY)
+            gl.glDisableClientState(gl.GL_TEXTURE_COORD_ARRAY)
+            gl.glDisableVertexAttribArray(1)
+            gl.glDisableClientState(gl.GL_VERTEX_ARRAY)
+        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, 0)
 
         gl.glActiveTexture(gl.GL_TEXTURE0)
         gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
@@ -1885,12 +1973,20 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 self.win._projectionMatrix,
                 transpose=True)
 
-            gt.drawClientArrays({
-                'gl_Vertex': self.verticesPix,
-                'gl_Color': self._colors,
-                'gl_MultiTexCoord0': self._texcoords}, 
-                'GL_QUADS')
-        
+            # (the attribute pointers are those of no vertex array object)
+            gl.glBindVertexArray(0)
+            nVerts = self._bindGlyphBuffer()
+            if nVerts:
+                for attrib, size, offset in _GLYPH_ATTRIBS:
+                    gl.glEnableVertexAttribArray(attrib)
+                    gl.glVertexAttribPointer(
+                        attrib, size, gl.GL_FLOAT, gl.GL_FALSE,
+                        _GLYPH_STRIDE, offset)
+                gl.glDrawArrays(gl.GL_QUADS, 0, nVerts)
+                for attrib, _, _ in _GLYPH_ATTRIBS:
+                    gl.glDisableVertexAttribArray(attrib)
+            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, 0)
+
             gt.useProgram(None)
 
             gl.glActiveTexture(gl.GL_TEXTURE0)
@@ -2076,6 +2172,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
         verts = self._vertices.pix
         self.__dict__['verticesPix'] = verts
+        self._glyphBufferStale = True
 
         # tight bounding box, around the glyphs in the text's own frame so that
         # it turns with the text (see `boundingBox`)
