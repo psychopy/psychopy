@@ -1518,6 +1518,70 @@ def test_font_manager():
         assert bool(mgr.getFontNamesSimilar("Hanalei"))
 
 
+@pytest.mark.textbox
+def test_glyphs_as_designed():
+    # glyphs are drawn at the size letterHeight gives (the font's em size, in
+    # any units) and where the font's design puts them: the first line's
+    # baseline is the font's ascender below the top of the box, and each
+    # glyph's ink reaches as far above and below it as its outline does
+    # (capitals, x-height, ascenders, descenders and round overshoots),
+    # scaled to the em. Glyphs are hinted to the pixel grid, which moves
+    # their edges by up to about a pixel.
+    import freetype as ft
+
+    win = Window((256, 256), units='pix', color='black', allowGUI=False,
+                 autoLog=False)
+    empty = np.asarray(win._getFrame(buffer='back'), dtype=float)[..., 0]
+
+    def drawnEdges(char, units, letterHeight, size):
+        # top and bottom edges of the character's ink, in pixels down from the
+        # top of the window (an edge partly across a row placed by how much of
+        # the row it covers)
+        textbox = TextBox2(win, char, font="Noto Sans", units=units,
+                           letterHeight=letterHeight, size=size, padding=0,
+                           color='white', alignment='top left')
+        textbox.draw()
+        frame = np.asarray(win._getFrame(buffer='back'), dtype=float)[..., 0]
+        win.flip()
+        rows = (frame - empty).max(axis=1)
+        rows = rows / rows.max()
+        inked = np.flatnonzero(rows > 0.02)
+        top, bottom = inked[0], inked[-1]
+        return top + 1 - rows[top], bottom + rows[bottom], textbox
+
+    try:
+        for units, letterHeight, size, emPix in [
+            ('pix', 16, (256, 256), 16),
+            ('pix', 24, (256, 256), 24),
+            ('pix', 32.5, (256, 256), 32.5),
+            ('pix', 48, (256, 256), 48),
+            ('pix', 100, (256, 256), 100),
+            ('height', 0.125, (1, 1), 32),
+            ('norm', 0.25, (2, 2), 32),
+        ]:
+            # the bottom of an 'H' is the baseline (hinting keeps it there),
+            # which is the ascender below the top of the box (which is the
+            # top of the window), and that's the font's (rounded to a pixel)
+            _, baseline, textbox = drawnEdges('H', units, letterHeight, size)
+            glFont = textbox.glFont
+            assert glFont.size == pytest.approx(emPix), units
+            face = ft.Face(str(glFont.filename))
+            assert baseline == pytest.approx(glFont.ascender, abs=0.5), units
+            assert glFont.ascender == pytest.approx(
+                face.ascender / face.units_per_EM * emPix, abs=1), units
+            for char in "Hxdpog":
+                top, bottom, _ = drawnEdges(char, units, letterHeight, size)
+                face.load_char(char, ft.FT_LOAD_NO_SCALE)
+                design = face.glyph.outline.get_bbox()
+                yMax = design.yMax / face.units_per_EM * emPix
+                yMin = design.yMin / face.units_per_EM * emPix
+                label = (units, letterHeight, char)
+                assert baseline - top == pytest.approx(yMax, abs=1.5), label
+                assert baseline - bottom == pytest.approx(yMin, abs=1.5), label
+    finally:
+        win.close()
+
+
 @pytest.mark.uax14
 class Test_uax14_textbox(Test_textbox):
     """Runs the same tests as for Test_textbox, but with the textbox set to uax14 line breaking"""
