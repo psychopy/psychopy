@@ -20,7 +20,7 @@ class EyetrackerCalibrationRoutine(BaseStandaloneRoutine):
                  useCustom=False, customTarget="",
                  innerFillColor='green', innerBorderColor='black', innerBorderWidth=2, innerRadius=0.0035,
                  fillColor='', borderColor="black", borderWidth=2, outerRadius=0.01,
-                 colorSpace="rgb", units='from exp settings',
+                 colorSpace="rgb", initialSize=0.1, units='from exp settings',
                  targetLayout="NINE_POINTS", randomisePos=True, textColor='white',
                  disabled=False
                  ):
@@ -28,7 +28,7 @@ class EyetrackerCalibrationRoutine(BaseStandaloneRoutine):
         BaseStandaloneRoutine.__init__(self, exp, name=name, disabled=disabled)
         self.url = "https://psychopy.org/builder/components/eyetracker_calibration.html"
 
-        self.exp.requirePsychopyLibs(['iohub', 'hardware'])
+        self.exp.requirePsychopyLibs(['iohub', 'hardware', 'visual'])
         self.exp.requireImport(
             importName="EyetrackerCalibration",
             importFrom="psychopy.hardware.eyetracker"
@@ -85,19 +85,40 @@ class EyetrackerCalibrationRoutine(BaseStandaloneRoutine):
         )
 
         self.params['customTarget'] = Param(
-            customTarget, valType="code", inputType="single", categ="Target",
+            customTarget, 
+            valType="str", 
+            inputType="file", 
+            categ="Target",
             label=_translate("Custom target"),
             hint=_translate(
-                "Give the name of any visual Component to use it as a calibration target."
+                "Image file, video file, or the name of a visual Component to use as a calibration target"
             )
         )
-        self.depends.append({
-            "dependsOn": 'useCustom',  # if...
-            "condition": "",  # meets...
-            "param": 'customTarget',  # then...
-            "true": "show",  # should...
-            "false": "hide",  # otherwise...
-        })
+        self.params['initialSize'] = Param(
+            initialSize,
+            valType='list', 
+            inputType="single", 
+            categ='Target',
+            updates='constant', 
+            allowedTypes=[],
+            allowedUpdates=['constant', 'set every repeat', 'set every frame'],
+            label=_translate("Size [w,h]"),
+            hint=_translate(
+                "Base size of the target, it will shrink or grow according to your chosen animation"
+            )
+        )
+        # hide all custom params if not using custom
+        for thisParam in (
+            "customTarget",
+            "size"
+        ):
+            self.depends.append({
+                "dependsOn": 'useCustom',  # if...
+                "condition": "",  # meets...
+                "param": thisParam,  # then...
+                "true": "show",  # should...
+                "false": "hide",  # otherwise...
+            })
 
         self.params['innerFillColor'] = Param(innerFillColor,
                                      valType='color', inputType="color", categ='Target',
@@ -145,12 +166,6 @@ class EyetrackerCalibrationRoutine(BaseStandaloneRoutine):
                                            valType='num', inputType="single", categ='Target',
                                            hint=_translate("Size (radius) of the inner part of the target"),
                                            label=_translate("Inner radius"))
-
-        self.params['units'] = Param(units,
-                                     valType='str', inputType="choice", categ='Target',
-                                     allowedVals=['from exp settings'], direct=False,
-                                     hint=_translate("Units of dimensions for this stimulus"),
-                                     label=_translate("Spatial units"))
         # hide all target params if using custom
         for thisParam in (
             "targetStyle",
@@ -163,7 +178,6 @@ class EyetrackerCalibrationRoutine(BaseStandaloneRoutine):
             "innerBorderWidth",
             "outerRadius",
             "innerRadius",
-            "units",
         ):
             self.depends.append({
                 "dependsOn": 'useCustom',  # if...
@@ -172,6 +186,17 @@ class EyetrackerCalibrationRoutine(BaseStandaloneRoutine):
                 "true": "show",  # should...
                 "false": "hide",  # otherwise...
             })
+
+        self.params['units'] = Param(
+            units,
+            valType='str', 
+            inputType="choice", 
+            categ='Target',
+            allowedVals=['from exp settings'], 
+            direct=False,
+            hint=_translate("Units of dimensions for this stimulus"),
+            label=_translate("Spatial units")
+        )
 
         # Animation Params
         self.order += [
@@ -284,13 +309,36 @@ class EyetrackerCalibrationRoutine(BaseStandaloneRoutine):
 
         BaseStandaloneRoutine.writeMainCode(self, buff)
 
+        # legacy: Make sure customTarget is type string (prior to 2027.1 it was code, which now breaks)
+        if (self.params['customTarget'].valType == "code"):
+            self.params['customTarget'].valType = "str"
         # make target
         code = (
             "# define target for %(name)s\n"
         )
         if self.params['useCustom']:
+            # start off with the target as given, make stimuli if relevant
             code += (
                 "%(name)sTarget = %(customTarget)s\n"
+                "# if %(name)sTarget is a filepath, make a stimulus from it\n"
+                "if isinstance(%(name)sTarget, str):\n"
+                "    if os.path.splitext(%(name)sTarget)[1] in ['.mp4', '.mov', '.mkv', '.avi', '.wmv']:\n"
+                "        # these filetypes suggest a movie file\n"
+                "        %(name)sTarget = visual.MovieStim(\n"
+                "            win=win,\n"
+                "            movie=os.path.abspath(%(name)sTarget)\n"
+                "        )\n"
+                "    else:\n"
+                "        # any other filetype, assume it's an image\n"
+                "        %(name)sTarget = visual.ImageStim(\n"
+                "            win=win,\n"
+                "            image=os.path.abspath(%(name)sTarget)\n"
+                "        )\n"
+                "# set size\n"
+                "if hasattr(%(name)sTarget, 'units'):\n"
+                "    %(name)sTarget.units = %(units)s\n"
+                "if hasattr(%(name)sTarget, 'size'):\n"
+                "    %(name)sTarget.size = %(initialSize)s\n"
             )
         else:
             code += (
