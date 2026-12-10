@@ -464,18 +464,33 @@ class GLFont:
     @property
     def capheight(self):
         """
-        Position of the top of capital letters relative to the base line.
+        Position of the top of capital letters relative to the base line: how
+        high the font's 'H' reaches, as designed (glyphs are drawn hinted to
+        the pixel grid, so may reach up to about a pixel higher or lower). For
+        a font without an 'H', this is the `ascender`.
         """
-        return self.descender + self.size
+        return self._capFraction() * self.size
 
     @capheight.setter
     def capheight(self, value):
-        self.size = value - self.descender
+        self.size = value / self._capFraction()
+
+    def _capFraction(self):
+        """How high capitals reach (see `capheight`), as a fraction of the em
+        size."""
+        if not self.face.get_char_index('H'):
+            return self.ascender / self.size
+        # in the font's own units (`fetch` loads glyphs into a face of its
+        # own, so loading one into this face to measure it doesn't change them)
+        self.face.load_char('H', ft.FT_LOAD_NO_SCALE)
+        return self.face.glyph.outline.get_bbox().yMax / self.face.units_per_EM
 
     @property
     def size(self):
         """
-        Distance from the descender line to the capheight line.
+        The font's em size (the size it's set at, as given by `letterHeight`
+        in `TextBox2`), in pixels. Letters are smaller than this: in most
+        Latin fonts capitals are about 0.7 of it tall.
         """
         if hasattr(self, "_size"):
             return self._size
