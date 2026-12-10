@@ -105,8 +105,10 @@ class ButtonComponent(BaseVisualComponent):
         self.params['letterHeight'] = Param(
             letterHeight, valType='num', inputType="single", allowedTypes=[], categ='Formatting',
             updates='constant', allowedUpdates=_allow3[:],  # copy the list
-            hint=_translate("Specifies the height of the letter (the width"
-                            " is then determined by the font)"),
+            hint=_translate("Size of the font: its em size, as font sizes are"
+                            " given in typography. Letters are smaller than"
+                            " this: in most fonts capitals are about 0.7 of it"
+                            " tall"),
             label=_translate("Letter height"))
         self.params['italic'] = Param(
             italic, valType='bool', inputType="bool", allowedTypes=[], categ='Formatting',
