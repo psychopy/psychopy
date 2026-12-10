@@ -4370,6 +4370,41 @@ class Window():
 
         return self._pixViewMatrix
 
+    def _getUniformLocation(self, program, name):
+        """Get the location of a uniform in one of this window's shader
+        programs, looking it up only the first time it's asked for.
+
+        Looking a uniform up makes the driver finish every command given
+        before it, which costs more than setting the uniform, so stimuli pass
+        the location this gives to the `gltools.setUniform*` functions rather
+        than the uniform's name. Locations stay the same for as long as the
+        window keeps its programs, which is until it closes (they're compiled
+        once, see `_setupShaders`).
+
+        Parameters
+        ----------
+        program : int
+            Handle of the program, which must belong to this window (made by
+            it, or kept for it, such as `TextBox2`'s programs).
+        name : bytes
+            Name of the uniform.
+
+        Returns
+        -------
+        int
+            Location of the uniform, -1 if it isn't in the program.
+
+        """
+        locations = self.__dict__.get('_uniformLocations')
+        if locations is None:
+            locations = self._uniformLocations = {}
+        key = (program, name)
+        loc = locations.get(key)
+        if loc is None:
+            loc = locations[key] = GL.glGetUniformLocation(program, name)
+
+        return loc
+
     def _checkMatchingSizes(self, requested, actual):
         """Checks whether the requested and actual screen sizes differ.
         If not then a warning is output and the window size is set to actual

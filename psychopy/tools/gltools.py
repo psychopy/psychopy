@@ -1175,6 +1175,42 @@ def getUniformLocation(program, name, error=True):
     return loc
 
 
+def _getSetterLocation(program, loc):
+    """Get the location of a uniform for the `setUniform*` functions, from its
+    name or location.
+
+    Asking the driver whether `program` is a program object (`glIsProgram`)
+    makes it finish every command given before the question, which costs more
+    than setting the uniform, so that's only asked when a uniform isn't found,
+    to say why. Given its location, the uniform isn't looked up at all (the
+    `glUniform*` functions set uniforms of the program in use).
+
+    Parameters
+    ----------
+    program : int
+        Handle of the program the uniform is in.
+    loc : str, bytes or int
+        Name of the uniform, or its location.
+
+    Returns
+    -------
+    int
+        Location of the uniform, -1 if it isn't in the program.
+
+    """
+    if isinstance(loc, (bytes, str)):
+        if isinstance(loc, str):
+            loc = bytes(loc, 'utf-8')
+        loc = GL.glGetUniformLocation(program, loc)
+        if loc == -1 and not GL.glIsProgram(program):
+            raise ValueError(
+                "Specified value of `program` is not a program object handle.")
+    elif not isinstance(loc, int):
+        raise ValueError("Invalid type for uniform location.")
+
+    return loc
+
+
 # functions for setting uniform values
 _unifValueFuncs = {
     'float': {
@@ -1252,19 +1288,9 @@ def setUniformValue(program, loc, value, unifType='float',
 
         # define uniform in shader as `uniform sampler2d colorTexture;`
         setUniformValue(myProgram, 'colorTexture', 0, unifType='int')
-    
+
     """
-    if not GL.glIsProgram(program):
-        raise ValueError(
-            "Specified value of `program` is not a program object handle.")
-    
-    if isinstance(loc, bytes):
-        loc = GL.glGetUniformLocation(program, loc)
-    elif isinstance(loc, str):
-        loc = GL.glGetUniformLocation(program, bytes(loc, 'utf-8'))
-    else:
-        if not isinstance(loc, int):
-            raise ValueError("Invalid type for uniform location.")
+    loc = _getSetterLocation(program, loc)
 
     if loc == -1:
         if ignoreNotDefined:
@@ -1331,17 +1357,7 @@ def setUniformSampler2D(program, loc, unit, ignoreNotDefined=False):
         setUniformSampler2D(myProgram, 'colorTexture', 'GL_TEXTURE0')
 
     """
-    if not GL.glIsProgram(program):
-        raise ValueError(
-            "Specified value of `program` is not a program object handle.")
-    
-    if isinstance(loc, bytes):
-        loc = GL.glGetUniformLocation(program, loc)
-    elif isinstance(loc, str):
-        loc = GL.glGetUniformLocation(program, bytes(loc, 'utf-8'))
-    else:
-        if not isinstance(loc, int):
-            raise ValueError("Invalid type for uniform location.")
+    loc = _getSetterLocation(program, loc)
 
     if loc == -1:
         if ignoreNotDefined:
@@ -1416,18 +1432,8 @@ def setUniformMatrix(program, loc, value, transpose=False,
         setUniformMatrix(myProgram, 'projectionMatrix', np.eye(4))
 
     """
-    if not GL.glIsProgram(program):
-        raise ValueError(
-            "Specified value of `program` is not a program object handle.")
-    
     locInput = loc  # for error message
-    if isinstance(loc, bytes):
-        loc = GL.glGetUniformLocation(program, loc)
-    elif isinstance(loc, str):
-        loc = GL.glGetUniformLocation(program, bytes(loc, 'utf-8'))
-    else:
-        if not isinstance(loc, int):
-            raise ValueError("Invalid type for uniform location.")
+    loc = _getSetterLocation(program, loc)
 
     if loc == -1:
         if ignoreNotDefined:
