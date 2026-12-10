@@ -1,9 +1,10 @@
 """Stands in for the web browser server in tests, without Qt.
 
 Speaks the same protocol (see `psychopy.visual.web._protocol`). Pages are a
-solid color, given as ``html='color:R,G,B'``, optionally scrolled to a position
-in a 2000 x 3000 document with ``';scroll:X,Y'`` after it, and input and messages sent to a
-page are sent back as page messages, so tests can check what reached it.
+solid color, given as ``source='color:R,G,B', sourceType='html'``,
+optionally scrolled to a position in a 2000 x 3000 document with
+``';scroll:X,Y'`` after it, and input and messages sent to a page are sent
+back as page messages, so tests can check what reached it.
 JavaScript `'crash'` makes the server exit, `'ignore'` is never answered, and
 anything else is answered with its length.
 

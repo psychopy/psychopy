@@ -7,7 +7,8 @@ Demo of WebBrowserStim
 WebBrowserStim shows a web page in the window, which can be used with the mouse
 and keyboard. This page is a short form; when it is submitted, the page sends
 the answers to the experiment with `psychopy.send()`, which `getMessages()`
-returns. Pages can be loaded from the internet with `url=` too.
+returns. Pages can be loaded from the internet by giving their address
+as `source` too.
 
 Needs Qt WebEngine: pip install psychopy[web]
 
@@ -54,7 +55,7 @@ instructions = visual.TextStim(
 
 # the page is laid out at the size it is drawn on screen
 page = visual.WebBrowserStim(
-    win, html=FORM, size=(1.0, 0.75), pos=(0, 0), waitForLoad=True)
+    win, source=FORM, size=(1.0, 0.75), pos=(0, 0), waitForLoad=True)
 page.focus()  # so typing goes to it straight away
 
 answers = None

@@ -252,6 +252,11 @@ class ViewHost(QtCore.QObject):
         settings.setAttribute(
             QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls,
             True)
+        # which turns this off (Qt 6.12), so folders' pages (and HTML with a
+        # `file://` base) couldn't load the scripts, images etc. beside them
+        settings.setAttribute(
+            QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls,
+            True)
         if cfg.get('transparent'):
             self.page.setBackgroundColor(QtGui.QColor(0, 0, 0, 0))
         elif cfg.get('bgColor') is not None:
