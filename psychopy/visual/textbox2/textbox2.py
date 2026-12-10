@@ -938,8 +938,13 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     @attributeSetter
     def letterSpacing(self, value):
         """
-        Distance between letters, relative to the current font's default. Set as None or 1
-        to use font default unchanged.
+        Spacing between characters, relative to the font's own: 1 (or None)
+        leaves it unchanged, and each 1 above it adds half an em (half of
+        `letterHeight`) after every character, spaces included, or takes it
+        away below 1 (as tracking does in typography). The space added is the
+        same whatever the width of the character, so narrow ones (e.g. 'i')
+        are spaced the same as wide ones. Characters are never moved back
+        past where the one before them starts.
         """
         # Default is 1
         if value is None:
@@ -1203,7 +1208,14 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         bolds = styles['bold'] if 'bold' in styles else None
         boldItalics = styles['bolditalic'] if 'bolditalic' in styles else None
         colors = styles['color'] if 'color' in styles else None
-        letterSpacing = self.letterSpacing
+        # space added after every character (taken away if negative), the
+        # same whatever its width (see `letterSpacing`)
+        tracking = (self.letterSpacing - 1) * font.size / 2
+
+        def spacedWidth(advance):
+            """How far along the line a character of this advance takes the
+            next one (not back past where it starts)."""
+            return max(0, advance + tracking)
 
         # the following are used internally for layout
         _lineBottoms = []
@@ -1235,6 +1247,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             # how wide each character is, without letterSpacing (which is
             # spacing between characters)
             glyphWidths = []
+            # how far each character takes the next along, with letterSpacing
+            spacedWidths = []
             # room needed for the hyphen after a broken word (its glyph, as
             # nothing follows it)
             hyphenWidth = font["-"].advance[0] if self.hyphenate else 0
@@ -1305,7 +1319,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 lineNs.append(lineN)
                 penX.append(current[0])
                 glyphWidths.append(advanceX + fakeBold / 2)
-                current[0] = current[0] + (advanceX + fakeBold / 2) * letterSpacing
+                spacedWidths.append(spacedWidth(advanceX + fakeBold / 2))
+                current[0] = current[0] + spacedWidths[i]
                 current[1] = current[1] + advanceY
 
                 # are we wrapping the line?
@@ -1384,7 +1399,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     for j in range(i - nMoved + 1, i + 1):
                         lineNs[j] += 1
                         penX[j] = penEnd
-                        penEnd = penEnd + glyphWidths[j] * letterSpacing
+                        penEnd = penEnd + spacedWidths[j]
                     self._lineLenChars.append(charsThisLine - nMoved)
                     # (the line ended may have had no character added after
                     # wrapping to it, so its top/bottom isn't stored yet)
@@ -1498,7 +1513,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
                     # calculate width (spaced out by letterSpacing, as with the
                     # default line breaking)
-                    w = (advanceX + fakeBold / 2) * letterSpacing
+                    w = spacedWidth(advanceX + fakeBold / 2)
 
                     # keep vertices, texcoords, width and y_advance of this character
                     vertices_list.append([[xTopL, yTop], [xBotL, yBot],

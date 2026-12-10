@@ -1452,23 +1452,39 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
                     (ori, dx, dy)
 
     def test_letter_spacing_layout(self):
-        # letters are spaced out (or squeezed together) by letterSpacing, the
-        # same with either line breaking, including where they're broken
+        # letters are spaced out (or squeezed together) by letterSpacing: half
+        # an em more (or less) after every character for each 1 above (or
+        # below) 1, the same after narrow characters (e.g. 'i' and 'l') as
+        # after wide ones, with either line breaking, including where they're
+        # broken
         text = "A PsychoPy zealot knows a smidge of wx"
         ink = [i for i, char in enumerate(text) if not char.isspace()]
         args = dict(font="Noto Sans", units='pix', padding=0, letterHeight=13)
 
-        def glyphsX(lineBreaking, spacing, size):
+        def glyphsX(lineBreaking, spacing, size, chars=ink):
             textbox = TextBox2(self.win, text, letterSpacing=spacing,
                                lineBreaking=lineBreaking, size=size, **args)
-            return textbox.verticesPix.reshape(-1, 4, 2)[ink][:, 1, 0]
+            return textbox.verticesPix.reshape(-1, 4, 2)[chars][:, 1, 0]
 
         unspaced = glyphsX(self.textbox._lineBreaking, 1, (1000, 100))
         for spacing in (0.6, 1.4, 2.0):
             spaced = glyphsX(self.textbox._lineBreaking, spacing, (1000, 100))
-            assert np.ptp(spaced) == pytest.approx(np.ptp(unspaced) * spacing,
-                                                   abs=2), spacing
+            # (each letter has as many characters before it on the line as its
+            # index, each adding the same space)
+            added = np.array(ink) * (spacing - 1) * 13 / 2
+            assert spaced == pytest.approx(unspaced + added, abs=1e-3), spacing
             assert np.allclose(spaced, glyphsX('default', spacing, (1000, 100)))
+        # however tightly they're squeezed, characters don't go back past the
+        # one before them: squeezed more than any is wide, each starts where
+        # the line does (so its glyph is drawn where it would be first on it)
+        everything = list(range(len(text)))
+        font = TextBox2(self.win, text, **args).glFont
+        penX = np.cumsum([0] + [font[c].advance[0] for c in text[:-1]])
+        squeezed = glyphsX(self.textbox._lineBreaking, -10, (1000, 100),
+                           chars=everything)
+        assert squeezed == pytest.approx(
+            glyphsX(self.textbox._lineBreaking, 1, (1000, 100),
+                    chars=everything) - penX, abs=1e-3)
         # (a word broken across lines, at 2 a letter and a hyphen are wider)
         broken = glyphsX(self.textbox._lineBreaking, 2, (90, 400))
         assert np.allclose(broken, glyphsX('default', 2, (90, 400)))
