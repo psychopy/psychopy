@@ -23,7 +23,7 @@ defaultHTML = """<script>
         })
         // mark finished
         psychopy.send({
-            status: -1
+            status: "FINISHED"
         })
     }
 </script>
@@ -150,6 +150,7 @@ class WebBrowserComponent(BaseVisualComponent):
             inputType="file",
             categ='Basic',
             updates='constant',
+            allowedUpdates=['constant', 'set every repeat'],
             hint=_translate("HTML file of the page to show."),
             label=_translate("File"),
         )
@@ -160,6 +161,7 @@ class WebBrowserComponent(BaseVisualComponent):
             inputType="code",
             categ='Basic',
             updates='constant',
+            allowedUpdates=['constant', 'set every repeat'],
             hint=_translate("HTML of the page to show."),
             label=_translate("HTML"),
         )
@@ -436,7 +438,11 @@ class WebBrowserComponent(BaseVisualComponent):
                 f"        continue\n"
                 f"    # update status if requested\n"
                 f"    if 'status' in msg:\n"
-                f"        %(name)s.status = msg['status']\n"
+                f"        if msg['status'] in globals():\n"
+                f"            # accept a name as the equivalent status, e.g. FINISHED as -1\n"
+                f"            %(name)s.status = globals()[msg['status']]\n"
+                f"        else:\n"
+                f"            %(name)s.status = msg['status']\n"
                 f"    # {'discard' if self.params['saveData'] == 'none' else 'update'} data\n"
                 f"    if 'data' in msg:\n"
             )
@@ -472,14 +478,16 @@ class WebBrowserComponent(BaseVisualComponent):
                 "%(name)s.setAutoDraw(False)"
             )
             buff.writeIndentedLines(code % self.params)
-            # end the Routine when finished, if requested
-            if self.params['forceEndRoutine']:
-                code = (
-                    "continueRoutine = False\n"
-                )
-                buff.writeIndentedLines(code % self.params)
             # to get out of the if statement
             buff.setIndentLevel(-indented, relative=True)
+        # force end Routine on completion, if requested
+        if self.params['forceEndRoutine']:
+            code = (
+                "if %(name)s.status == FINISHED:\n"
+                "    %(name)s.setAutoDraw(False)\n"
+                "    continueRoutine = False\n"
+            )
+            buff.writeIndentedLines(code % self.params)
 
     def writeRoutineEndCode(self, buff):
         # save any messages the page sent
@@ -491,3 +499,24 @@ class WebBrowserComponent(BaseVisualComponent):
             buff.writeIndentedLines(code % self.params)
         # do base class routine end code (e.g. save start/stop)
         BaseVisualComponent.writeRoutineEndCode(self, buff)
+
+    def writeParamUpdates(
+        self, 
+        buff, 
+        updateType, 
+        paramNames=None,
+        target="PsychoPy"
+    ):
+        # get param names
+        if paramNames is None:
+            paramNames = list(self.params.keys())
+        # exclude params not indicated by source type selection
+        sourceType = self.params['sourceType'].val
+        paramNames = [
+            name for name in paramNames
+            if name not in ("url", "file", "html") or name == sourceType
+        ]
+        # do usual param updates
+        super().writeParamUpdates(
+            buff, updateType, paramNames=paramNames, target=target
+        )
