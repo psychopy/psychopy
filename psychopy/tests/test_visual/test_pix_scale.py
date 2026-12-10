@@ -499,6 +499,29 @@ def test_glFont_fractional_size(size, wholeSize, rasterScale):
     assert advance(font) == pytest.approx(design * size, rel=0.015)
 
 
+@pytest.mark.parametrize('size', [12.8, 30, 100])
+def test_glFont_capheight(size):
+    # capheight is how high the font's capitals reach, as designed, not the
+    # em size less the descender
+    import freetype as ft
+    from psychopy.tools.fontmanager import GLFont
+
+    path = _fontPath()
+    font = GLFont(path, size)
+    face = ft.Face(str(path))
+    face.load_char('H', ft.FT_LOAD_NO_SCALE)
+    design = face.glyph.outline.get_bbox().yMax / face.units_per_EM * size
+    assert font.capheight == pytest.approx(design)
+    # where the 'H' is drawn up to (hinted to whole pixels)
+    assert font['H'].offset[1] == pytest.approx(font.capheight, abs=1.5)
+    # measuring it doesn't change the glyphs fetched after
+    assert font['o'].size == GLFont(path, size)['o'].size
+    # setting it sets the size capitals are that tall at
+    font.capheight = design * 2
+    assert font.size == pytest.approx(size * 2)
+    assert font.capheight == pytest.approx(design * 2)
+
+
 def test_fontManager_rasterScale():
     # fonts rendered at different resolutions are kept separately
     from psychopy.tools.fontmanager import FontManager
