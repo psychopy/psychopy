@@ -279,7 +279,15 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         font
         pos
         units
-        letterHeight
+        letterHeight : float or None
+            Size of the font, in `units`: its em size, which is what a font's
+            size means in typography (e.g. 12 pt text has a 12 pt em), not the
+            height of any letter. Letters are smaller than it: in most Latin
+            fonts capitals are about 0.7 of it tall and an 'x' about 0.5, and
+            the height of a line of text is set by the font (usually about
+            1.1 to 1.4 times the em). Glyphs are drawn hinted to the pixel
+            grid, so on screen their heights can differ from the font's design
+            by up to about a pixel. `None` gives 20 pix.
         size : Specifying None gets the default size for this type of unit.
             Specifying [None, None] gets a TextBox that's expandable in both
             dimensions. Specifying [0.75, None] gets a textbox that expands in the
@@ -877,6 +885,11 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
     @property
     def letterHeight(self):
+        """
+        Size of the font, in `units`: its em size (the size a font is set at
+        in typography), not the height of any letter. In most Latin fonts
+        capitals are about 0.7 of it tall.
+        """
         if hasattr(self, "_letterHeight"):
             return getattr(self._letterHeight, self.units)[1]
 
@@ -918,7 +931,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     @property
     def letterHeightPix(self):
         """
-        Convenience function to get self._letterHeight.pix and be guaranteed a return that is a single integer
+        `letterHeight` (the font's em size) in pix, as a single number
         """
         return self._letterHeight.pix[1]
 
