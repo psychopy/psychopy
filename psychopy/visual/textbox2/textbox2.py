@@ -73,6 +73,66 @@ def _deleteGlyphBuffer(buffer):
     """
     gl.glDeleteBuffers(1, ctypes.byref(buffer))
 
+
+def _padGlyphQuads(vertices, texcoords, atlasSize):
+    """Grow each glyph's quad, and the part of the font atlas it shows, by one
+    texel on every side.
+
+    A glyph's quad otherwise ends where its bitmap does. Drawn off the pixel
+    grid, each pixel blends the two texels either side of it (the atlas is
+    filtered linearly), so the edge rows and columns of the bitmap would need
+    pixels beyond the quad to show all of their ink, and part of them would be
+    lost (e.g. the bottom of an 'o' looks flattened). The atlas leaves a blank
+    texel around every glyph (see `GLFont.fetch`), so the grown quad only
+    shows the glyph.
+
+    Parameters
+    ----------
+    vertices : ndarray
+        Corners of each glyph's quad (top left, bottom left, bottom right, top
+        right), as (n * 4, 2).
+    texcoords : ndarray
+        Texture coordinates of the same corners, as (n * 4, 2).
+    atlasSize : tuple
+        Width and height of the font atlas, in texels.
+
+    Returns
+    -------
+    tuple
+        The grown vertices and texture coordinates, each as (n * 4, 2).
+
+    """
+    verts = np.asarray(vertices, dtype=float).reshape(-1, 4, 2)
+    tex = np.array(texcoords, dtype=float).reshape(-1, 4, 2)
+    # how many texels each quad shows across and down
+    nAcross = (tex[:, 3, 0] - tex[:, 0, 0]) * atlasSize[0]
+    nDown = (tex[:, 1, 1] - tex[:, 0, 1]) * atlasSize[1]
+    # glyphs with no bitmap (e.g. a space) are left as they are
+    hasBitmap = (nAcross > 0) & (nDown > 0)
+    nAcross = np.where(hasBitmap, nAcross, 1)[:, None]
+    nDown = np.where(hasBitmap, nDown, 1)[:, None]
+    pad = hasBitmap[:, None]
+    # one texel along each edge of the quad, as it's drawn (so the padding
+    # follows the glyph's scale, slant, rotation and flip)
+    topL, botL, botR, topR = verts[:, 0], verts[:, 1], verts[:, 2], verts[:, 3]
+    acrossTop = (topR - topL) / nAcross * pad
+    acrossBot = (botR - botL) / nAcross * pad
+    downL = (botL - topL) / nDown * pad
+    downR = (botR - topR) / nDown * pad
+    verts = np.stack([
+        topL - acrossTop - downL,
+        botL - acrossBot + downL,
+        botR + acrossBot + downR,
+        topR + acrossTop - downR,
+    ], axis=1)
+    texel = np.divide(1.0, atlasSize) * pad
+    tex[:, 0] -= texel
+    tex[:, 1] += texel * (-1, 1)
+    tex[:, 2] += texel
+    tex[:, 3] += texel * (1, -1)
+    return verts.reshape(-1, 2), tex.reshape(-1, 2)
+
+
 codes = {'BOLD_START': u'\uE100',
          'BOLD_END': u'\uE101',
          'ITAL_START': u'\uE102',
@@ -1808,10 +1868,14 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._glyphBuffer)
 
         if self._glyphBufferStale:
-            verts = self.verticesPix
+            # drawn one texel bigger all round than laid out, so that glyphs
+            # off the pixel grid aren't cut off (see `_padGlyphQuads`)
+            atlas = self.glFont.atlas
+            verts, texcoords = _padGlyphQuads(
+                self.verticesPix, self._texcoords, (atlas.width, atlas.height))
             data = np.empty((len(verts), 8), dtype=np.float32)
             data[:, 0:2] = verts
-            data[:, 2:4] = self._texcoords
+            data[:, 2:4] = texcoords
             data[:, 4:8] = self._colors
             gl.glBufferData(
                 gl.GL_ARRAY_BUFFER, data.nbytes, data.ctypes.data,

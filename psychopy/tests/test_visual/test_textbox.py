@@ -1424,6 +1424,33 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         right = textbox.contentBox._vertices.pix[:, 0].max()
         assert glyphs[:, :, 0].max() == pytest.approx(right, abs=1)
 
+    def test_glyphs_not_cut_off(self):
+        # a glyph off the pixel grid shows all of its ink, none of it cut off
+        # at the edges of its quad (e.g. the bottom of an 'o' flattened), so
+        # the ink drawn is the same wherever between pixels it is (and
+        # however it's turned)
+        self.win.flip()
+        empty = np.asarray(self.win._getFrame(buffer='back'), dtype=float)
+
+        def inkAt(dx, dy, ori):
+            textbox = TextBox2(self.win, "o", font="Noto Sans", units='pix',
+                               pos=(dx, dy), size=(100, 100), padding=0,
+                               letterHeight=30, color='white', ori=ori,
+                               alignment='center',
+                               lineBreaking=self.textbox._lineBreaking)
+            textbox.draw()
+            frame = np.asarray(self.win._getFrame(buffer='back'), dtype=float)
+            self.win.flip()
+            return np.abs(frame - empty).sum()
+
+        for ori in (0, 30):
+            onGrid = inkAt(0, 0, ori)
+            assert onGrid > 0
+            for dx, dy in ((0, 0.25), (0, 0.5), (0, 0.75), (0.5, 0),
+                           (0.3, 0.6)):
+                assert inkAt(dx, dy, ori) == pytest.approx(onGrid, rel=0.005), \
+                    (ori, dx, dy)
+
     def test_letter_spacing_layout(self):
         # letters are spaced out (or squeezed together) by letterSpacing, the
         # same with either line breaking, including where they're broken
