@@ -49,6 +49,9 @@ class ROI(ShapeStim):
         Positive values will rotate the shape clockwise, while negative
         values will rotate counterclockwise. The default value for `ori` is
         0.0 degrees.
+
+    Attributes
+    ----------
     isLookedIn : bool
         Returns True if participant is currently looking at the ROI.
     timesOn : list
