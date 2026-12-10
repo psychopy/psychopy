@@ -1,6 +1,6 @@
 """Tests for the parts of `psychopy.visual.web` which need neither Qt nor a
-window: page geometry, key mapping, the protocol, shared memory and the
-watchdog."""
+window: page geometry, key mapping, the protocol, shared memory, the
+watchdog and page sources."""
 import os
 import sys
 
@@ -156,6 +156,20 @@ def test_packUnpack():
     assert _protocol.unpack(_protocol.pack(msg)) == msg
 
 
+def test_permissionFeaturesExist():
+    """Features permissions are given for are named as Qt names them, with
+    permissions `WebBrowserStim` knows."""
+    for needs in _protocol.PERMISSION_FEATURES.values():
+        assert needs <= set(_protocol.PERMISSIONS)
+    QtWebEngineCore = pytest.importorskip('PyQt6.QtWebEngineCore')
+    enums = [QtWebEngineCore.QWebEnginePage.Feature]
+    if hasattr(QtWebEngineCore, 'QWebEnginePermission'):  # Qt 6.8+
+        enums.append(QtWebEngineCore.QWebEnginePermission.PermissionType)
+    for enum in enums:
+        for feature in _protocol.PERMISSION_FEATURES:
+            assert hasattr(enum, feature), (enum, feature)
+
+
 def test_shmNameLength():
     """Names fit macOS's 31 character limit (with Python's leading slash)."""
     name = _protocol.shmName(4194304, 2 ** 31, 2 ** 31)
@@ -307,13 +321,51 @@ def test_makeBlocking():
         b.close()
 
 
-def test_glFunctionsUnknown():
-    """Names which aren't among the OpenGL functions used raise
-    AttributeError, rather than being looked up."""
-    from psychopy.visual.web import _glext
-    gl = _glext.GLFunctions(lambda name: 0)
-    with pytest.raises(AttributeError):
-        gl.notAFunction
+# OpenGL names sharing frames on the GPU needs, from its extensions
+_SHARING_GL_NAMES = [
+    'glCreateMemoryObjectsEXT', 'glDeleteMemoryObjectsEXT',
+    'glMemoryObjectParameterivEXT', 'glTexStorageMem2DEXT',
+    'glGenSemaphoresEXT', 'glDeleteSemaphoresEXT', 'glSignalSemaphoreEXT',
+    'glWaitSemaphoreEXT', 'glGetUnsignedBytevEXT', 'glGetUnsignedBytei_vEXT',
+    'glImportMemoryFdEXT', 'glImportSemaphoreFdEXT',
+    'glImportMemoryWin32HandleEXT', 'glImportSemaphoreWin32HandleEXT',
+    'GL_DEDICATED_MEMORY_OBJECT_EXT', 'GL_TEXTURE_TILING_EXT',
+    'GL_OPTIMAL_TILING_EXT', 'GL_DEVICE_UUID_EXT', 'GL_DRIVER_UUID_EXT',
+    'GL_UUID_SIZE_EXT', 'GL_HANDLE_TYPE_OPAQUE_FD_EXT',
+    'GL_HANDLE_TYPE_OPAQUE_WIN32_EXT', 'GL_LAYOUT_GENERAL_EXT']
+
+
+def test_glextUsesPsychoPyBindings():
+    """In PsychoPy, the GPU sharing code uses `psychopy.tools.opengl`, which
+    has the extensions' functions and constants."""
+    import psychopy.tools.opengl as GL
+    from psychopy.visual.web import _glext, _gpushare
+    assert _glext.GL is GL
+    assert _gpushare.GL is GL
+    missing = [name for name in _SHARING_GL_NAMES if not hasattr(GL, name)]
+    assert not missing
+
+
+def test_glextStandalone():
+    """The server, which imports the GPU sharing code as scripts, gets its own
+    copy of the OpenGL bindings without importing PsychoPy."""
+    import subprocess
+    from psychopy.visual import web
+    script = (
+        "import sys\n"
+        "sys.path.insert(0, {webDir!r})\n"
+        "import _glext, _gpushare\n"
+        "assert _gpushare.GL is _glext.GL\n"
+        "assert _glext.GL.__name__ == '_psychopy_opengl'\n"
+        "missing = [n for n in {names!r} if not hasattr(_glext.GL, n)]\n"
+        "assert not missing, missing\n"
+        "imported = sorted(m for m in sys.modules\n"
+        "                  if m.split('.')[0] in ('psychopy', 'pyglet'))\n"
+        "assert not imported, imported\n"
+    ).format(webDir=os.path.dirname(web.__file__), names=_SHARING_GL_NAMES)
+    result = subprocess.run([sys.executable, '-c', script],
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
 
 
 def test_vulkanAllocator():
@@ -346,3 +398,64 @@ def test_vulkanAllocator():
         allocator.destroy()
     with pytest.raises(_vkshare.VulkanError, match="No Vulkan device"):
         _vkshare.VulkanAllocator('00' * 16, '00' * 16)
+
+
+# --------------------------------------------------------------------------
+# page sources
+#
+
+@pytest.fixture
+def site(tmp_path):
+    """A folder with an ``index.html``, and one without."""
+    folder = tmp_path / 'site'
+    folder.mkdir()
+    (folder / 'index.html').write_text('<p>hi</p>', encoding='utf-8')
+    empty = tmp_path / 'empty'
+    empty.mkdir()
+    return folder, empty
+
+
+def test_resolveSourceTypes(site):
+    from psychopy.visual.web.webbrowserstim import _resolveSource
+    folder, _ = site
+    indexUrl = (folder / 'index.html').resolve().as_uri()
+    assert _resolveSource('https://example.org/', 'url') == (
+        'url', 'https://example.org/')
+    # given as the type says, even if it would be read otherwise
+    assert _resolveSource('color:0,0,0', 'html') == ('html', 'color:0,0,0')
+    assert _resolveSource(str(folder), 'url') == ('url', str(folder))
+    assert _resolveSource(folder, 'folder') == ('url', indexUrl)
+    assert _resolveSource(str(folder), 'folder') == ('url', indexUrl)
+    for sourceType in (None, 'auto', 'url', 'html', 'folder'):
+        assert _resolveSource(None, sourceType) == (None, None)
+        assert _resolveSource('', sourceType) == (None, None)
+
+
+def test_resolveSourceAuto(site):
+    from psychopy.visual.web.webbrowserstim import _resolveSource
+    folder, _ = site
+    index = folder / 'index.html'
+    assert _resolveSource(folder) == ('url', index.resolve().as_uri())
+    assert _resolveSource(str(folder)) == ('url', index.resolve().as_uri())
+    assert _resolveSource(index) == ('url', index.resolve().as_uri())
+    assert _resolveSource('  \n<p>hi</p>') == ('html', '  \n<p>hi</p>')
+    assert _resolveSource('https://example.org/') == (
+        'url', 'https://example.org/')
+    assert _resolveSource('example.org') == ('url', 'example.org')
+    # `None` is 'auto'
+    for source in (folder, index, '<p>hi</p>', 'https://example.org/'):
+        assert _resolveSource(source, None) == _resolveSource(source, 'auto')
+
+
+def test_resolveSourceErrors(site, tmp_path):
+    from psychopy.visual.web.webbrowserstim import _resolveSource
+    folder, empty = site
+    for sourceType in ('auto', 'folder'):
+        with pytest.raises(FileNotFoundError, match='index.html'):
+            _resolveSource(empty, sourceType)
+    with pytest.raises(NotADirectoryError):
+        _resolveSource(folder / 'index.html', 'folder')
+    with pytest.raises(FileNotFoundError, match="doesn't exist"):
+        _resolveSource(tmp_path / 'missing', 'folder')
+    with pytest.raises(ValueError, match='sourceType'):
+        _resolveSource('https://example.org/', 'website')

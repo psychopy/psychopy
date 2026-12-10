@@ -47,6 +47,15 @@ EXTENSIONS = [
     'GL_EXT_framebuffer_blit',
     'GL_EXT_framebuffer_multisample',
     'GL_EXT_framebuffer_object',
+    # used by `psychopy.visual.web` to share frames between processes on the
+    # GPU (see `_gpushare`), importing NT handles on Windows and file
+    # descriptors elsewhere
+    'GL_EXT_memory_object',
+    'GL_EXT_memory_object_fd',
+    'GL_EXT_memory_object_win32',
+    'GL_EXT_semaphore',
+    'GL_EXT_semaphore_fd',
+    'GL_EXT_semaphore_win32',
     # bound by pyglet
     'GL_ARB_bindless_texture',
     'GL_ARB_gpu_shader_int64',
@@ -98,9 +107,10 @@ def _attributeNames(text, aliases):
 def findUsedNames(root):
     """Find the OpenGL function and constant names PsychoPy uses.
 
-    Only names used from PsychoPy's OpenGL modules are found, so modules with
-    their own OpenGL loader (e.g. `psychopy.visual.web._glext`, which runs
-    without PsychoPy) don't need theirs bound.
+    Only names used from PsychoPy's OpenGL modules imported by name are found,
+    so names used through other references to them aren't checked (e.g.
+    `psychopy.visual.web._glext.GL`, a copy of `psychopy.tools.opengl` loaded
+    without importing PsychoPy).
 
     Parameters
     ----------

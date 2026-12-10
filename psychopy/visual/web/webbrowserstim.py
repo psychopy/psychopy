@@ -10,8 +10,10 @@ and keyboard."""
 
 import collections
 import itertools
+import os
 import time
 import weakref
+from pathlib import Path
 
 import numpy as np
 
@@ -19,7 +21,7 @@ from psychopy import core, layout, logging
 from psychopy.visual.basevisual import BaseVisualStim, ContainerMixin
 from psychopy.visual.helpers import callOnGLThread
 from psychopy.visual.backends import _events
-import psychopy.tools.pygletgl as GL
+import psychopy.tools.opengl as GL
 
 from . import _geometry, _glext, _gpushare, _host, _protocol
 from ._shm import FrameRing
@@ -29,6 +31,12 @@ __all__ = ['WebBrowserStim']
 
 # page size when neither `size` nor `resolution` give one
 DEFAULT_RESOLUTION = (1024, 768)
+
+# ways `WebBrowserStim` can read its `source`
+SOURCE_TYPES = ('auto', 'url', 'html', 'folder')
+
+# page shown when there is no `source`, as the server shows
+_BLANK_HTML = '<!doctype html><html><body></body></html>'
 
 # seconds to wait for the size to stop changing before resizing the page to
 # match it (with `resolution='auto'`), as each resize re-lays out the page
@@ -78,8 +86,8 @@ def _gpuSupportFor(win):
     Returns
     -------
     tuple
-        `(gl, uuids)`, the context's OpenGL functions and its device and
-        driver UUIDs, or `(None, reason)` if it can't.
+        `(uuids, None)`, the device and driver UUIDs of the window's
+        context, or `(None, reason)` if it can't.
 
     """
     try:
@@ -96,9 +104,8 @@ def _gpuSupportFor(win):
     else:
         try:
             win._setCurrent()
-            gl = _glext.GLFunctions(_glext.platformGetProcAddress())
-            if gl.supportsSharing():
-                result = (gl, gl.uuids())
+            if _glext.supportsSharing():
+                result = (_glext.uuids(), None)
             else:
                 result = (None, "the graphics driver can't import memory "
                                 "and semaphores ({})".format(
@@ -108,6 +115,62 @@ def _gpuSupportFor(win):
                 err))
     _gpuSupport[win] = result
     return result
+
+
+def _folderUrl(path):
+    """The ``file://`` address of a folder's ``index.html``, raising an error
+    if the folder or the file is missing."""
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError("Folder {} doesn't exist".format(path))
+    if not path.is_dir():
+        raise NotADirectoryError("{} isn't a folder".format(path))
+    index = path / 'index.html'
+    if not index.is_file():
+        raise FileNotFoundError(
+            "Folder {} has no index.html to show".format(path))
+    return index.resolve().as_uri()
+
+
+def _resolveSource(source, sourceType='auto'):
+    """Work out what to load for a `WebBrowserStim` `source`.
+
+    Parameters
+    ----------
+    source : str, path-like or None
+        The source, as given to `WebBrowserStim`.
+    sourceType : str or None
+        How to read `source`, one of `SOURCE_TYPES`, `None` for `'auto'`.
+
+    Returns
+    -------
+    tuple
+        `(kind, value)`: `('url', address)`, `('html', html)`, or
+        `(None, None)` for a blank page.
+
+    """
+    if sourceType is None:
+        sourceType = 'auto'
+    if sourceType not in SOURCE_TYPES:
+        raise ValueError("`sourceType` must be one of {}, not {!r}".format(
+            ', '.join(repr(t) for t in SOURCE_TYPES), sourceType))
+    if source is None or (isinstance(source, str) and not source):
+        return None, None
+    if sourceType == 'url':
+        return 'url', str(source)
+    if sourceType == 'html':
+        return 'html', str(source)
+    if sourceType == 'folder':
+        return 'url', _folderUrl(os.fspath(source))
+    # 'auto', checking for HTML first so it isn't looked for as a file
+    if isinstance(source, str) and source.lstrip().startswith('<'):
+        return 'html', source
+    path = os.fspath(source)
+    if os.path.isdir(path):
+        return 'url', _folderUrl(path)
+    if os.path.isfile(path):
+        return 'url', Path(path).resolve().as_uri()
+    return 'url', str(path)
 
 
 class WebBrowserStim(BaseVisualStim, ContainerMixin):
@@ -133,21 +196,31 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
 
     Each page is a private (incognito) browsing session: nothing it stores is
     kept once the experiment ends. Downloads, file uploads, new windows (by
-    default), and permissions such as the camera and location are refused, and
-    dialogs (``alert()``, ``confirm()``, ``prompt()``) are dismissed straight
-    away and logged.
+    default), and permissions not given with `permissions` (such as location)
+    are refused, and dialogs (``alert()``, ``confirm()``, ``prompt()``) are
+    dismissed straight away and logged.
+
+    Pages can only use the camera and microphone in a secure context: pages
+    from ``https://`` addresses, ``http://localhost`` or ``http://127.0.0.1``,
+    local files and folders, and HTML given as the `source` (which is loaded
+    from a file, whatever its `baseUrl`). Pages served over plain HTTP from
+    elsewhere, e.g. another computer in the lab, can't use them.
 
     Parameters
     ----------
     win : :class:`~psychopy.visual.Window`
         Window to draw the page in.
-    url : str or None
-        Address of the page to show.
-    html : str or None
-        HTML of the page to show, in place of `url`.
+    source : str, path-like or None
+        Page to show, read as `sourceType` says. `None` shows a blank page.
+    sourceType : str or None
+        How to read `source`: `'url'` as the address of a page, `'html'` as
+        the HTML of a page, `'folder'` as a folder whose ``index.html`` is
+        shown (so it can load images, scripts etc. from the folder), and
+        `'auto'` (or `None`) as a folder if it is one, a local file if it is
+        one, HTML if it starts with ``<``, and an address otherwise.
     baseUrl : str or None
-        Address relative links in `html` are relative to, e.g. a ``file://``
-        folder to load local images from (see `setHtml`).
+        Address relative links are relative to when `source` is HTML, e.g. a
+        ``file://`` folder to load local images from (see `setHtml`).
     resolution : str or ArrayLike
         Size `(w, h)` of the page in pixels. `'auto'` uses the size it is
         drawn at on screen, so it is as sharp as possible.
@@ -186,6 +259,14 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
     newWindowPolicy : str
         What to do with links which would open a new window, `'same'` opens
         them in this page, `'block'` ignores them.
+    permissions : list of str or None
+        Permissions to give the page, `'camera'` and/or `'microphone'` (e.g.
+        for ``navigator.mediaDevices.getUserMedia()``). A page asking for both
+        at once needs both. Requests are answered straight away (there is no
+        prompt) and logged, and everything else is refused (``getUserMedia()``
+        then fails with an ``AbortError``, not the ``NotAllowedError`` other
+        browsers give). They are given to any site the page goes to, so use
+        `allowedUrls` to keep them to sites you trust.
     interpolate : bool
         Whether to interpolate linearly when the page is scaled to its size.
     gpuSharing : bool or str
@@ -217,7 +298,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
     --------
     Show a questionnaire, and wait for it to send its answers::
 
-        page = visual.WebBrowserStim(win, url='https://example.org/form',
+        page = visual.WebBrowserStim(win, source='https://example.org/form',
                                      size=(1.6, 0.9), units='height')
         answers = None
         while answers is None:
@@ -229,8 +310,8 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
     """
     def __init__(self,
                  win,
-                 url=None,
-                 html=None,
+                 source=None,
+                 sourceType='auto',
                  baseUrl=None,
                  resolution='auto',
                  zoom=None,
@@ -247,6 +328,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
                  muted=False,
                  maxFrameRate=60,
                  newWindowPolicy='same',
+                 permissions=None,
                  interpolate=True,
                  gpuSharing='auto',
                  flipHoriz=False,
@@ -265,6 +347,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         super(WebBrowserStim, self).__init__(
             win, units=units, name=name, autoLog=False)
 
+        sourceKind, sourceValue = _resolveSource(source, sourceType)
         if gpuSharing not in (True, False, 'auto'):
             raise ValueError(
                 "`gpuSharing` must be True, False or 'auto', not {!r}".format(
@@ -273,6 +356,14 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
             raise ValueError(
                 "`newWindowPolicy` must be 'same' or 'block', not {!r}".format(
                     newWindowPolicy))
+        if isinstance(permissions, str):
+            permissions = [permissions]
+        permissions = sorted(set(permissions or ()))
+        unknown = [p for p in permissions if p not in _protocol.PERMISSIONS]
+        if unknown:
+            raise ValueError(
+                "Unknown `permissions` {}, expected some of {}".format(
+                    unknown, list(_protocol.PERMISSIONS)))
 
         # used by property setters, so set first
         self._channel = None
@@ -299,7 +390,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         self._maxFrameRate = float(maxFrameRate or 0)
 
         # page state, from the server's messages
-        self._url = url or ''
+        self._url = sourceValue if sourceKind == 'url' else ''
         self._title = ''
         self._loadProgress = 0
         self._isLoading = True
@@ -355,20 +446,20 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
             bgColor=None if transparent else (255, 255, 255, 255),
             muted=self._muted, maxFps=self._maxFrameRate,
             allowedUrls=list(allowedUrls) if allowedUrls else None,
-            newWindowPolicy=newWindowPolicy)
-        if html is not None:
-            cfg.update(html=html, baseUrl=baseUrl)
-        elif url:
-            cfg.update(url=url)
+            newWindowPolicy=newWindowPolicy, permissions=permissions)
+        if sourceKind == 'html':
+            cfg.update(html=sourceValue, baseUrl=baseUrl)
+        elif sourceKind == 'url':
+            cfg.update(url=sourceValue)
         if gpuSharing:
             if host.info.get('gpu') != 'auto':
-                gl, info = None, "it is turned off for the web browser"
+                uuids, reason = None, "it is turned off for the web browser"
             else:
-                gl, info = _gpuSupportFor(win)
-            if gl is not None:
-                cfg['gpu'] = dict(deviceUUID=info[0], driverUUID=info[1])
+                uuids, reason = _gpuSupportFor(win)
+            if uuids is not None:
+                cfg['gpu'] = dict(deviceUUID=uuids[0], driverUUID=uuids[1])
             else:
-                self._gpuUnavailable(info)
+                self._gpuUnavailable(reason)
         self._channel.send('create', **cfg)
 
         self._pump_ = _host.WindowPump.forWindow(win)
@@ -541,6 +632,35 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
     @url.setter
     def url(self, value):
         self.setUrl(value)
+
+    def setSource(self, source, sourceType='auto', baseUrl=None, log=None):
+        """Show another page, given as for the stimulus' `source`.
+
+        Parameters
+        ----------
+        source : str, path-like or None
+            Page to show, read as `sourceType` says. `None` shows a blank
+            page.
+        sourceType : str or None
+            How to read `source`: `'url'` as the address of a page, `'html'`
+            as the HTML of a page, `'folder'` as a folder whose ``index.html``
+            is shown, and `'auto'` (or `None`) as a folder if it is one, a
+            local file if it is one, HTML if it starts with ``<``, and an
+            address otherwise.
+        baseUrl : str or None
+            Address relative links are relative to when `source` is HTML (see
+            `setHtml`).
+        log : bool or None
+            Whether to log the change, `autoLog` if `None`.
+
+        """
+        kind, value = _resolveSource(source, sourceType)
+        if kind == 'url':
+            self.setUrl(value, log=log)
+        elif kind == 'html':
+            self.setHtml(value, baseUrl, log=log)
+        else:
+            self.setHtml(_BLANK_HTML, log=log)
 
     def setUrl(self, url, log=None):
         """Go to another page.
@@ -989,6 +1109,9 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
             else:
                 logging.info("{}: loaded {} again after going to another "
                              "site".format(self.name, msg['url']))
+        elif op == 'permissionGranted':
+            logging.info("{}: gave page permission for {} ({})".format(
+                self.name, msg['feature'], msg['origin']))
         elif op == 'permissionDenied':
             logging.info("{}: refused page permission for {} ({})".format(
                 self.name, msg['feature'], msg['origin']))
@@ -1028,7 +1151,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
             for frame in gpuFrames:
                 slots.waitReady(frame['slot'])
                 slots.signalDone(frame['slot'])
-            slots.gl.glFlush()  # signalled before the server hears
+            GL.glFlush()  # signalled before the server hears
         for frame in frames:
             self._release(frame)
 
@@ -1038,11 +1161,11 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         msg, self._gpuPending = self._gpuPending, None
         fds = list(msg.pop('fds', ()))
         n = msg['slots']
-        gl, info = _gpuSupportFor(self.win)
+        uuids, reason = _gpuSupportFor(self.win)
         slots = None
         problem = None
-        if gl is None:
-            problem = info
+        if uuids is None:
+            problem = reason
         elif len(fds) != 3 * n:
             problem = "expected {} handles, got {}".format(
                 3 * n, len(fds))
@@ -1051,7 +1174,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         else:
             try:
                 slots = _gpushare.GLSlots(
-                    gl, msg['w'], msg['h'], msg['memSize'], fds[:n],
+                    msg['w'], msg['h'], msg['memSize'], fds[:n],
                     fds[n:2 * n], fds[2 * n:], self._interpolate)
                 colors = slots.readCheckColors()
                 expected = [_gpushare.checkColor(i) for i in range(n)]
@@ -1059,7 +1182,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
                        for color, want in zip(colors, expected)):
                     problem = "frames read back wrong ({} rather than " \
                               "{})".format(colors, expected)
-            except _gpushare.GPUShareError as err:
+            except (_gpushare.GPUShareError, GL.GLException) as err:
                 problem = str(err)
         if problem is not None:
             if slots is not None:
@@ -1156,7 +1279,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
             return
         if slots is self._gpuSlots:
             slots.signalDone(slot)
-            slots.gl.glFlush()  # signalled before the server hears
+            GL.glFlush()  # signalled before the server hears
             self._send('release', slot=slot, gen=gen)
         elif self._shown is None or slots is not self._shown[1]:
             slots.delete()

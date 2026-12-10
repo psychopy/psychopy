@@ -185,6 +185,7 @@ class ViewHost(QtCore.QObject):
         self.allowedUrls = cfg.get('allowedUrls') or None
         self.newWindowPolicy = cfg.get('newWindowPolicy', 'same')
         self.maxFps = float(cfg.get('maxFps') or 0)
+        self.permissions = frozenset(cfg.get('permissions') or ())
 
         # frames
         self.ring = None
@@ -250,6 +251,11 @@ class ViewHost(QtCore.QObject):
         # scripts, images etc. from the web otherwise
         settings.setAttribute(
             QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls,
+            True)
+        # which turns this off (Qt 6.12), so folders' pages (and HTML with a
+        # `file://` base) couldn't load the scripts, images etc. beside them
+        settings.setAttribute(
+            QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls,
             True)
         if cfg.get('transparent'):
             self.page.setBackgroundColor(QtGui.QColor(0, 0, 0, 0))
@@ -466,18 +472,28 @@ class ViewHost(QtCore.QObject):
         self.send('renderGone', status=status.name, code=code)
         QtCore.QTimer.singleShot(0, self.hookProxy)
 
+    def _permitted(self, feature, origin):
+        """Whether the page was given the permissions `feature` needs (see
+        `_protocol.PERMISSION_FEATURES`), telling the stimulus either way."""
+        needs = _protocol.PERMISSION_FEATURES.get(feature)
+        granted = needs is not None and needs <= self.permissions
+        self.send('permissionGranted' if granted else 'permissionDenied',
+                  feature=feature, origin=origin)
+        return granted
+
     def _onPermission(self, permission):
-        self.send('permissionDenied',
-                  feature=permission.permissionType().name,
-                  origin=permission.origin().toString())
-        permission.deny()
+        if self._permitted(permission.permissionType().name,
+                           permission.origin().toString()):
+            permission.grant()
+        else:
+            permission.deny()
 
     def _onFeaturePermission(self, origin, feature):
-        self.send('permissionDenied', feature=feature.name,
-                  origin=origin.toString())
+        policy = QWebEnginePage.PermissionPolicy
+        granted = self._permitted(feature.name, origin.toString())
         self.page.setFeaturePermission(
-            origin, feature,
-            QWebEnginePage.PermissionPolicy.PermissionDeniedByUser)
+            origin, feature, policy.PermissionGrantedByUser if granted
+            else policy.PermissionDeniedByUser)
 
     # ----------------------------------------------------------------------
     # frames
@@ -728,7 +744,7 @@ class ViewHost(QtCore.QObject):
         try:
             compositor.makeCurrent()
             for capture in captures:
-                capture.destroy(compositor)
+                capture.destroy()
             compositor.doneCurrent()
         except Exception:
             traceback.print_exc()
@@ -974,15 +990,21 @@ class BrowserServer(QtCore.QObject):
         app.installEventFilter(self)
 
     def eventFilter(self, obj, event):
-        """Give popups pages open (e.g. a <select>'s options) to their
-        page."""
+        """Keep windows off the screen, and give popups pages open (e.g. a
+        <select>'s options) to their page."""
         if event.type() == QE.Show and isinstance(obj, QtWidgets.QWidget) \
-                and obj.isWindow() and obj.windowType() == Qt.WindowType.Popup:
-            owner = obj.parentWidget()
-            for view in self.views.values():
-                if view.view is owner:
-                    view.addPopup(obj)
-                    break
+                and obj.isWindow():
+            # pages are only seen in their frames, so windows Chromium opens
+            # itself (popups, tooltips) mustn't appear on the desktop too. A
+            # widget gets its Show event before its window is shown, so this
+            # is still in time.
+            obj.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+            if obj.windowType() == Qt.WindowType.Popup:
+                owner = obj.parentWidget()
+                for view in self.views.values():
+                    if view.view is owner:
+                        view.addPopup(obj)
+                        break
         return False
 
     def gpuCompositor(self):

@@ -24,7 +24,7 @@ status = visual.TextStim(
 
 # the page fills most of the window, laid out at the size it is drawn
 page = visual.WebBrowserStim(
-    win, url=URL, pos=(0, -0.03), size=(1.5, 0.88))
+    win, source=URL, pos=(0, -0.03), size=(1.5, 0.88))
 
 while not kb.getKeys(['escape']):
     if page.loadError:

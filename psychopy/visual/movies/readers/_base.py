@@ -1281,10 +1281,20 @@ class MovieFileReader:
         Returns
         -------
         int
-            The index of the frame in the movie file.
+            The index of the frame in the movie file, or `-1` if the movie is
+            not open or its frame rate is unknown.
 
         """
-        return int(pts / self._metadata.frameInterval)
+        if self._metadata is None:
+            return -1
+
+        frameInterval = self._metadata.frameInterval
+        if frameInterval <= 0.0:
+            return -1
+
+        # Rounded, not truncated, since a timestamp converted from the stream's
+        # time base can fall a hair short of the frame's nominal start time
+        return max(0, int(round(pts / frameInterval)))
 
     def pause(self, state=True):
         """Pause the movie reader.

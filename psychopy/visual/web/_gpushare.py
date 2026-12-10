@@ -28,18 +28,18 @@ the stimulus reads them back, so a driver that can't share memory this way is
 found before any frame is lost, and the stimulus falls back to frames in
 shared memory.
 
-This module only uses the standard library, as the server imports it without
-importing PsychoPy.
+The server imports this module as a script, without importing PsychoPy (see
+`_glext`).
 """
 
 import ctypes
 import os
 import sys
 
-try:
-    import _glext as G  # imported by the server, as a script
-except ImportError:
-    from . import _glext as G
+if __package__:
+    from ._glext import GL
+else:  # imported by the server, as a script
+    from _glext import GL
 
 _WINDOWS = sys.platform == 'win32'
 if _WINDOWS:
@@ -49,7 +49,7 @@ __all__ = ['GPUShareError', 'GLSlots', 'checkColor', 'closeHandles']
 
 # the semaphores carry no layout transitions between APIs (only OpenGL uses
 # the textures), so the general layout is used throughout
-_LAYOUT = G.GL_LAYOUT_GENERAL_EXT
+_LAYOUT = GL.GL_LAYOUT_GENERAL_EXT
 
 
 class GPUShareError(RuntimeError):
@@ -69,8 +69,6 @@ class GLSlots:
 
     Parameters
     ----------
-    gl : _glext.GLFunctions
-        OpenGL functions of the context.
     width, height : int
         Size of the frames in pixels.
     memSize : int
@@ -90,9 +88,8 @@ class GLSlots:
         If importing them fails.
 
     """
-    def __init__(self, gl, width, height, memSize, memFds, readyFds, doneFds,
+    def __init__(self, width, height, memSize, memFds, readyFds, doneFds,
                  interpolate=True):
-        self.gl = gl
         self.width = int(width)
         self.height = int(height)
         self.nSlots = len(memFds)
@@ -106,67 +103,67 @@ class GLSlots:
         self._filterNeedsUpdate = False
         if _WINDOWS:
             def importMemory(memory, handle):
-                gl.glImportMemoryWin32HandleEXT(
-                    memory, int(memSize), G.GL_HANDLE_TYPE_OPAQUE_WIN32_EXT,
+                GL.glImportMemoryWin32HandleEXT(
+                    memory, int(memSize), GL.GL_HANDLE_TYPE_OPAQUE_WIN32_EXT,
                     handle)
 
             def importSemaphore(semaphore, handle):
-                gl.glImportSemaphoreWin32HandleEXT(
-                    semaphore, G.GL_HANDLE_TYPE_OPAQUE_WIN32_EXT, handle)
+                GL.glImportSemaphoreWin32HandleEXT(
+                    semaphore, GL.GL_HANDLE_TYPE_OPAQUE_WIN32_EXT, handle)
         else:
             def importMemory(memory, fd):
-                gl.glImportMemoryFdEXT(
-                    memory, int(memSize), G.GL_HANDLE_TYPE_OPAQUE_FD_EXT, fd)
+                GL.glImportMemoryFdEXT(
+                    memory, int(memSize), GL.GL_HANDLE_TYPE_OPAQUE_FD_EXT, fd)
 
             def importSemaphore(semaphore, fd):
-                gl.glImportSemaphoreFdEXT(
-                    semaphore, G.GL_HANDLE_TYPE_OPAQUE_FD_EXT, fd)
-        gl.clearErrors()
+                GL.glImportSemaphoreFdEXT(
+                    semaphore, GL.GL_HANDLE_TYPE_OPAQUE_FD_EXT, fd)
+        GL.getErrors()
         try:
-            gl.glCreateMemoryObjectsEXT(n, self.memories)
+            GL.glCreateMemoryObjectsEXT(n, self.memories)
             dedicated = ctypes.c_int(1)
             for i in range(n):
-                gl.glMemoryObjectParameterivEXT(
-                    self.memories[i], G.GL_DEDICATED_MEMORY_OBJECT_EXT,
+                GL.glMemoryObjectParameterivEXT(
+                    self.memories[i], GL.GL_DEDICATED_MEMORY_OBJECT_EXT,
                     ctypes.byref(dedicated))
                 importMemory(self.memories[i], memFds[i])
-            gl.glGenTextures(n, self.textures)
+            GL.glGenTextures(n, self.textures)
             for i in range(n):
-                gl.glBindTexture(G.GL_TEXTURE_2D, self.textures[i])
-                gl.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_TILING_EXT,
-                                   G.GL_OPTIMAL_TILING_EXT)
-                gl.glTexStorageMem2DEXT(
-                    G.GL_TEXTURE_2D, 1, G.GL_RGBA8, self.width, self.height,
+                GL.glBindTexture(GL.GL_TEXTURE_2D, self.textures[i])
+                GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_TILING_EXT,
+                                   GL.GL_OPTIMAL_TILING_EXT)
+                GL.glTexStorageMem2DEXT(
+                    GL.GL_TEXTURE_2D, 1, GL.GL_RGBA8, self.width, self.height,
                     self.memories[i], 0)
                 self._applyFilter()
-                gl.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_WRAP_S,
-                                   G.GL_CLAMP_TO_EDGE)
-                gl.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_WRAP_T,
-                                   G.GL_CLAMP_TO_EDGE)
-            gl.glBindTexture(G.GL_TEXTURE_2D, 0)
-            gl.glGenSemaphoresEXT(n, self.ready)
-            gl.glGenSemaphoresEXT(n, self.done)
+                GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S,
+                                   GL.GL_CLAMP_TO_EDGE)
+                GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T,
+                                   GL.GL_CLAMP_TO_EDGE)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+            GL.glGenSemaphoresEXT(n, self.ready)
+            GL.glGenSemaphoresEXT(n, self.done)
             for i in range(n):
                 importSemaphore(self.ready[i], readyFds[i])
                 importSemaphore(self.done[i], doneFds[i])
-        except AttributeError as err:  # a function the driver doesn't have
+        except GL.GLException as err:  # e.g. a function the driver lacks
             self.delete()
             raise GPUShareError(str(err))
         finally:
             if _WINDOWS:
                 closeHandles(list(memFds) + list(readyFds) + list(doneFds))
-        errors = gl.clearErrors()
+        errors = GL.getErrors()
         if errors:
             self.delete()
             raise GPUShareError("Importing shared frames failed (OpenGL "
                                 "errors {})".format([hex(e) for e in errors]))
 
     def _applyFilter(self):
-        texFilter = G.GL_LINEAR if self._interpolate else G.GL_NEAREST
-        self.gl.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_MAG_FILTER,
-                                texFilter)
-        self.gl.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_MIN_FILTER,
-                                texFilter)
+        texFilter = GL.GL_LINEAR if self._interpolate else GL.GL_NEAREST
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER,
+                           texFilter)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER,
+                           texFilter)
 
     @property
     def interpolate(self):
@@ -182,13 +179,13 @@ class GLSlots:
 
     def bind(self, slot):
         """Bind a slot's texture to the active texture unit."""
-        self.gl.glBindTexture(G.GL_TEXTURE_2D, self.textures[slot])
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self.textures[slot])
         if self._filterNeedsUpdate:
             for i in range(self.nSlots):
-                self.gl.glBindTexture(G.GL_TEXTURE_2D, self.textures[i])
+                GL.glBindTexture(GL.GL_TEXTURE_2D, self.textures[i])
                 self._applyFilter()
             self._filterNeedsUpdate = False
-            self.gl.glBindTexture(G.GL_TEXTURE_2D, self.textures[slot])
+            GL.glBindTexture(GL.GL_TEXTURE_2D, self.textures[slot])
 
     def _semaphoreOp(self, func, semaphores, slot):
         texture = (ctypes.c_uint * 1)(self.textures[slot])
@@ -198,64 +195,63 @@ class GLSlots:
     def waitReady(self, slot):
         """Make the GPU wait until the server has rendered into a slot (only
         after its `frame` message)."""
-        self._semaphoreOp(self.gl.glWaitSemaphoreEXT, self.ready, slot)
+        self._semaphoreOp(GL.glWaitSemaphoreEXT, self.ready, slot)
 
     def signalReady(self, slot):
         """Signal that a slot has been rendered into (flush before telling the
         stimulus)."""
-        self._semaphoreOp(self.gl.glSignalSemaphoreEXT, self.ready, slot)
+        self._semaphoreOp(GL.glSignalSemaphoreEXT, self.ready, slot)
 
     def waitDone(self, slot):
         """Make the GPU wait until the stimulus has finished with a slot (only
         after its `release` message)."""
-        self._semaphoreOp(self.gl.glWaitSemaphoreEXT, self.done, slot)
+        self._semaphoreOp(GL.glWaitSemaphoreEXT, self.done, slot)
 
     def signalDone(self, slot):
         """Signal that a slot is no longer drawn (flush before telling the
         server)."""
-        self._semaphoreOp(self.gl.glSignalSemaphoreEXT, self.done, slot)
+        self._semaphoreOp(GL.glSignalSemaphoreEXT, self.done, slot)
 
     def framebuffer(self, slot):
         """Framebuffer drawing to a slot's texture, made in the current context
         when first asked for (framebuffers aren't shared between contexts)."""
-        gl = self.gl
         if self._framebuffers is None:
             self._framebuffers = (ctypes.c_uint * self.nSlots)()
-            gl.glGenFramebuffers(self.nSlots, self._framebuffers)
+            GL.glGenFramebuffers(self.nSlots, self._framebuffers)
             previous = ctypes.c_int(0)
-            gl.glGetIntegerv(G.GL_DRAW_FRAMEBUFFER_BINDING,
+            GL.glGetIntegerv(GL.GL_DRAW_FRAMEBUFFER_BINDING,
                              ctypes.byref(previous))
             for i in range(self.nSlots):
-                gl.glBindFramebuffer(G.GL_FRAMEBUFFER, self._framebuffers[i])
-                gl.glFramebufferTexture2D(
-                    G.GL_FRAMEBUFFER, G.GL_COLOR_ATTACHMENT0, G.GL_TEXTURE_2D,
-                    self.textures[i], 0)
-                status = gl.glCheckFramebufferStatus(G.GL_FRAMEBUFFER)
-                if status != G.GL_FRAMEBUFFER_COMPLETE:
-                    gl.glBindFramebuffer(G.GL_FRAMEBUFFER, previous.value)
+                GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self._framebuffers[i])
+                GL.glFramebufferTexture2D(
+                    GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0,
+                    GL.GL_TEXTURE_2D, self.textures[i], 0)
+                status = GL.glCheckFramebufferStatus(GL.GL_FRAMEBUFFER)
+                if status != GL.GL_FRAMEBUFFER_COMPLETE:
+                    GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, previous.value)
                     raise GPUShareError(
                         "Shared frame can't be drawn to (framebuffer status "
                         "{})".format(hex(status)))
-            gl.glBindFramebuffer(G.GL_FRAMEBUFFER, previous.value)
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, previous.value)
         return self._framebuffers[slot]
 
     def fillCheckColors(self):
         """Fill each slot with its check color and signal it ready (server)."""
-        gl = self.gl
         previous = ctypes.c_int(0)
-        gl.glGetIntegerv(G.GL_DRAW_FRAMEBUFFER_BINDING, ctypes.byref(previous))
-        scissor = gl.glIsEnabled(G.GL_SCISSOR_TEST)
-        gl.glDisable(G.GL_SCISSOR_TEST)
+        GL.glGetIntegerv(GL.GL_DRAW_FRAMEBUFFER_BINDING,
+                         ctypes.byref(previous))
+        scissor = GL.glIsEnabled(GL.GL_SCISSOR_TEST)
+        GL.glDisable(GL.GL_SCISSOR_TEST)
         for i in range(self.nSlots):
-            gl.glBindFramebuffer(G.GL_FRAMEBUFFER, self.framebuffer(i))
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.framebuffer(i))
             r, g, b, a = checkColor(i)
-            gl.glClearColor(r / 255., g / 255., b / 255., a / 255.)
-            gl.glClear(G.GL_COLOR_BUFFER_BIT)
+            GL.glClearColor(r / 255., g / 255., b / 255., a / 255.)
+            GL.glClear(GL.GL_COLOR_BUFFER_BIT)
             self.signalReady(i)
         if scissor:
-            gl.glEnable(G.GL_SCISSOR_TEST)
-        gl.glBindFramebuffer(G.GL_FRAMEBUFFER, previous.value)
-        gl.glFlush()
+            GL.glEnable(GL.GL_SCISSOR_TEST)
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, previous.value)
+        GL.glFlush()
 
     def readCheckColors(self):
         """Wait for each slot, read its center pixel back, then signal it done
@@ -267,43 +263,41 @@ class GLSlots:
             RGBA bytes read from each slot.
 
         """
-        gl = self.gl
         previousDraw = ctypes.c_int(0)
         previousRead = ctypes.c_int(0)
-        gl.glGetIntegerv(G.GL_DRAW_FRAMEBUFFER_BINDING,
+        GL.glGetIntegerv(GL.GL_DRAW_FRAMEBUFFER_BINDING,
                          ctypes.byref(previousDraw))
-        gl.glGetIntegerv(G.GL_READ_FRAMEBUFFER_BINDING,
+        GL.glGetIntegerv(GL.GL_READ_FRAMEBUFFER_BINDING,
                          ctypes.byref(previousRead))
         pixel = (ctypes.c_ubyte * 4)()
         colors = []
         for i in range(self.nSlots):
             self.waitReady(i)
-            gl.glBindFramebuffer(G.GL_READ_FRAMEBUFFER, self.framebuffer(i))
-            gl.glPixelStorei(G.GL_PACK_ALIGNMENT, 1)
-            gl.glReadPixels(self.width // 2, self.height // 2, 1, 1,
-                            G.GL_RGBA, G.GL_UNSIGNED_BYTE, pixel)
+            GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, self.framebuffer(i))
+            GL.glPixelStorei(GL.GL_PACK_ALIGNMENT, 1)
+            GL.glReadPixels(self.width // 2, self.height // 2, 1, 1,
+                            GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, pixel)
             colors.append(tuple(pixel))
             self.signalDone(i)
-        gl.glBindFramebuffer(G.GL_READ_FRAMEBUFFER, previousRead.value)
-        gl.glBindFramebuffer(G.GL_DRAW_FRAMEBUFFER, previousDraw.value)
-        gl.glFlush()
+        GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, previousRead.value)
+        GL.glBindFramebuffer(GL.GL_DRAW_FRAMEBUFFER, previousDraw.value)
+        GL.glFlush()
         return colors
 
     def delete(self):
         """Delete the textures, framebuffers, memory and semaphores."""
-        gl = self.gl
         try:
             if self._framebuffers is not None:
-                gl.glDeleteFramebuffers(self.nSlots, self._framebuffers)
+                GL.glDeleteFramebuffers(self.nSlots, self._framebuffers)
                 self._framebuffers = None
             if any(self.textures):
-                gl.glDeleteTextures(self.nSlots, self.textures)
+                GL.glDeleteTextures(self.nSlots, self.textures)
             if any(self.ready):
-                gl.glDeleteSemaphoresEXT(self.nSlots, self.ready)
+                GL.glDeleteSemaphoresEXT(self.nSlots, self.ready)
             if any(self.done):
-                gl.glDeleteSemaphoresEXT(self.nSlots, self.done)
+                GL.glDeleteSemaphoresEXT(self.nSlots, self.done)
             if any(self.memories):
-                gl.glDeleteMemoryObjectsEXT(self.nSlots, self.memories)
+                GL.glDeleteMemoryObjectsEXT(self.nSlots, self.memories)
         except Exception:  # e.g. the context has gone at exit
             pass
         n = self.nSlots
