@@ -432,13 +432,13 @@ class WebBrowserComponent(BaseVisualComponent):
                 f"# check whether we've received a message to update %(name)s's status\n"
                 f"for msg in %(name)s.getMessages(clear=True):\n"
                 f"    # skip unrelated messages\n"
-                f"    if not isinstance(msg, dict) or 'type' not in msg:\n"
+                f"    if not isinstance(msg, dict):\n"
                 f"        continue\n"
                 f"    # update status if requested\n"
-                f"    if msg['type'] == \"status\" and 'status' in msg:\n"
+                f"    if 'status' in msg:\n"
                 f"        %(name)s.status = msg['status']\n"
                 f"    # {'discard' if self.params['saveData'] == 'none' else 'update'} data\n"
-                f"    if msg['type'] == \"data\" and 'data' in msg:\n"
+                f"    if 'data' in msg:\n"
             )
             buff.writeIndentedLines(code % self.params)
             # store data
