@@ -1758,12 +1758,16 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             cache[key] = shaders.Shader(
                 shaders.vertSimple,
                 fragShader)
+            # the glyph atlas is always on texture unit 0, and a program keeps
+            # its uniforms' values, so this needn't be set each draw
             if win is None or win.USE_LEGACY_GL:
-                # the glyph atlas is always on texture unit 0, and a program
-                # keeps its uniforms' values, so this needn't be set each draw
                 cache[key].bind()
                 cache[key].setInt('texture', 0)
                 cache[key].unbind()
+            else:
+                gt.useProgram(cache[key].handle)
+                gt.setUniformSampler2D(cache[key].handle, b'uTexture', 0)
+                gt.useProgram(None)
 
         self.shader = cache[key]
         self._shaderKey = key
@@ -1958,18 +1962,22 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             gl.glEnable(gl.GL_TEXTURE_2D)
             gl.glDisable(gl.GL_DEPTH_TEST)
 
+            # (its sampler is set to unit 0 by `_setShader`, and its uniforms
+            # are looked up once, see `Window._getUniformLocation`)
             prog = self.shader.handle
             gt.useProgram(prog)
-            gt.setUniformSampler2D(prog, b'uTexture', 0)
-            gt.setUniformValue(prog, b'uColor', self._glyphColor)
+            gt.setUniformValue(
+                prog,
+                self.win._getUniformLocation(prog, b'uColor'),
+                self._glyphColor)
             gt.setUniformMatrix(
-                prog, 
-                b'uModelViewMatrix', 
+                prog,
+                self.win._getUniformLocation(prog, b'uModelViewMatrix'),
                 self.win._getPixViewMatrix(),
                 transpose=True)
             gt.setUniformMatrix(
-                prog, 
-                b'uProjectionMatrix', 
+                prog,
+                self.win._getUniformLocation(prog, b'uProjectionMatrix'),
                 self.win._projectionMatrix,
                 transpose=True)
 

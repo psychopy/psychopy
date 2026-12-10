@@ -856,6 +856,8 @@ class ShapeStim(BaseShapeStim):
 
         _prog = self.win._progSignedFrag  # shader program handle
         gt.useProgram(_prog)
+        # (looked up once per program, see `Window._getUniformLocation`)
+        uColor = self.win._getUniformLocation(_prog, b'uColor')
 
         if self.interpolate:
             gt.enable('GL_LINE_SMOOTH')
@@ -864,22 +866,24 @@ class ShapeStim(BaseShapeStim):
             gt.disable('GL_LINE_SMOOTH')
             gt.disable('GL_MULTISAMPLE')
 
+        # the fill and border are drawn in the same frame
+        gt.setUniformMatrix(
+            _prog,
+            self.win._getUniformLocation(_prog, b'uProjectionMatrix'),
+            win._projectionMatrix,
+            transpose=True)
+        gt.setUniformMatrix(
+            _prog,
+            self.win._getUniformLocation(_prog, b'uModelViewMatrix'),
+            win._getPixViewMatrix(),
+            transpose=True)
+
         # fill interior triangles if there are any
         if (self.closeShape and
                 self.verticesPix.shape[0] > 2 and
                 self._fillColor != None):
             gt.setUniformValue(
-                _prog, b'uColor', self._fillColor.render('rgba1'))
-            gt.setUniformMatrix(
-                _prog, 
-                b'uProjectionMatrix', 
-                win._projectionMatrix, 
-                transpose=True)
-            gt.setUniformMatrix(
-                _prog, 
-                b'uModelViewMatrix', 
-                win._getPixViewMatrix(), 
-                transpose=True)
+                _prog, uColor, self._fillColor.render('rgba1'))
             gt.drawClientArrays(
                 {'gl_Vertex': self.verticesPix},
                 'GL_TRIANGLES')
@@ -888,17 +892,7 @@ class ShapeStim(BaseShapeStim):
         if self._borderColor != None and self.lineWidth:
             GL.glLineWidth(self.lineWidth * self.win.pixScaleFactor)
             gt.setUniformValue(
-                _prog, b'uColor', self._borderColor.render('rgba1'))
-            gt.setUniformMatrix(
-                _prog, 
-                b'uProjectionMatrix', 
-                win._projectionMatrix, 
-                transpose=True)
-            gt.setUniformMatrix(
-                _prog, 
-                b'uModelViewMatrix', 
-                win._getPixViewMatrix(), 
-                transpose=True)
+                _prog, uColor, self._borderColor.render('rgba1'))
             gt.drawClientArrays(
                 {'gl_Vertex': self._borderPix},
                 'GL_LINE_LOOP' if self.closeShape else 'GL_LINE_STRIP')
