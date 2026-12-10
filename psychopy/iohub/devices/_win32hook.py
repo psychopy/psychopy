@@ -6,6 +6,35 @@
 
 Used on Windows when ``pyHook`` / ``pyWinhook`` is unavailable (Python >= 3.12,
 where ``pyWinhook`` has no prebuilt wheels and requires SWIG to compile).
+
+Attribution: the hook interface (``HookConstants``, ``HookManager``, event
+classes and the virtual key code tables) is adapted from pyWinhook,
+https://github.com/Tungsteno74/pyWinhook (pyWinhook/HookManager.py).
+The hook callbacks are reimplemented in ctypes in this file. pyWinhook is
+distributed under the MIT License, reproduced below as required. It
+includes the notice of pyHook, from which pyWinhook derives.
+
+    Copyright (c) 2017 Tungsteno
+    Copyright (c) 2003 Peter Parente
+
+    Permission is hereby granted, free of charge, to any person obtaining
+    a copy of this software and associated documentation files (the
+    "Software"), to deal in the Software without restriction, including
+    without limitation the rights to use, copy, modify, merge, publish,
+    distribute, sublicense, and/or sell copies of the Software, and to
+    permit persons to whom the Software is furnished to do so, subject to
+    the following conditions:
+
+    The above copyright notice and this permission notice shall be
+    included in all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+    EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+    MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+    IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+    CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+    TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+    SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 """
 
 import ctypes
