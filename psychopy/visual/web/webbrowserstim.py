@@ -471,7 +471,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         # set autoLog now that params have been initialised
         wantLog = autoLog is None and self.win.autoLog
         self.__dict__['autoLog'] = autoLog or wantLog
-        if self.autoLog:
+        if self.autoLog and logging.isEnabledFor(logging.EXP):
             logging.exp("Created {} = {}".format(self.name, self))
 
         if waitForLoad:
@@ -1216,6 +1216,9 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         """
         if win is None:
             win = self.win
+        if self._interactive and win is self.win:
+            # so the window knows it's on screen (to be clicked)
+            win._drawnEditable(self)
         self._selectWindow(win)
         self._lastDrawTime = core.getTime()
         self._pumpGL()

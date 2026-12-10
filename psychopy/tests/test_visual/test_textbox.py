@@ -520,6 +520,489 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         # Cleanup
         del textbox2
 
+    def test_tight_bounding_box(self):
+        """
+        Check that the tight bounding box wraps the glyphs as drawn (in units
+        other than pix, and turned with the text), and is up to date straight
+        after a change, without drawing first
+        """
+        def assertWraps(textbox, label):
+            corners = np.array(textbox.boundingBox._borderPix, float)
+            glyphs = np.array(textbox._vertices.pix, float)
+            centre = corners.mean(axis=0)
+            for a, b in zip(corners, np.roll(corners, -1, axis=0)):
+                # distance of each glyph vertex inside this side of the box
+                normal = np.array([a[1] - b[1], b[0] - a[0]])
+                normal /= np.linalg.norm(normal)
+                if np.dot(centre - a, normal) < 0:
+                    normal = -normal
+                inside = (glyphs - a) @ normal
+                assert inside.min() > -0.01, f"{label}: glyphs outside the box"
+                assert inside.min() < 0.01, f"{label}: box is loose"
+
+        for ori in (0, 30):
+            textbox = TextBox2(self.win, "Some words which wrap", "Noto Sans",
+                               units='pix', pos=(20, 10), size=(100, 60),
+                               letterHeight=12, ori=ori)
+            textbox.draw()
+            assertWraps(textbox, f"ori {ori}")
+            # move and change text without drawing
+            textbox.pos = (-15, -20)
+            textbox.text = "Other words, which also wrap"
+            assertWraps(textbox, f"ori {ori}, changed")
+            # contains uses the up to date box
+            centre = textbox.boundingBox._borderPix.mean(axis=0)
+            assert textbox.contains(*centre, units='pix', tight=True)
+
+    def test_rotated_content_box(self):
+        """
+        Check that the content box of a rotated textbox with an anchor other
+        than center sits in the middle of its (rotated) box, whether the
+        orientation is given at creation or set after
+        """
+        args = dict(units='pix', pos=(20, 10), size=(100, 60), padding=5,
+                    letterHeight=12, anchor='bottom-left')
+        made = TextBox2(self.win, "Some words", "Noto Sans", ori=30, **args)
+        later = TextBox2(self.win, "Some words", "Noto Sans", **args)
+        later.ori = 30
+        for label, textbox in (("made with ori", made), ("ori set after", later)):
+            boxCentre = np.array(textbox.box._borderPix).mean(axis=0)
+            assert np.allclose(textbox.contentBox._pos.pix, boxCentre), (
+                f"{label}: content box at {textbox.contentBox._pos.pix}, "
+                f"box centre at {boxCentre}")
+
+    def test_scroll_placement(self):
+        """
+        Check that a scrolling textbox clips its text to its content box, turned
+        with the box and following it when moved, and scrolls the text along
+        its own vertical axis
+        """
+        # an aperture needs a window with a stencil buffer
+        win = Window((200, 200), monitor="testMonitor", allowGUI=False,
+                     autoLog=False, allowStencil=True)
+        try:
+            textbox = TextBox2(win, "Lots of words to scroll. " * 10, "Noto Sans",
+                               units='pix', pos=(20, 10), size=(100, 60),
+                               padding=5, letterHeight=12, anchor='top-left',
+                               ori=30, overflow='scroll')
+            for move in (None, (-30, -15)):
+                if move is not None:
+                    textbox.pos = move
+                textbox.draw()
+                boxCentre = np.array(textbox.box._borderPix).mean(axis=0)
+                rot = textbox._rotationMatrix
+                # aperture corners are the content box's, turned about the box centre
+                corners = np.array([[-45, -25], [45, -25], [45, 25], [-45, 25]])
+                expected = boxCentre + corners.dot(rot)
+                got = np.array(textbox.container._shape._borderPix)
+                for corner in expected:
+                    assert np.linalg.norm(got - corner, axis=1).min() < 0.01, (
+                        f"aperture corners {got} should be {expected}")
+                # scrolled along the text's own vertical axis, from the box centre
+                moved = (textbox.contentBox._pos.pix - boxCentre).dot(rot.T)
+                assert abs(moved[0]) < 0.01, f"scrolled sideways by {moved[0]}"
+                assert moved[1] < 0, "text should be scrolled to its top"
+        finally:
+            win.close()
+
+    def test_scrollbar_turned(self):
+        """
+        Check that a turned scrolling textbox's scrollbar turns with it: its
+        marker sits at the box's top end (also after the box is moved), and
+        dragging along the turned bar scrolls
+        """
+        class FakeMouse:
+            units = 'pix'
+            pressed = False
+            xy = (0, 0)
+
+            def getPressed(self):
+                return [int(self.pressed), 0, 0]
+
+            def getPos(self):
+                return np.array(self.xy, float)
+
+        win = Window((200, 200), monitor="testMonitor", allowGUI=False,
+                     autoLog=False, allowStencil=True, units='pix')
+        try:
+            textbox = TextBox2(win, "Lots of words to scroll. " * 10, "Noto Sans",
+                               units='pix', pos=(-20, 10), size=(100, 60),
+                               letterHeight=12, ori=30, overflow='scroll')
+            bar = textbox.scrollbar
+
+            def along(rating):
+                # point on the bar for a rating, from the box's centre
+                centre = np.array(textbox.box._borderPix).mean(axis=0)
+                return centre + np.dot((100 * 1.05 / 2, rating * 60 / 1.2 / 2),
+                                       textbox._rotationMatrix)
+
+            for move in (None, (-30, -15)):
+                if move is not None:
+                    textbox.pos = move
+                textbox.draw()
+                got = np.ravel(bar.marker._pos.pix)
+                assert np.allclose(got, along(1), atol=0.01), (
+                    f"scrollbar marker at {got}, should be at {along(1)}")
+            # drag the marker along the turned bar
+            mouse = FakeMouse()
+            bar.mouse = mouse
+            mouse.xy, mouse.pressed = along(1), True
+            textbox.draw()
+            mouse.xy = along(-0.5)
+            textbox.draw()
+            mouse.pressed = False
+            textbox.draw()
+            assert abs(bar.markerPos + 0.5) < 0.01, (
+                f"dragged scrollbar to {bar.markerPos}, should be at -0.5")
+        finally:
+            win.close()
+
+    def test_letter_height_change(self):
+        """
+        Check that changing the letter height after creation (before or after
+        drawing) sizes the text, and the placeholder, as if made at that height
+        """
+        args = dict(units='pix', size=(100, 60), padding=5, editable=True,
+                    placeholder="Placeholder words which wrap")
+        for kind, text in (("text", "Some words which wrap"), ("placeholder", "")):
+            fresh = TextBox2(self.win, text, "Noto Sans", letterHeight=20, **args)
+            fresh.draw()
+            for drawFirst in (False, True):
+                textbox = TextBox2(self.win, text, "Noto Sans", letterHeight=10, **args)
+                if drawFirst:
+                    textbox.draw()
+                textbox.letterHeight = 20
+                textbox.draw()
+                if kind == "placeholder":
+                    got, want = textbox._placeholder, fresh._placeholder
+                else:
+                    got, want = textbox, fresh
+                label = f"{kind}, {'after' if drawFirst else 'before'} drawing"
+                assert got.glFont.size == 20, f"{label}: font size {got.glFont.size}"
+                assert np.allclose(got._tightSize.pix, want._tightSize.pix), (
+                    f"{label}: text {got._tightSize.pix} should be {want._tightSize.pix}")
+
+    def test_default_padding_follows(self):
+        """
+        Check that the default padding (half the letter height) follows later
+        changes to the letter height, and that padding which was given doesn't
+        """
+        args = dict(units='pix', size=(100, 60))
+        for padding, expected in ((None, 10), (3, 3)):
+            for drawFirst in (False, True):
+                textbox = TextBox2(self.win, "Some words", "Noto Sans",
+                                   letterHeight=10, padding=padding, **args)
+                if drawFirst:
+                    textbox.draw()
+                textbox.letterHeight = 20
+                textbox.draw()
+                label = f"padding={padding}, {'after' if drawFirst else 'before'} drawing"
+                assert np.allclose(textbox._padding.pix, expected), (
+                    f"{label}: padding {textbox._padding.pix} should be {expected}")
+                assert np.allclose(textbox.contentBox._size.pix, (100 - 2 * expected, 60 - 2 * expected)), (
+                    f"{label}: content box {textbox.contentBox._size.pix}")
+
+    def test_font_style_change(self):
+        """
+        Check that changing `bold`, `italic` or `lineSpacing` after creation
+        (before or after drawing) gives the font, and text size, of a textbox
+        made with them
+        """
+        args = dict(units='pix', size=(200, 100), letterHeight=12)
+        text = "Some words\nover lines"
+        for change in (dict(bold=True), dict(italic=True), dict(lineSpacing=1.5),
+                       dict(bold=True, italic=True)):
+            fresh = TextBox2(self.win, text, "Noto Sans", **change, **args)
+            fresh.draw()
+            for drawFirst in (False, True):
+                textbox = TextBox2(self.win, text, "Noto Sans", **args)
+                if drawFirst:
+                    textbox.draw()
+                for name, value in change.items():
+                    setattr(textbox, name, value)
+                textbox.draw()
+                label = f"{change}, {'after' if drawFirst else 'before'} drawing"
+                assert textbox.glFont is fresh.glFont, (
+                    f"{label}: font {textbox.glFont.name} should be {fresh.glFont.name}")
+                assert np.allclose(textbox._tightSize.pix, fresh._tightSize.pix), (
+                    f"{label}: text {textbox._tightSize.pix} should be {fresh._tightSize.pix}")
+
+    def test_size_fits_text(self):
+        """
+        Check that a width or height of None fits the text (plus padding): a
+        None height is as tall as the wrapped lines, a None width doesn't wrap,
+        the size refits when the text changes, and an empty editable box fits
+        its placeholder
+        """
+        args = dict(units='pix', letterHeight=10, padding=5)
+        para = "Some words which wrap over a few lines"
+
+        def textHeight(textbox, nLines):
+            font = textbox.glFont
+            return font.ascender - font.descender + (nLines - 1) * font.height
+
+        def laidOut(text, width):
+            # lines and widest line of text laid out in a box with room to spare
+            ref = TextBox2(self.win, text, "Noto Sans", size=(width, 2000), units='pix',
+                           letterHeight=10, padding=0)
+            ref._ensureLayout()
+            return len(ref._lineWidthsRel), max(ref._lineWidthsRel)
+
+        # height fits wrapped lines
+        textbox = TextBox2(self.win, para, "Noto Sans", size=(100, None), **args)
+        nLines, _ = laidOut(para, 90)
+        assert nLines > 1
+        expected = (100, textHeight(textbox, nLines) + 10)
+        assert np.allclose(textbox.size, expected, atol=0.6), (
+            f"height fit: size {textbox.size} should be {expected}")
+        # width fits without wrapping (other than at new lines)
+        text = "A line\nA much longer line"
+        textbox = TextBox2(self.win, text, "Noto Sans", size=(None, None), **args)
+        nLines, width = laidOut(text, 2000)
+        assert nLines == 2
+        expected = (width + 10, textHeight(textbox, 2) + 10)
+        assert np.allclose(textbox.size, expected, atol=0.6), (
+            f"width and height fit: size {textbox.size} should be {expected}")
+        # refits when the text changes
+        textbox.text = "A line"
+        _, width = laidOut("A line", 2000)
+        expected = (width + 10, textHeight(textbox, 1) + 10)
+        assert np.allclose(textbox.size, expected, atol=0.6), (
+            f"after new text: size {textbox.size} should be {expected}")
+        # an empty editable box fits its placeholder
+        textbox = TextBox2(self.win, "", "Noto Sans", size=(None, None), editable=True,
+                           placeholder="Type here", **args)
+        try:
+            _, width = laidOut("Type here", 2000)
+            expected = (width + 10, textHeight(textbox, 1) + 10)
+            assert np.allclose(textbox.size, expected, atol=0.6), (
+                f"placeholder fit: size {textbox.size} should be {expected}")
+        finally:
+            textbox.editable = False
+
+    def test_clear_focus(self):
+        """
+        Check that setting the window's current editable to None takes focus
+        away from all editables, and that focus can be given again after
+        """
+        self.textbox.editable = True
+        textbox2 = TextBox2(self.win, "", "Noto Sans",
+                            pos=(0.5, 0.5), size=(1, 1), units='height',
+                            letterHeight=0.1, colorSpace="rgb", editable=True)
+        try:
+            self.win.currentEditable = self.textbox
+            assert self.textbox.hasFocus
+            # clear focus
+            self.win.currentEditable = None
+            assert self.win.currentEditable is None
+            assert not self.textbox.hasFocus
+            assert not textbox2.hasFocus
+            # both are still editables of the window, so either can be focused
+            editables = [ref() for ref in self.win._editableChildren]
+            assert self.textbox in editables
+            assert textbox2 in editables
+            self.win.currentEditable = textbox2
+            assert textbox2.hasFocus
+        finally:
+            self.textbox.editable = False
+            textbox2.editable = False
+
+    def test_focus_on_flip(self):
+        """
+        Check that an editable which comes on screen alone is given focus when
+        the window flips, but that focus moved or taken away after that stays
+        so over later flips
+        """
+        self.textbox.editable = True
+        textbox2 = TextBox2(self.win, "", "Noto Sans",
+                            pos=(0.5, 0.5), size=(1, 1), units='height',
+                            letterHeight=0.1, colorSpace="rgb", editable=True)
+        try:
+            self.win.currentEditable = textbox2
+            self.textbox.autoDraw = True
+            self.win.flip()
+            assert self.textbox.hasFocus, "editable on screen alone should get focus"
+            # tab moves focus among the editables on screen only
+            self.textbox._onText('\t')
+            self.win.flip()
+            assert self.textbox.hasFocus, "tab moved focus to an editable not on screen"
+            # focus taken away
+            self.win.currentEditable = None
+            self.win.flip()
+            assert self.win.currentEditable is None, "focus came back after a flip"
+            # focus given to an editable drawn without autoDraw
+            self.win.currentEditable = textbox2
+            textbox2.draw()
+            self.win.flip()
+            assert textbox2.hasFocus, "focus moved back after a flip"
+        finally:
+            self.textbox.autoDraw = False
+            self.textbox.editable = False
+            textbox2.editable = False
+            self.win.flip()
+
+    def test_focus_only_on_screen(self):
+        """
+        Check that only editables on screen (drawn before the flip, with or
+        without autoDraw) take focus when clicked or tabbed to, and that tab
+        goes through them in the order they're drawn
+        """
+        args = dict(units='pix', size=(40, 20), letterHeight=10, editable=True)
+        unshown = TextBox2(self.win, "", "Noto Sans", **args)
+        a = TextBox2(self.win, "", "Noto Sans", **args)
+        b = TextBox2(self.win, "", "Noto Sans", **args)
+        isPressedIn = self.win._mouse.isPressedIn
+        try:
+            # shown and hidden by autoDraw first, which reorders the editables
+            for box in (a, b):
+                box.autoDraw = True
+                self.win.flip()
+                box.autoDraw = False
+            self.win.currentEditable = b
+            # a click where the unshown editable is doesn't focus it
+            self.win._mouse.isPressedIn = lambda obj, *args, **kw: obj is unshown
+            a.draw()
+            b.draw()
+            self.win.flip()
+            self.win._mouse.isPressedIn = isPressedIn
+            assert b.hasFocus, "a click gave focus to an editable not drawn"
+            # tab goes through the drawn editables, in the order they're drawn
+            for want in (a, b, a):
+                self.win.currentEditable._onText('\t')
+                a.draw()
+                b.draw()
+                self.win.flip()
+                assert want.hasFocus, "tab didn't go to the next editable drawn"
+        finally:
+            self.win._mouse.isPressedIn = isPressedIn
+            for box in (unshown, a, b):
+                box.editable = False
+            self.win.flip()
+
+    def test_placeholder_follows(self):
+        """
+        Check that the placeholder takes on the textbox's settings, whether
+        given when it's made or changed after the placeholder is first drawn
+        """
+        def assertFollows(textbox, label):
+            placeholder = textbox._placeholder
+            assert placeholder.glFont is textbox.glFont, f"{label}: font"
+            assert np.allclose(placeholder._foreColor.rgb, textbox._foreColor.rgb), (
+                f"{label}: color")
+            assert placeholder.contrast == textbox.contrast, f"{label}: contrast"
+            assert placeholder.opacity == 0.5 * textbox.opacity, f"{label}: opacity"
+            for name in ('flipHoriz', 'flipVert', 'letterSpacing', 'hyphenate'):
+                assert getattr(placeholder, name) == getattr(textbox, name), (
+                    f"{label}: {name}")
+
+        settings = dict(color='red', contrast=0.5, opacity=0.8, flipHoriz=True,
+                        letterSpacing=1.5, hyphenate=False)
+        args = dict(units='pix', size=(100, 60), padding=5, letterHeight=12,
+                    editable=True, placeholder="Placeholder words")
+        made = TextBox2(self.win, "", "DejaVu Serif", **args, **settings)
+        later = TextBox2(self.win, "", "Noto Sans", **args)
+        try:
+            made.draw()
+            later.draw()
+            later.font = "DejaVu Serif"
+            for name, value in settings.items():
+                setattr(later, name, value)
+            later.draw()
+            assertFollows(made, "given when made")
+            assertFollows(later, "changed after")
+        finally:
+            made.editable = False
+            later.editable = False
+
+    def test_lose_focus(self):
+        """
+        Check that setting `hasFocus` False moves focus to the next editable
+        on screen, or takes it away if there's no other, and that it stays
+        away over later flips
+        """
+        args = dict(units='pix', size=(40, 20), letterHeight=10, editable=True)
+        a = TextBox2(self.win, "", "Noto Sans", **args)
+        b = TextBox2(self.win, "", "Noto Sans", **args)
+        try:
+            a.autoDraw = True
+            b.autoDraw = True
+            self.win.flip()
+            self.win.currentEditable = a
+            a.hasFocus = False
+            assert b.hasFocus, "focus didn't move to the other editable on screen"
+            # the only editable on screen
+            a.autoDraw = False
+            self.win.flip()
+            b.hasFocus = False
+            assert self.win.currentEditable is None, "focus came back to the textbox"
+            self.win.flip()
+            assert self.win.currentEditable is None, "focus came back after a flip"
+        finally:
+            for box in (a, b):
+                box.autoDraw = False
+                box.editable = False
+            self.win.flip()
+
+    def test_lose_focus_when_removed(self):
+        """
+        Check that a focused textbox made uneditable, or no longer autoDrawn,
+        loses focus (to another editable, or to none if there's no other), so
+        typing no longer reaches it
+        """
+        args = dict(units='pix', size=(40, 20), letterHeight=10, editable=True)
+        for remove in ("editable", "autoDraw"):
+            self.win.currentEditable = None
+            a = TextBox2(self.win, "", "Noto Sans", **args)
+            b = TextBox2(self.win, "", "Noto Sans", **args)
+            try:
+                b.editable = False
+                a.autoDraw = True
+                self.win.flip()
+                self.win.currentEditable = a
+                setattr(a, remove, False)
+                assert self.win.currentEditable is None, (
+                    f"{remove}=False: textbox kept focus")
+                self.win.flip()
+                assert self.win.currentEditable is None, (
+                    f"{remove}=False: focus came back after a flip")
+                # with another to move to
+                a.editable = b.editable = True
+                a.autoDraw = b.autoDraw = True
+                self.win.flip()
+                self.win.currentEditable = a
+                setattr(a, remove, False)
+                assert self.win.currentEditable is b, (
+                    f"{remove}=False: focus should move to the other textbox")
+            finally:
+                for box in (a, b):
+                    box.autoDraw = False
+                    box.editable = False
+                self.win.flip()
+
+    def test_remove_quietly(self, monkeypatch):
+        """
+        Check that removing a textbox which isn't one of the window's editables
+        (never editable, or removed already, e.g. by autoDraw=False) does
+        nothing, without a warning
+        """
+        import psychopy.visual.window as windowModule
+        warnings = []
+        monkeypatch.setattr(windowModule.logging, "warning",
+                            lambda msg, *args, **kwargs: warnings.append(msg))
+        args = dict(units='pix', size=(40, 20), letterHeight=10)
+        plain = TextBox2(self.win, "text", "Noto Sans", editable=False, **args)
+        typed = TextBox2(self.win, "", "Noto Sans", editable=True, **args)
+        try:
+            for box in (plain, typed):
+                box.autoDraw = True
+                self.win.flip()
+                box.autoDraw = False  # (removes an editable)
+                box.editable = False
+                assert self.win.removeEditable(box) is False
+            assert not warnings, f"warned: {warnings}"
+        finally:
+            self.win.flip()
+
     def test_not_kept_alive(self):
         """
         Check that textboxes aren't kept alive by their own caret, which would
@@ -546,6 +1029,87 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
                 del textbox
                 assert ref() is None, (
                     f"TextBox2 (editable={editable}) wasn't freed when dropped")
+        finally:
+            gc.enable()
+        self.win.flip()
+
+    def test_glyph_buffer_kept(self, monkeypatch):
+        """
+        Check that the glyphs are sent to the graphics card once for static
+        text, rather than every draw, and again once they change
+        """
+        from psychopy.visual.textbox2 import textbox2
+
+        fills = []
+        glBufferData = textbox2.gl.glBufferData
+        def countFills(*args):
+            fills.append(args[1])  # (size, in bytes)
+            return glBufferData(*args)
+        monkeypatch.setattr(textbox2.gl, 'glBufferData', countFills)
+
+        textbox = TextBox2(self.win, "Hello", "Noto Sans", units='height',
+                           size=(0.5, 0.5), letterHeight=0.1)
+        for _ in range(3):
+            textbox.draw()
+        # 5 glyphs, of 4 vertices, of 8 float32 values
+        assert fills == [5 * 4 * 8 * 4]
+
+        for attr, value in [('text', "Hello there"), ('pos', (0.1, 0.1)),
+                            ('ori', 45), ('color', 'red')]:
+            fills.clear()
+            setattr(textbox, attr, value)
+            textbox.draw()
+            textbox.draw()
+            assert len(fills) == 1, (
+                f"Glyphs sent {len(fills)} times after changing {attr}")
+        self.win.flip()
+
+    def test_glyph_buffer_follows_changes(self):
+        """
+        Check that what's drawn from the kept glyphs looks the same as a new
+        textbox made with the change, whatever changed since the last draw
+        """
+        def frame(textbox):
+            self.win.clearBuffer()
+            textbox.draw()
+            return np.asarray(self.win.getMovieFrame(buffer='back'))
+
+        params = dict(text="Hello", font="Noto Sans", units='height',
+                      size=(0.8, 0.8), letterHeight=0.15, color='white')
+        changes = [('text', "Bye now"), ('pos', (0.1, -0.1)), ('ori', 30),
+                   ('color', 'red'), ('letterHeight', 0.1), ('text', "")]
+        textbox = TextBox2(self.win, **params)
+        frame(textbox)
+        for attr, value in changes:
+            setattr(textbox, attr, value)
+            params[attr] = value
+            expected = TextBox2(self.win, **params)
+            assert np.array_equal(frame(textbox), frame(expected)), (
+                f"Textbox drawn wrong after changing {attr}")
+        self.win.flip()
+
+    def test_glyph_buffer_freed(self, monkeypatch):
+        """
+        Check that a textbox's glyphs are deleted from the graphics card when
+        it's dropped
+        """
+        import gc
+        from psychopy.visual.textbox2 import textbox2
+
+        deleted = []
+        monkeypatch.setattr(textbox2, '_deleteGlyphBuffer', deleted.append)
+
+        textbox = TextBox2(self.win, "Hello", "Noto Sans", units='height',
+                           size=(0.5, 0.5), letterHeight=0.1)
+        textbox.draw()
+        buffer = textbox._glyphBuffer
+        assert buffer is not None
+        gc.collect()
+        gc.disable()  # so only reference counting can free it
+        try:
+            del textbox
+            # (others may be freed meanwhile, e.g. from failed tests)
+            assert any(freed is buffer for freed in deleted)
         finally:
             gc.enable()
         self.win.flip()
@@ -622,6 +1186,309 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
 
         self.obj.speechPoint = None
 
+    def test_long_word_broken(self):
+        # a word too long for a line on its own is broken part way through
+        # (with a hyphen, unless `hyphenate` is False) rather than running out
+        # of the box, in the same place with either line breaking
+        text = ("i need a word which will go off the page, "
+                "antidisestablishmentarianism is a very long word")
+        # (100 wide, which "a very long word" exactly fills)
+        args = dict(font="Noto Sans", units='pix', size=(100, 200),
+                    padding=0, letterHeight=13)
+        for hyphenate in (True, False):
+            textbox = TextBox2(self.win, text, hyphenate=hyphenate,
+                               lineBreaking=self.textbox._lineBreaking, **args)
+            default = TextBox2(self.win, text, hyphenate=hyphenate,
+                               lineBreaking='default', **args)
+            textbox._layout()
+            default._layout()
+            assert len(textbox._renderChars) == int(hyphenate)
+            assert textbox._lineLenChars == default._lineLenChars, hyphenate
+        # what stays on a line leaves room for the hyphen, so no glyph goes
+        # past the end of a line (but for the pixel LCD rendering pads glyphs
+        # with), whatever the width (spaces can, but aren't seen, and "f" is
+        # drawn past where it ends, by design)
+        ink = [i for i, char in enumerate(text)
+               if not char.isspace() and char != "f"]
+        for hyphenate in (True, False):
+            for width in range(40, 201, 3):
+                textbox = TextBox2(self.win, text, font="Noto Sans",
+                                   units='pix', size=(width, 400), padding=5,
+                                   letterHeight=13, hyphenate=hyphenate,
+                                   lineBreaking=self.textbox._lineBreaking)
+                glyphs = textbox.verticesPix.reshape(-1, 4, 2)
+                # (render-only glyphs, i.e. hyphens, come after the text's)
+                drawn = ink + list(range(len(text), len(glyphs)))
+                right = textbox.contentBox._vertices.pix[:, 0].max()
+                assert glyphs[drawn][:, :, 0].max() <= right + 1, \
+                    (hyphenate, width)
+
+    def test_long_word_after_others(self):
+        # a long word after others on a line goes to the next line before
+        # it's broken, on the first line or after a new line as on any other
+        # (and with either line breaking)
+        args = dict(font="Noto Sans", units='pix', size=(101, 300), padding=0,
+                    letterHeight=13, lineBreaking=self.textbox._lineBreaking)
+        cases = [
+            ("go antidisestablishmentarianism", "antidisestablish"),
+            ("first line\ngo antidisestablishmentarianism", "antidisestablish"),
+            ("anti-disestablishmentarianism", "disestablishmen"),
+        ]
+        for text, lineStart in cases:
+            textbox = TextBox2(self.win, text, **args)
+            textbox._layout()
+            lines = []
+            for n in textbox._lineLenChars:
+                lines.append(text[sum(map(len, lines)):][:n])
+            assert lineStart in lines, (text, lines)
+        # a word after a new line is broken as a word of its own, even where
+        # not one character and a hyphen fit ("i" does, "a" and "-" don't),
+        # rather than leaving a line with just a hyphen on it
+        text = "i\nantidisestablishmentarianism"
+        args['size'] = (6, 300)
+        textbox = TextBox2(self.win, text, **args)
+        textbox._layout()
+        assert textbox._lineLenChars[0] == len("i\n")
+        assert 0 not in textbox._lineLenChars, textbox._lineLenChars
+        # in a box narrower than a letter, a word's first letter stays on its
+        # line with the space after it, there being nothing to move or break
+        # it at: a one letter word isn't hyphenated, nor is the space after
+        # it left on a line of its own (only "go" is broken, after its "g")
+        text = "x a\nb go"
+        args['size'] = (5, 300)
+        textbox = TextBox2(self.win, text, **args)
+        textbox._layout()
+        lines = []
+        for n in textbox._lineLenChars:
+            lines.append(text[sum(map(len, lines)):][:n])
+        assert lines == ["x ", "a\n", "b ", "g", "o"], lines
+        assert [rend['line'] for rend in textbox._renderChars] == [3]
+        # what's moved to the next line is broken again if it doesn't fit
+        # there either ("de" is 15 px wide, "i-" and "d-" 7 and 12 px), each
+        # line below the last
+        text = "b wide"
+        args['size'] = (12, 300)
+        textbox = TextBox2(self.win, text, **args)
+        textbox._layout()
+        lines = []
+        for n in textbox._lineLenChars:
+            lines.append(text[sum(map(len, lines)):][:n])
+        assert lines == ["b ", "w", "i", "d", "e"], lines
+        assert [rend['line'] for rend in textbox._renderChars] == [1, 2, 3]
+        assert np.allclose(np.diff(textbox._lineBottoms),
+                           -textbox.glFont.height)
+        tops = textbox.verticesPix.reshape(-1, 4, 2)[[2, 3, 4, 5], 0, 1]
+        assert np.all(np.diff(tops) < 0), tops
+
+    def test_line_fits_to_edge(self):
+        # text reaching the end of a line exactly fits on it, and spaces after
+        # it aren't seen, so need no room ("a very long word" is 100 px wide,
+        # and with the space after it 103)
+        text = "a very long word and more"
+        args = dict(font="Noto Sans", units='pix', padding=0, letterHeight=13)
+        textbox = TextBox2(self.win, text, size=(100, 200),
+                           lineBreaking=self.textbox._lineBreaking, **args)
+        textbox._layout()
+        assert textbox._lineLenChars[0] == len("a very long word "), \
+            textbox._lineLenChars
+        # nor does letterSpacing after the last letter (it's between letters),
+        # so text fits in a box as wide as a box fitted to it, at any spacing
+        for spacing in (0.6, 1.4, 2):
+            fitted = TextBox2(self.win, text, size=(None, None),
+                              letterSpacing=spacing,
+                              lineBreaking=self.textbox._lineBreaking, **args)
+            width = fitted.contentBox._size.pix[0]
+            textbox = TextBox2(self.win, text, size=(width, 200),
+                               letterSpacing=spacing,
+                               lineBreaking=self.textbox._lineBreaking, **args)
+            textbox._layout()
+            assert textbox._lineLenChars == [len(text)], (spacing, width)
+        # so either line breaking breaks lines in the same places, whatever
+        # the width and letterSpacing (where text reaches is added up the
+        # same way, so is the same to the last bit, as letterSpacing makes
+        # widths which can't be held exactly)
+        text = ("A PsychoPy zealot knows a smidge\nwx and JavaScript\n"
+                "is the question, antidisestablishmentarianism")
+        for spacing in (1, 1.4, 2):
+            for width in range(40, 201, 3):
+                lineLens = []
+                for lineBreaking in ('default', self.textbox._lineBreaking):
+                    textbox = TextBox2(self.win, text, size=(width, 600),
+                                       letterSpacing=spacing,
+                                       lineBreaking=lineBreaking, **args)
+                    textbox._layout()
+                    lineLens.append(textbox._lineLenChars)
+                assert lineLens[0] == lineLens[1], (spacing, width)
+
+    def test_hyphen_in_word_fits(self):
+        # a "-" in the text is seen, so needs room on the line as the rest of
+        # the word it ends does (it doesn't go past the end of the line, and
+        # the word goes on the next line, or is broken, as it would be for
+        # any other letter), the same with either line breaking
+        text = "a well-known anti-establishment view\nx-y-z mid-air re-entry"
+        # (glyphs but for spaces and new lines, which aren't seen)
+        ink = [i for i, char in enumerate(text) if not char.isspace()]
+        args = dict(font="Noto Sans", units='pix', padding=5, letterHeight=13)
+        for width in range(30, 201, 3):
+            lineLens = []
+            for lineBreaking in ('default', self.textbox._lineBreaking):
+                textbox = TextBox2(self.win, text, size=(width, 600),
+                                   lineBreaking=lineBreaking, **args)
+                glyphs = textbox.verticesPix.reshape(-1, 4, 2)
+                # (render-only glyphs, i.e. hyphens, come after the text's)
+                drawn = ink + list(range(len(text), len(glyphs)))
+                right = textbox.contentBox._vertices.pix[:, 0].max()
+                # (but for the pixel LCD rendering pads glyphs with)
+                assert glyphs[drawn][:, :, 0].max() <= right + 1, \
+                    (lineBreaking, width)
+                lineLens.append(textbox._lineLenChars)
+            assert lineLens[0] == lineLens[1], width
+
+    def test_line_before_newline_wraps(self):
+        # text on a line ending in a new line wraps where it's too wide, as on
+        # any other line, rather than running out of the box (the new line
+        # isn't seen, so needs no room), whatever the width and with either
+        # line breaking
+        text = ("A PsychoPy zealot knows a smidge\nwx and JavaScript\n"
+                "is the question, also\nwhat")
+        # (glyphs but for spaces and new lines, which aren't seen, and "f",
+        # which is drawn past where it ends, by design)
+        ink = [i for i, char in enumerate(text)
+               if not char.isspace() and char != "f"]
+        for width in range(40, 201, 3):
+            textbox = TextBox2(self.win, text, font="Noto Sans", units='pix',
+                               size=(width, 400), padding=5, letterHeight=13,
+                               lineBreaking=self.textbox._lineBreaking)
+            glyphs = textbox.verticesPix.reshape(-1, 4, 2)
+            # (render-only glyphs, i.e. hyphens, come after the text's)
+            drawn = ink + list(range(len(text), len(glyphs)))
+            right = textbox.contentBox._vertices.pix[:, 0].max()
+            # (but for the pixel LCD rendering pads glyphs with)
+            assert glyphs[drawn][:, :, 0].max() <= right + 1, width
+
+    def test_caret_after_hyphen(self):
+        # the hyphen where a word is broken is drawn but isn't part of the
+        # text, so doesn't put the caret out by a character after it
+        text = "antidisestablishmentarianism"
+        textbox = TextBox2(self.win, text, font="Noto Sans", units='pix',
+                           size=(100, 200), padding=0, letterHeight=13,
+                           editable=True,
+                           lineBreaking=self.textbox._lineBreaking)
+        textbox._layout()
+        assert len(textbox._renderChars) == 1
+        firstLine = textbox._lineLenChars[0]
+        assert sum(textbox._lineLenChars) == len(text)
+        glyphs = textbox.verticesPix.reshape(-1, 4, 2)
+        # caret at the end goes after the last letter (right edge)
+        textbox.caret.index = len(text)
+        assert textbox.caret.vertices[0][0] == pytest.approx(glyphs[len(text) - 1][2][0])
+        # at the start of the second line, before its first letter (left edge)
+        textbox.caret.index = firstLine
+        assert textbox.caret.row == 1
+        assert textbox.caret.vertices[0][0] == pytest.approx(glyphs[firstLine][1][0])
+        # and typing there puts the letter there
+        textbox.addCharAtCaret("X")
+        assert textbox.text == text[:firstLine] + "X" + text[firstLine:]
+
+    def test_lines_aligned(self):
+        # right aligned lines end at the right of the box: the end of their
+        # last letter, or of the hyphen where a word's broken (not the start
+        # of the last letter, nor spacing after it), and a box which fits its
+        # text is as wide as it (to within the pixel LCD rendering pads
+        # glyphs with)
+        # (lines ending in spaces, a new line, a hyphen and the text's end,
+        # after letters whose glyphs end where they do, unlike "f")
+        text = ("A PsychoPy zealot knows a smidge\n"
+                "wx and antidisestablishmentarianism")
+        args = dict(font="Noto Sans", units='pix', padding=0, letterHeight=13,
+                    lineBreaking=self.textbox._lineBreaking)
+        for spacing in (1, 2.0):
+            textbox = TextBox2(self.win, text, size=(150, 300),
+                               alignment='top right', letterSpacing=spacing,
+                               **args)
+            glyphs = textbox.verticesPix.reshape(-1, 4, 2)
+            right = textbox.contentBox._vertices.pix[:, 0].max()
+            hyphenLines = [rend['line'] for rend in textbox._renderChars]
+            assert hyphenLines, spacing
+            start = 0
+            for lineN, nChars in enumerate(textbox._lineLenChars):
+                ink = [i for i in range(start, start + nChars)
+                       if not text[i].isspace()]
+                if lineN in hyphenLines:
+                    ink.append(len(text) + hyphenLines.index(lineN))
+                lineEnd = glyphs[ink][:, :, 0].max()
+                assert lineEnd == pytest.approx(right, abs=1), (spacing, lineN)
+                start += nChars
+        textbox = TextBox2(self.win, text, size=(None, None), **args)
+        glyphs = textbox.verticesPix.reshape(-1, 4, 2)
+        right = textbox.contentBox._vertices.pix[:, 0].max()
+        assert glyphs[:, :, 0].max() == pytest.approx(right, abs=1)
+
+    def test_glyphs_not_cut_off(self):
+        # a glyph off the pixel grid shows all of its ink, none of it cut off
+        # at the edges of its quad (e.g. the bottom of an 'o' flattened), so
+        # the ink drawn is the same wherever between pixels it is (and
+        # however it's turned)
+        self.win.flip()
+        empty = np.asarray(self.win._getFrame(buffer='back'), dtype=float)
+
+        def inkAt(dx, dy, ori):
+            textbox = TextBox2(self.win, "o", font="Noto Sans", units='pix',
+                               pos=(dx, dy), size=(100, 100), padding=0,
+                               letterHeight=30, color='white', ori=ori,
+                               alignment='center',
+                               lineBreaking=self.textbox._lineBreaking)
+            textbox.draw()
+            frame = np.asarray(self.win._getFrame(buffer='back'), dtype=float)
+            self.win.flip()
+            return np.abs(frame - empty).sum()
+
+        for ori in (0, 30):
+            onGrid = inkAt(0, 0, ori)
+            assert onGrid > 0
+            for dx, dy in ((0, 0.25), (0, 0.5), (0, 0.75), (0.5, 0),
+                           (0.3, 0.6)):
+                assert inkAt(dx, dy, ori) == pytest.approx(onGrid, rel=0.005), \
+                    (ori, dx, dy)
+
+    def test_letter_spacing_layout(self):
+        # letters are spaced out (or squeezed together) by letterSpacing: half
+        # an em more (or less) after every character for each 1 above (or
+        # below) 1, the same after narrow characters (e.g. 'i' and 'l') as
+        # after wide ones, with either line breaking, including where they're
+        # broken
+        text = "A PsychoPy zealot knows a smidge of wx"
+        ink = [i for i, char in enumerate(text) if not char.isspace()]
+        args = dict(font="Noto Sans", units='pix', padding=0, letterHeight=13)
+
+        def glyphsX(lineBreaking, spacing, size, chars=ink):
+            textbox = TextBox2(self.win, text, letterSpacing=spacing,
+                               lineBreaking=lineBreaking, size=size, **args)
+            return textbox.verticesPix.reshape(-1, 4, 2)[chars][:, 1, 0]
+
+        unspaced = glyphsX(self.textbox._lineBreaking, 1, (1000, 100))
+        for spacing in (0.6, 1.4, 2.0):
+            spaced = glyphsX(self.textbox._lineBreaking, spacing, (1000, 100))
+            # (each letter has as many characters before it on the line as its
+            # index, each adding the same space)
+            added = np.array(ink) * (spacing - 1) * 13 / 2
+            assert spaced == pytest.approx(unspaced + added, abs=1e-3), spacing
+            assert np.allclose(spaced, glyphsX('default', spacing, (1000, 100)))
+        # however tightly they're squeezed, characters don't go back past the
+        # one before them: squeezed more than any is wide, each starts where
+        # the line does (so its glyph is drawn where it would be first on it)
+        everything = list(range(len(text)))
+        font = TextBox2(self.win, text, **args).glFont
+        penX = np.cumsum([0] + [font[c].advance[0] for c in text[:-1]])
+        squeezed = glyphsX(self.textbox._lineBreaking, -10, (1000, 100),
+                           chars=everything)
+        assert squeezed == pytest.approx(
+            glyphsX(self.textbox._lineBreaking, 1, (1000, 100),
+                    chars=everything) - penX, abs=1e-3)
+        # (a word broken across lines, at 2 a letter and a hyphen are wider)
+        broken = glyphsX(self.textbox._lineBreaking, 2, (90, 400))
+        assert np.allclose(broken, glyphsX('default', 2, (90, 400)))
+
     def test_letter_spacing(self):
         cases = (0.6, 0.8, 1, None, 1.2, 1.4, 1.6, 1.8, 2.0)
 
@@ -649,6 +1516,70 @@ def test_font_manager():
         mgr.addGoogleFont("Hanalei")
         # Check that these fonts are found once installed
         assert bool(mgr.getFontNamesSimilar("Hanalei"))
+
+
+@pytest.mark.textbox
+def test_glyphs_as_designed():
+    # glyphs are drawn at the size letterHeight gives (the font's em size, in
+    # any units) and where the font's design puts them: the first line's
+    # baseline is the font's ascender below the top of the box, and each
+    # glyph's ink reaches as far above and below it as its outline does
+    # (capitals, x-height, ascenders, descenders and round overshoots),
+    # scaled to the em. Glyphs are hinted to the pixel grid, which moves
+    # their edges by up to about a pixel.
+    import freetype as ft
+
+    win = Window((256, 256), units='pix', color='black', allowGUI=False,
+                 autoLog=False)
+    empty = np.asarray(win._getFrame(buffer='back'), dtype=float)[..., 0]
+
+    def drawnEdges(char, units, letterHeight, size):
+        # top and bottom edges of the character's ink, in pixels down from the
+        # top of the window (an edge partly across a row placed by how much of
+        # the row it covers)
+        textbox = TextBox2(win, char, font="Noto Sans", units=units,
+                           letterHeight=letterHeight, size=size, padding=0,
+                           color='white', alignment='top left')
+        textbox.draw()
+        frame = np.asarray(win._getFrame(buffer='back'), dtype=float)[..., 0]
+        win.flip()
+        rows = (frame - empty).max(axis=1)
+        rows = rows / rows.max()
+        inked = np.flatnonzero(rows > 0.02)
+        top, bottom = inked[0], inked[-1]
+        return top + 1 - rows[top], bottom + rows[bottom], textbox
+
+    try:
+        for units, letterHeight, size, emPix in [
+            ('pix', 16, (256, 256), 16),
+            ('pix', 24, (256, 256), 24),
+            ('pix', 32.5, (256, 256), 32.5),
+            ('pix', 48, (256, 256), 48),
+            ('pix', 100, (256, 256), 100),
+            ('height', 0.125, (1, 1), 32),
+            ('norm', 0.25, (2, 2), 32),
+        ]:
+            # the bottom of an 'H' is the baseline (hinting keeps it there),
+            # which is the ascender below the top of the box (which is the
+            # top of the window), and that's the font's (rounded to a pixel)
+            _, baseline, textbox = drawnEdges('H', units, letterHeight, size)
+            glFont = textbox.glFont
+            assert glFont.size == pytest.approx(emPix), units
+            face = ft.Face(str(glFont.filename))
+            assert baseline == pytest.approx(glFont.ascender, abs=0.5), units
+            assert glFont.ascender == pytest.approx(
+                face.ascender / face.units_per_EM * emPix, abs=1), units
+            for char in "Hxdpog":
+                top, bottom, _ = drawnEdges(char, units, letterHeight, size)
+                face.load_char(char, ft.FT_LOAD_NO_SCALE)
+                design = face.glyph.outline.get_bbox()
+                yMax = design.yMax / face.units_per_EM * emPix
+                yMin = design.yMin / face.units_per_EM * emPix
+                label = (units, letterHeight, char)
+                assert baseline - top == pytest.approx(yMax, abs=1.5), label
+                assert baseline - bottom == pytest.approx(yMin, abs=1.5), label
+    finally:
+        win.close()
 
 
 @pytest.mark.uax14

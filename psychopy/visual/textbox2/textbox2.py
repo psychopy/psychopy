@@ -17,6 +17,7 @@ some more added:
 """
 from ast import literal_eval
 
+import ctypes
 import numpy as np
 import sys
 from arabic_reshaper import ArabicReshaper
@@ -36,6 +37,7 @@ from psychopy.colors import Color
 from psychopy.tools.fontmanager import FontManager, GLFont
 from psychopy.tools import gltools as gt
 from .. import shaders
+from ..helpers import callOnGLThread
 from ..rect import Rect
 from ... import core, alerts, layout
 
@@ -50,6 +52,87 @@ rgbShader = None
 alphaShader = None
 showWhiteSpace = False
 
+# Layout of the buffer each textbox keeps its glyphs in on the graphics card
+# (see `TextBox2._bindGlyphBuffer`): every vertex is its position (x, y) in
+# 'pix', its texture coordinates (s, t) in the font atlas and its color
+# (r, g, b, a), all `float32`. Each attribute is given as (its index for
+# non-legacy OpenGL, its number of values, its offset in bytes).
+_GLYPH_STRIDE = 8 * 4
+_GLYPH_ATTRIBS = (
+    (gt.VERTEX_ATTRIBS['gl_Vertex'], 2, 0),
+    (gt.VERTEX_ATTRIBS['gl_MultiTexCoord0'], 2, 2 * 4),
+    (gt.VERTEX_ATTRIBS['gl_Color'], 4, 4 * 4),
+)
+
+
+def _deleteGlyphBuffer(buffer):
+    """Delete a textbox's buffer of glyphs, see `TextBox2.__del__`.
+
+    A function of its own, rather than a method, so that a textbox being
+    garbage collected isn't kept alive while this waits to be called.
+    """
+    gl.glDeleteBuffers(1, ctypes.byref(buffer))
+
+
+def _padGlyphQuads(vertices, texcoords, atlasSize):
+    """Grow each glyph's quad, and the part of the font atlas it shows, by one
+    texel on every side.
+
+    A glyph's quad otherwise ends where its bitmap does. Drawn off the pixel
+    grid, each pixel blends the two texels either side of it (the atlas is
+    filtered linearly), so the edge rows and columns of the bitmap would need
+    pixels beyond the quad to show all of their ink, and part of them would be
+    lost (e.g. the bottom of an 'o' looks flattened). The atlas leaves a blank
+    texel around every glyph (see `GLFont.fetch`), so the grown quad only
+    shows the glyph.
+
+    Parameters
+    ----------
+    vertices : ndarray
+        Corners of each glyph's quad (top left, bottom left, bottom right, top
+        right), as (n * 4, 2).
+    texcoords : ndarray
+        Texture coordinates of the same corners, as (n * 4, 2).
+    atlasSize : tuple
+        Width and height of the font atlas, in texels.
+
+    Returns
+    -------
+    tuple
+        The grown vertices and texture coordinates, each as (n * 4, 2).
+
+    """
+    verts = np.asarray(vertices, dtype=float).reshape(-1, 4, 2)
+    tex = np.array(texcoords, dtype=float).reshape(-1, 4, 2)
+    # how many texels each quad shows across and down
+    nAcross = (tex[:, 3, 0] - tex[:, 0, 0]) * atlasSize[0]
+    nDown = (tex[:, 1, 1] - tex[:, 0, 1]) * atlasSize[1]
+    # glyphs with no bitmap (e.g. a space) are left as they are
+    hasBitmap = (nAcross > 0) & (nDown > 0)
+    nAcross = np.where(hasBitmap, nAcross, 1)[:, None]
+    nDown = np.where(hasBitmap, nDown, 1)[:, None]
+    pad = hasBitmap[:, None]
+    # one texel along each edge of the quad, as it's drawn (so the padding
+    # follows the glyph's scale, slant, rotation and flip)
+    topL, botL, botR, topR = verts[:, 0], verts[:, 1], verts[:, 2], verts[:, 3]
+    acrossTop = (topR - topL) / nAcross * pad
+    acrossBot = (botR - botL) / nAcross * pad
+    downL = (botL - topL) / nDown * pad
+    downR = (botR - topR) / nDown * pad
+    verts = np.stack([
+        topL - acrossTop - downL,
+        botL - acrossBot + downL,
+        botR + acrossBot + downR,
+        topR + acrossTop - downR,
+    ], axis=1)
+    texel = np.divide(1.0, atlasSize) * pad
+    tex[:, 0] -= texel
+    tex[:, 1] += texel * (-1, 1)
+    tex[:, 2] += texel
+    tex[:, 3] += texel * (1, -1)
+    return verts.reshape(-1, 2), tex.reshape(-1, 2)
+
+
 codes = {'BOLD_START': u'\uE100',
          'BOLD_END': u'\uE101',
          'ITAL_START': u'\uE102',
@@ -61,7 +144,75 @@ codes = {'BOLD_START': u'\uE100',
 re_color_pattern = re.compile('<c=[^>]*>')
 _colorCache = {}
 
-wordBreaks = " -\n"  # what about ",."?
+# Building an `ArabicReshaper` parses its configuration each time, which costs
+# more than laying out the text, so one is shared by all `Styling` objects and
+# only built once arabic text is first used (see `_getArabicReshaper`)
+_arabicReshaper = None
+
+
+def _getArabicReshaper():
+    """Get the `ArabicReshaper` shared by all `Styling` objects, building it the
+    first time it's asked for.
+    """
+    global _arabicReshaper
+    if _arabicReshaper is None:
+        _arabicReshaper = ArabicReshaper(configuration={
+            'delete_harakat': False,  # if present, retain any diacritics
+            'shift_harakat_position': False  # shift by 1 to be compatible with the bidi algorithm
+        })
+
+    return _arabicReshaper
+
+
+def _overlongBreak(segment, charWidths, glyphWidths, lineMax, hyphenWidth=0):
+    """Where to break a piece of text too wide for a line on its own (as with
+    the default line breaking): at its first character after the first which
+    goes past the line, or before it, after as many characters as fit on the
+    line with the hyphen after them, or after the first if none do (so that
+    each line has some of it).
+
+    Parameters
+    ----------
+    segment : str
+        The text, which is laid out from the start of a line.
+    charWidths : list of float
+        How far along the line each character of `segment` takes it (with
+        letterSpacing).
+    glyphWidths : list of float
+        How far along the line each character of `segment` is seen to go
+        (without letterSpacing, which is between characters).
+    lineMax : float
+        Width of a line.
+    hyphenWidth : float
+        How far along the line the hyphen drawn after the characters which
+        stay on it is seen to go (0 if there isn't one).
+
+    Returns
+    -------
+    int or None
+        How many characters of `segment` go on this line, or None if it isn't
+        to be broken (as only spacing at its end goes past the line, or it's
+        a single character).
+    """
+    nWord = len(segment.rstrip())
+    # where each character starts (added up a character at a time, as where
+    # they're drawn is, so that it's the same to the last bit), up to the
+    # first after the first which goes past the line
+    penX = []
+    x = 0
+    for k in range(nWord):
+        penX.append(x)
+        if k > 0 and x + glyphWidths[k] > lineMax:
+            break
+        x = x + charWidths[k]
+    else:
+        return None
+    keep = 1
+    for k in range(len(penX) - 1, 0, -1):
+        if penX[k] + hyphenWidth <= lineMax:
+            keep = k
+            break
+    return keep
 
 
 END_OF_THIS_LINE = 983349843
@@ -128,11 +279,22 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         font
         pos
         units
-        letterHeight
+        letterHeight : float or None
+            Size of the font, in `units`: its em size, which is what a font's
+            size means in typography (e.g. 12 pt text has a 12 pt em), not the
+            height of any letter. Letters are smaller than it: in most Latin
+            fonts capitals are about 0.7 of it tall and an 'x' about 0.5, and
+            the height of a line of text is set by the font (usually about
+            1.1 to 1.4 times the em). Glyphs are drawn hinted to the pixel
+            grid, so on screen their heights can differ from the font's design
+            by up to about a pixel. `None` gives 20 pix.
         size : Specifying None gets the default size for this type of unit.
             Specifying [None, None] gets a TextBox that's expandable in both
             dimensions. Specifying [0.75, None] gets a textbox that expands in the
-            length but fixed at 0.75 units in the width
+            length but fixed at 0.75 units in the width. A dimension given as
+            None fits the text (plus padding): a width of None doesn't wrap the
+            text (other than at new lines), and an empty editable textbox fits
+            its placeholder text
         color
         colorSpace
         contrast
@@ -195,17 +357,18 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             lineWidth=1, opacity=int(debug),
             autoLog=False
         )
-        # Box around current content, wrapped tight - not drawn
-        self.boundingBox = Rect(
-            win,
-            units='pix', pos=(0, 0), size=(0, 0),  # set later by self.size and self.pos
-            colorSpace=colorSpace, lineColor='blue', fillColor=None,
-            lineWidth=1, opacity=int(debug),
-            autoLog=False
-        )
+        # Box around current content, wrapped tight - not drawn, so its Rect is
+        # only made when asked for (see `boundingBox`); `_updateVertices` keeps
+        # its size, position and orientation here
+        self._tightSize = layout.Size((0, 0), units='pix', win=win)
+        self._tightPos = layout.Position((0, 0), units='pix', win=win)
+        self._tightOri = 0.0
         # Sizing params
         self.letterHeight = letterHeight
         self.padding = padding
+        # anchor ('center', 'top_left', 'bottom-center'...), given to the box
+        # before size and pos, which place the content box by it
+        self.box.anchor = anchor
         self.size = size
         self.pos = pos
 
@@ -247,10 +410,15 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self._shaderKey = None
         self._setShader()
         self._needVertexUpdate = False  # this will be set True during layout
+        # the glyphs' vertices, texture coordinates and colors, kept on the
+        # graphics card between draws (made when first drawn, see
+        # `_bindGlyphBuffer`) and filled again only once any have changed
+        self._glyphBuffer = None
+        self._glyphBufferStale = True
+        self._glyphBufferCount = 0
 
-        # standard stimulus params
-        self.pos = pos
-        self.ori = 0.0
+        # orientation (which places the content box again, if not 0)
+        self.ori = ori
         # used at render time
         self._lines = None  # np.array the line numbers for each char
         self._colors = None
@@ -258,7 +426,6 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self.flipHoriz = flipHoriz
         self.flipVert = flipVert
         # params about positioning (after layout has occurred)
-        self.anchor = anchor  # 'center', 'top_left', 'bottom-center'...
         self.alignment = alignment
 
         # box border and fill
@@ -273,14 +440,12 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             raise ValueError("Unknown lineBreaking option ({}) is"
                 "specified.".format(lineBreaking))
         self._lineBreaking = lineBreaking
-        # then layout the text (setting text triggers _layout())
+        # then set the text (which is laid out when first needed, see
+        # `_ensureLayout`)
         self.formattingSyntax = formattingSyntax
         self.languageStyle = languageStyle
         self._text = ''
         self.text = self.startText = text if text is not None else ""
-
-        # now that we have text, set orientation
-        self.ori = ori
 
         # caret
         self.editable = editable
@@ -290,9 +455,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # tail
         self.speechPoint = speechPoint
 
-        # Placeholder text (don't create if this textbox IS the placeholder)
-        if not isinstance(self, PlaceholderText):
-            self._placeholder = PlaceholderText(self, placeholder)
+        # Placeholder text, shown while editable and empty (the box which shows
+        # it is made when first needed, see `_getPlaceholder`)
+        self.__dict__['placeholder'] = placeholder
 
         self.autoDraw = autoDraw
         self.autoLog = autoLog
@@ -310,7 +475,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             bold=self.bold,
             italic=self.italic,
             lineSpacing=self.lineSpacing,
-            padding=self.padding,  # gap between box and text
+            # gap between box and text (the default follows the letter height)
+            padding=None if self._paddingDefault else self.padding,
             anchor=self.anchor,
             alignment=self.alignment,
             flipHoriz=self.flipHoriz,
@@ -340,19 +506,20 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     @property
     def palette(self):
         """Describes the current visual properties of the TextBox in a dict"""
-        self._palette = {
-            False: {
-                'lineColor': self._borderColor,
-                'lineWidth': self.borderWidth,
-                'fillColor': self._fillColor
-            },
-            True: {
+        # only make the variant needed, as the colors for when the textbox has
+        # focus are copies, which are slow to make (and this is got every draw)
+        if self.hasFocus:
+            return {
                 'lineColor': self._borderColor-0.1,
                 'lineWidth': self.borderWidth+1,
                 'fillColor': self._fillColor+0.1
             }
+
+        return {
+            'lineColor': self._borderColor,
+            'lineWidth': self.borderWidth,
+            'fillColor': self._fillColor
         }
-        return self._palette[self.hasFocus]
 
     @palette.setter
     def palette(self, value):
@@ -378,27 +545,92 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     @foreColor.setter
     def foreColor(self, value):
         ColorMixin.foreColor.fset(self, value)
-        self._layout()
+        self._needLayout = True
         if hasattr(self, "foreColor") and hasattr(self, 'caret'):
             self.caret.color = self._foreColor
 
     @attributeSetter
     def font(self, fontName):
         if isinstance(fontName, GLFont):
+            # a font given ready-made is used at its own size, so it isn't
+            # loaded again when `letterHeight` changes
+            self._fontByName = False
             self.glFont = fontName
             self.__dict__['font'] = fontName.name
         else:
+            self._fontByName = True
             self.__dict__['font'] = fontName
-            # Glyphs are rendered at the resolution of the framebuffer, which
-            # is higher than 'pix' units on high DPI (e.g. Retina) displays,
-            # so the text is drawn sharply. They're still measured in 'pix'.
-            self.glFont = allFonts.getFont(
-                    fontName,
-                    size=self.letterHeightPix,
-                    bold=self.bold,
-                    italic=self.italic,
-                    lineSpacing=self.lineSpacing,
-                    rasterScale=self.win.pixScaleFactor)
+            self.glFont = self._loadFont()
+
+    def _loadFont(self):
+        """Get the font named by `font`, at the size of `letterHeight` (in pix)
+        and with the current `bold`, `italic` and `lineSpacing`.
+
+        Returns
+        -------
+        GLFont or bool
+            The font (shared by everything using the same font at the same
+            size), or False if no font could be found.
+        """
+        # Glyphs are rendered at the resolution of the framebuffer, which
+        # is higher than 'pix' units on high DPI (e.g. Retina) displays,
+        # so the text is drawn sharply. They're still measured in 'pix'.
+        return allFonts.getFont(
+                self.__dict__['font'],
+                size=self.letterHeightPix,
+                bold=self.bold,
+                italic=self.italic,
+                lineSpacing=self.lineSpacing,
+                rasterScale=self.win.pixScaleFactor)
+
+    def _reloadFont(self):
+        """Load the font again after `bold`, `italic` or `lineSpacing` has
+        changed, if it was given by name and has been loaded (a font given
+        ready-made is used as it is). Swapping `glFont` lays the text out
+        again when it's next used.
+        """
+        if not (self.__dict__.get('glFont') and self.__dict__.get('_fontByName')):
+            return
+        newFont = self._loadFont()
+        if newFont:
+            self.glFont = newFont
+        else:
+            logging.warn(
+                f"Font `{self.font}` not available with bold={self.bold!r}, "
+                f"italic={self.italic!r}, so TextBox2 `{self.name}` keeps "
+                f"its current font."
+            )
+
+    @attributeSetter
+    def bold(self, value):
+        """Whether the text is bold: `True`/`False`, or a weight such as
+        `'semibold'` or `600`. Loads the font again in that weight.
+        """
+        old = self.__dict__.get('bold')
+        self.__dict__['bold'] = value
+        if old != value:
+            self._reloadFont()
+
+    @attributeSetter
+    def italic(self, value):
+        """Whether the text is italic. Loads the font again in that style.
+        """
+        old = self.__dict__.get('italic')
+        self.__dict__['italic'] = value
+        if old != value:
+            self._reloadFont()
+
+    @attributeSetter
+    def lineSpacing(self, value):
+        """Spacing between lines, as a multiple of the font's own line height
+        (`None` gives 1). Loads the font again with that spacing.
+        """
+        if value is None:
+            value = 1.0
+        old = self.__dict__.get('lineSpacing')
+        self.__dict__['lineSpacing'] = value
+        if old != value:
+            self._reloadFont()
 
     @attributeSetter
     def overflow(self, value):
@@ -407,19 +639,23 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self.__dict__['overflow'] = value
         self.container = None
         self.scrollbar = None
+        # the aperture and scrollbar are put in place when drawn (see
+        # `_placeOverflow`), so they follow the box as it changes
+        self._overflowKey = None
         if value in ("hidden", "scroll"):
             # If needed, create Aperture
             self.container = Aperture(
                 self.win, inverted=False,
-                size=self.contentBox.size, pos=self.contentBox.pos, anchor=self.anchor,
+                size=self.contentBox.size, pos=self.contentBox.pos, anchor='center',
                 shape='square', units=self.units,
                 autoLog=False
             )
             self.container.disable()
         if value in ("scroll",):
-            # If needed, create Slider
-            from ..slider import Slider  # Slider contains textboxes, so only import now
-            self.scrollbar = Slider(
+            # If needed, create scrollbar (a Slider, which contains
+            # textboxes, so only import now)
+            from .scrollbar import TextBoxScrollbar
+            self.scrollbar = TextBoxScrollbar(
                 self.win,
                 ticks=(-1, 1),
                 labels=None,
@@ -455,26 +691,37 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
     @property
     def size(self):
-        """The (requested) size of the TextBox (w,h) in whatever units the stimulus is using
+        """The size of the TextBox (w,h) in whatever units the stimulus is using
 
         This determines the outer extent of the area.
 
         If the width is set to None then the text will continue extending and not wrap.
         If the height is set to None then the text will continue to grow downwards as needed.
+        Either way, the size given back is the size the textbox has with its
+        current text.
         """
+        # a box which fits its text is the size of its text as laid out
+        if any(self.__dict__.get('_sizeFits', ())):
+            self._ensureLayout()
         return WindowMixin.size.fget(self)
 
     @size.setter
     def size(self, value):
-        if hasattr(self, "_placeholder"):
-            self._placeholder.size = value
+        # a width or height given as None fits the text (see `_fitToText`),
+        # until then it's the default (the window's) in that dimension
+        self._sizeFits = self._noneDims(value)
         WindowMixin.size.fset(self, value)
         if hasattr(self, "box"):
             self.box.size = self._size
         if hasattr(self, "contentBox"):
             self.contentBox.size = self._size - self._padding * 2
+        # placeholder text is laid out in the content box, as text would be
+        if hasattr(self, "_placeholder"):
+            self._placeholder.size = self._placeholderSize()
         # Refresh pos
         self.pos = self.pos
+        # lines wrap according to the size, so lay the text out again
+        self._needLayout = True
 
     @property
     def pos(self):
@@ -502,24 +749,40 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     @pos.setter
     def pos(self, value):
         WindowMixin.pos.fset(self, value)
+        self._placeContent()
+
+    def _placeContent(self):
+        """Put the box, content box (by the anchor), placeholder and caret
+        where they go for the textbox's position and size."""
+        # setting the position gives the glyph vertices this textbox's pos, but they're relative
+        # to the content box, so should take its pos (see `vertices`)
+        if hasattr(self, "_vertices"):
+            self._vertices._pos = None
         if hasattr(self, "box"):
-            self.box.size = self._pos
+            self.box.pos = self._pos
         if hasattr(self, "contentBox"):
             # set content box pos with offset for anchor (accounting for orientation)
-            self.contentBox.pos = self.pos + np.dot(self.size * self.box._vertices.anchorAdjust, self._rotationMatrix)
+            # (the size as it is: a textbox which fits its text is placed
+            # while it's laid out)
+            size = getattr(self._size, self.units)
+            self.contentBox.pos = self.pos + np.dot(size * self.box._vertices.anchorAdjust, self._rotationMatrix)
             self.contentBox._needVertexUpdate = True
+            # where the content box rests (in pix), as scrolling moves it from
+            # here (see `_placeOverflow`)
+            self._contentRestPix = np.array(self.contentBox._pos.pix, float)
+        # placeholder text is laid out in the content box, as text would be
         if hasattr(self, "_placeholder"):
-            self._placeholder.pos = self._pos
+            self._placeholder.pos = self.contentBox._pos
         # Set caret pos again so it recalculates its vertices
         if hasattr(self, "caret"):
             self.caret.index = self.caret.index
-
-        if hasattr(self, "_text"):
-            self._layout()
+        # the text needn't be laid out again, as it's laid out relative to the
+        # content box, so moves with it
         self._needVertexUpdate = True
 
     @property
     def vertices(self):
+        self._ensureLayout()
         return WindowMixin.vertices.fget(self)
 
     @vertices.setter
@@ -537,12 +800,16 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
     @attributeSetter
     def speechPoint(self, value):
+        # the box is a plain rectangle (as made) unless it has had a tail
+        hadTail = self.__dict__.get('speechPoint') is not None
         self.__dict__['speechPoint'] = value
         # Match box size to own size
         self.box.size = self.size
 
         # No tail if value is None
         if value is None:
+            if not hadTail:
+                return
             self.box.vertices = [
                 [0.5, -0.5],
                 [-0.5, -0.5],
@@ -602,7 +869,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
     @padding.setter
     def padding(self, value):
-        # Substitute None for a default value
+        # None gives half the letter height, which follows later changes to
+        # `letterHeight` (until padding is given)
+        self._paddingDefault = value is None
         if value is None:
             value = self.letterHeight / 2
         # Create a Size object to handle padding
@@ -610,9 +879,17 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # Update size of bounding box
         if hasattr(self, "contentBox") and hasattr(self, "_size"):
             self.contentBox.size = self._size - self._padding * 2
+        # placeholder text is laid out in the content box, as text would be
+        if hasattr(self, "_placeholder"):
+            self._placeholder.size = self._placeholderSize()
 
     @property
     def letterHeight(self):
+        """
+        Size of the font, in `units`: its em size (the size a font is set at
+        in typography), not the height of any letter. In most Latin fonts
+        capitals are about 0.7 of it tall.
+        """
         if hasattr(self, "_letterHeight"):
             return getattr(self._letterHeight, self.units)[1]
 
@@ -633,6 +910,18 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         elif isinstance(value, (list, tuple, np.ndarray)):
             # If given an array, convert it to a Vector
             self._letterHeight = layout.Size(value, units=self.units, win=self.win)
+        # the default padding is half the letter height, so follows it
+        if self.__dict__.get('_paddingDefault'):
+            self.padding = None
+        # glyphs are got from a font loaded at the letter height, so load it
+        # again at the new one (which lays the text out again, as the layout
+        # depends on `glFont`)
+        glFont = self.__dict__.get('glFont')
+        if (glFont and self.__dict__.get('_fontByName')
+                and glFont.size != self.letterHeightPix):
+            newFont = self._loadFont()
+            if newFont:
+                self.glFont = newFont
 
     def setLetterHeight(self, value, log=None):
         setAttribute(
@@ -642,24 +931,28 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     @property
     def letterHeightPix(self):
         """
-        Convenience function to get self._letterHeight.pix and be guaranteed a return that is a single integer
+        `letterHeight` (the font's em size) in pix, as a single number
         """
         return self._letterHeight.pix[1]
 
     @attributeSetter
     def letterSpacing(self, value):
         """
-        Distance between letters, relative to the current font's default. Set as None or 1
-        to use font default unchanged.
+        Spacing between characters, relative to the font's own: 1 (or None)
+        leaves it unchanged, and each 1 above it adds half an em (half of
+        `letterHeight`) after every character, spaces included, or takes it
+        away below 1 (as tracking does in typography). The space added is the
+        same whatever the width of the character, so narrow ones (e.g. 'i')
+        are spaced the same as wide ones. Characters are never moved back
+        past where the one before them starts.
         """
         # Default is 1
         if value is None:
             value = 1
         # Set
         self.__dict__['letterSpacing'] = value
-        # If text has been set, layout
-        if hasattr(self, "_text"):
-            self._layout()
+        # Text needs laying out again
+        self._needLayout = True
 
     @property
     def fontMGR(self):
@@ -727,9 +1020,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self._alignY = 'center'
 
         self._needVertexUpdate = True
-        if hasattr(self, "_text"):
-            # If text has been set, layout
-            self._layout()
+        # Text needs laying out again
+        self._needLayout = True
     
     @property
     def rawText(self):
@@ -747,15 +1039,23 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     def text(self, text):
         # convert to string
         text = str(text)
+        # if the text, and how it's parsed, is the same as last time then
+        # there's nothing to do (Builder sets the text every frame when it's
+        # updated every frame, changed or not), as anything else it's laid out
+        # with is checked before it's next used (see `_ensureLayout`)
+        stylingKey = (text, self.formattingSyntax, self.languageStyle)
+        if stylingKey == self.__dict__.get('_stylingKey'):
+            return
         # split into visible text and styling array
         self._stylingObj = Styling(
-            text, 
+            text,
             syntax=self.formattingSyntax,
             languageStyle=self.languageStyle,
         )
         self._text, self._styles = self._stylingObj.getVisibleTextAndStyling()
+        self._stylingKey = stylingKey
 
-        self._layout()
+        self._needLayout = True
 
     def addCharAtCaret(self, char):
         """Allows a character to be added programmatically at the current caret"""
@@ -814,9 +1114,75 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
         return rgba
 
-    def _layout(self):
-        """Layout the text, calculating the vertex locations
+    def _getLayoutKey(self):
+        """Get the values, besides the text, which `_layout` lays the text out
+        according to.
+
+        Some of these change without marking the text as needing to be laid out
+        again (e.g. `opacity` changes the alpha of `_foreColor` in place, and
+        `font` only swaps `glFont`), so `_ensureLayout` compares these against
+        the values the text was last laid out with (`_layoutKey`).
+
+        Returns
+        -------
+        tuple
+            Values to compare (with ``==``) against those of another layout.
+
         """
+        return (
+            self.glFont,
+            tuple(self._glyphColor),
+            tuple(self.contentBox._size.pix),
+            self.alignment,
+            self.letterSpacing,
+            self.hyphenate,
+            self._lineBreaking,
+            self.__dict__.get('ori'),
+            bool(self.flipVert),
+            self.__dict__.get('_sizeFits'),
+            # an empty editable textbox which fits its text fits its placeholder
+            (self.__dict__.get('_editable'), self.__dict__.get('placeholder'))
+            if any(self.__dict__.get('_sizeFits', ())) and not self._text
+            else None,
+        )
+
+    def _ensureLayout(self):
+        """Lay the text out if anything it's laid out according to has changed
+        since it last was.
+
+        Setters only mark the text as needing to be laid out again (by setting
+        `_needLayout`), so that changing several things (e.g. `text`, `pos` and
+        `size` each frame) lays it out once rather than once per change. This
+        is called before anything uses the layout, i.e. when drawing, and from
+        `vertices`, `_updateVertices`, `_lineBottoms`, `_lineWidths` and the
+        caret.
+        """
+        if '_stylingKey' not in self.__dict__:
+            return  # no text yet, so nothing to lay out
+        if self.__dict__.get('_layingOut'):
+            return  # (asked while being laid out, e.g. for its size)
+        if (self.__dict__.get('_needLayout', True)
+                or self.__dict__.get('_layoutKey') != self._getLayoutKey()):
+            self._layout()
+
+    def _layout(self):
+        """Layout the text, calculating the vertex locations, straight away.
+
+        Usually it's better to set `_needLayout` and let `_ensureLayout` lay
+        the text out when needed.
+        """
+        # (a textbox which fits its text is resized while being laid out, so
+        # nothing asked of it meanwhile should lay it out again)
+        self._layingOut = True
+        try:
+            self._layoutText()
+        finally:
+            self._layingOut = False
+
+    def _layoutText(self):
+        """Lay the text out (see `_layout`)."""
+        # values this layout depends on, stored once it's done
+        layoutKey = self._getLayoutKey()
 
         rgb = self._glyphColor
         font = self.glFont
@@ -825,20 +1191,40 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # then we convert them to the requested units for self._vertices
         # then they are converted back during rendering using standard BaseStim
         visible_text = self._text
-        vertices = np.zeros((len(visible_text) * 4, 2), dtype=np.float32)
         self._charIndices = np.zeros((len(visible_text)), dtype=int)
-        self._colors = np.zeros((len(visible_text) * 4, 4), dtype=np.double)
-        self._texcoords = np.zeros((len(visible_text) * 4, 2), dtype=np.double)
         self._glIndices = np.zeros((len(visible_text) * 4), dtype=int)
         self._renderChars = []
+        # the corners (x, y of each, flattened), texture coords (likewise) and
+        # line of each character, which are gathered in lists and made into
+        # arrays once they're all laid out (setting array slices for each
+        # character took most of the time), and characters with their own color
+        charVertices = []
+        charTexcoords = []
+        lineNs = []
+        customColors = []
+        # styles of each character (or None if there are none of a style)
+        styles = self._styles
+        italics = styles['italic'] if 'italic' in styles else None
+        bolds = styles['bold'] if 'bold' in styles else None
+        boldItalics = styles['bolditalic'] if 'bolditalic' in styles else None
+        colors = styles['color'] if 'color' in styles else None
+        # space added after every character (taken away if negative), the
+        # same whatever its width (see `letterSpacing`)
+        tracking = (self.letterSpacing - 1) * font.size / 2
+
+        def spacedWidth(advance):
+            """How far along the line a character of this advance takes the
+            next one (not back past where it starts)."""
+            return max(0, advance + tracking)
 
         # the following are used internally for layout
-        self._lineNs = np.zeros(len(visible_text), dtype=int)
         _lineBottoms = []
         self._lineLenChars = []  #
         _lineWidths = []  # width in stim units of each line
 
-        lineMax = self.contentBox._size.pix[0]
+        # a textbox which fits the width of its text only wraps at new lines
+        fitWidth, fitHeight = self.__dict__.get('_sizeFits', (False, False))
+        lineMax = np.inf if fitWidth else self.contentBox._size.pix[0]
         current = [0, 0 - font.ascender]
         fakeItalic = 0.0
         fakeBold = 0.0
@@ -852,141 +1238,206 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
             wordLen = 0
             charsThisLine = 0
-            wordsThisLine = 0
             lineN = 0
+            # values from the glyph for each character, got the first time the
+            # character comes up (glyphs don't change once they're fetched)
+            glyphValues = {}
+            # where along its line each character starts
+            penX = []
+            # how wide each character is, without letterSpacing (which is
+            # spacing between characters)
+            glyphWidths = []
+            # how far each character takes the next along, with letterSpacing
+            spacedWidths = []
+            # room needed for the hyphen after a broken word (its glyph, as
+            # nothing follows it)
+            hyphenWidth = font["-"].advance[0] if self.hyphenate else 0
 
             for i, charcode in enumerate(self._text):
-                printable = True  # unless we decide otherwise
                 # handle formatting codes
                 fakeItalic = 0.0
                 fakeBold = 0.0
-                if "italic" in self._styles and self._styles['italic'][i]:
+                if italics is not None and italics[i]:
                     fakeItalic = 0.1 * font.size
-                if "bold" in self._styles and self._styles['bold'][i]:
+                if bolds is not None and bolds[i]:
                     fakeBold = 0.3 * font.size
-                if "bolditalic" in self._styles and self._styles['bolditalic'][i]:
+                if boldItalics is not None and boldItalics[i]:
                     fakeItalic = 0.1 * font.size
                     fakeBold = 0.3 * font.size
 
                 # handle newline
-                if charcode == '\n':
-                    printable = False
+                printable = charcode != '\n'
 
+                values = glyphValues.get(charcode)
+                if values is None:
+                    if printable:
+                        glyph = font[charcode]
+                        if showWhiteSpace and charcode == " ":
+                            glyph = font[u"·"]
+                        elif charcode == " ":
+                            # glyph size of space is smaller than actual size, so use size of dot instead
+                            glyph.size = font[u"·"].size
+                    else:
+                        glyph = font[u"·"]
+                    u0, v0, u1, v1 = glyph.texcoords
+                    values = glyphValues[charcode] = (
+                        glyph.offset[0],
+                        glyph.offset[1],
+                        glyph.size[1],
+                        glyph.size[0] * alphaCorrection / 2,  # half width
+                        (u0, v0, u0, v1, u1, v1, u1, v0),
+                        glyph.advance[0],
+                        glyph.advance[1],
+                    )
+                offsetX, offsetY, height, halfWidth, texcoords, advanceX, advanceY = values
+
+                # Get top and bottom coords
+                yTop = current[1] + offsetY
+                yBot = yTop - height
                 # handle printable characters
                 if printable:
-                    glyph = font[charcode]
-                    if showWhiteSpace and charcode == " ":
-                        glyph = font[u"·"]
-                    elif charcode == " ":
-                        # glyph size of space is smaller than actual size, so use size of dot instead
-                        glyph.size = font[u"·"].size
-                    # Get top and bottom coords
-                    yTop = current[1] + glyph.offset[1]
-                    yBot = yTop - glyph.size[1]
                     # Get x mid point
-                    xMid = current[0] + glyph.offset[0] + glyph.size[0] * alphaCorrection / 2 + fakeBold / 2
+                    xMid = current[0] + offsetX + halfWidth + fakeBold / 2
                     # Get left and right corners from midpoint
-                    xBotL = xMid - glyph.size[0] * alphaCorrection / 2 - fakeItalic - fakeBold / 2
-                    xBotR = xMid + glyph.size[0] * alphaCorrection / 2 - fakeItalic + fakeBold / 2
-                    xTopL = xMid - glyph.size[0] * alphaCorrection / 2 - fakeBold / 2
-                    xTopR = xMid + glyph.size[0] * alphaCorrection / 2 + fakeBold / 2
-
-                    u0 = glyph.texcoords[0]
-                    v0 = glyph.texcoords[1]
-                    u1 = glyph.texcoords[2]
-                    v1 = glyph.texcoords[3]
+                    xBotL = xMid - halfWidth - fakeItalic - fakeBold / 2
+                    xBotR = xMid + halfWidth - fakeItalic + fakeBold / 2
+                    xTopL = xMid - halfWidth - fakeBold / 2
+                    xTopR = xMid + halfWidth + fakeBold / 2
                 else:
-                    glyph = font[u"·"]
-                    x = current[0] + glyph.offset[0]
-                    yTop = current[1] + glyph.offset[1]
-                    yBot = yTop - glyph.size[1]
+                    x = current[0] + offsetX
                     xBotL = x
                     xTopL = x
                     xBotR = x
                     xTopR = x
-                    u0 = glyph.texcoords[0]
-                    v0 = glyph.texcoords[1]
-                    u1 = glyph.texcoords[2]
-                    v1 = glyph.texcoords[3]
 
-                theseVertices = [[xTopL, yTop], [xBotL, yBot],
-                                 [xBotR, yBot], [xTopR, yTop]]
-                texcoords = [[u0, v0], [u0, v1],
-                             [u1, v1], [u1, v0]]
-
-                vertices[i * 4:i * 4 + 4] = theseVertices
-                self._texcoords[i * 4:i * 4 + 4] = texcoords
-                # handle character color
-                if "color" in self._styles and self._styles['color'][i] is not None:
-                    self._colors[i*4 : i*4+4, :4] = self._styles['color'][i] # set custom color
-                else:
-                    self._colors[i*4 : i*4+4, :4] = rgb # set default color
-                self._lineNs[i] = lineN
-                current[0] = current[0] + (glyph.advance[0] + fakeBold / 2) * self.letterSpacing
-                current[1] = current[1] + glyph.advance[1]
+                charVertices.extend((xTopL, yTop, xBotL, yBot,
+                                     xBotR, yBot, xTopR, yTop))
+                charTexcoords.extend(texcoords)
+                # handle character color (others get the default color)
+                if colors is not None and colors[i] is not None:
+                    customColors.append((i, colors[i]))  # set custom color
+                lineNs.append(lineN)
+                penX.append(current[0])
+                glyphWidths.append(advanceX + fakeBold / 2)
+                spacedWidths.append(spacedWidth(advanceX + fakeBold / 2))
+                current[0] = current[0] + spacedWidths[i]
+                current[1] = current[1] + advanceY
 
                 # are we wrapping the line?
                 if charcode == "\n":
                     # check if we have stored the top/bottom of the previous line yet
                     if lineN + 1 > len(_lineBottoms):
                         _lineBottoms.append(current[1])
-                    lineWPix = current[0]
                     current[0] = 0
                     current[1] -= font.height
                     lineN += 1
                     charsThisLine += 1
                     self._lineLenChars.append(charsThisLine)
-                    _lineWidths.append(lineWPix)
                     charsThisLine = 0
-                    wordsThisLine = 0
-                elif charcode in wordBreaks:
+                    # (the next word starts on the new line)
+                    wordLen = 0
+                elif charcode == " ":
                     wordLen = 0
                     charsThisLine += 1
-                    wordsThisLine += 1
                 elif printable:
+                    # (a "-" too: it's seen, so needs room on the line as the
+                    # rest of the word it ends does, as with uax14)
                     wordLen += 1
                     charsThisLine += 1
 
-                # end line with auto-wrap on space
-                if current[0] >= lineMax and wordLen > 0:
-                    # move the current word to next line
-                    lineBreakPt = vertices[(i - wordLen + 1) * 4, 0]
-                    if wordsThisLine <= 1:
-                        # if whole line is just 1 word, wrap regardless of presence of wordbreak
-                        wordLen = 0
-                        wordsThisLine += 1
-                        # add hyphen
+                # end line with auto-wrap on space (but not after the first
+                # character of a word alone on its line: it stays, as there's
+                # nothing to move or break, and the word goes on, or the next
+                # one goes to the next line, as after any other word), again
+                # while what's moved to the next line doesn't fit there either
+                # (where the character is seen to end being past lineMax:
+                # text reaching it fits, as does letterSpacing after it, and
+                # spaces aren't seen, so can go past it)
+                while (penX[i] + glyphWidths[i] > lineMax and wordLen > 0
+                        and not charsThisLine == wordLen == 1):
+                    wordStart = i - wordLen + 1
+                    if charsThisLine == wordLen:
+                        # if the word is all there is on this line, moving it
+                        # wouldn't help, so it's broken: as much of it as fits
+                        # with the hyphen after it stays, or its first
+                        # character if none does (so each line has some of it)
+                        keep = wordStart + 1
+                        for j in range(i, wordStart, -1):
+                            if penX[j] + hyphenWidth <= lineMax:
+                                keep = j
+                                break
+                        # the rest goes to the next line
+                        nMoved = i - keep + 1
+                        lineBreakPt = penX[keep]
+                        # add hyphen (drawn, but not part of the text)
                         if self.hyphenate:
-                            charsThisLine += 1
                             self._renderChars.append({
-                                "i": i,
-                                "current": (current[0], current[1]),
+                                "line": lineN,
+                                "current": (lineBreakPt, current[1]),
                                 "glyph": font["-"]
                             })
-                        # store linebreak point
-                        lineBreakPt = current[0]
-                    wordWidth = current[0] - lineBreakPt
-                    # shift all chars of the word left by wordStartX
-                    vertices[(i - wordLen + 1) * 4: (i + 1) * 4, 0] -= lineBreakPt
-                    vertices[(i - wordLen + 1) * 4: (i + 1) * 4, 1] -= font.height
-                    # update line values
-                    self._lineNs[i - wordLen + 1: i + 1] += 1
-                    self._lineLenChars.append(charsThisLine - wordLen)
-                    _lineWidths.append(lineBreakPt)
+                    else:
+                        # move the current word to next line, starting from
+                        # the start of the line as text on any line does (its
+                        # first glyph keeps the space it has to the left)
+                        nMoved = wordLen
+                        lineBreakPt = penX[wordStart]
+                    # shift the chars moving left by lineBreakPt (as float32
+                    # values, as they were when these were float32 arrays)
+                    start, end = (i - nMoved + 1) * 8, (i + 1) * 8
+                    word = np.array(
+                        charVertices[start:end], dtype=np.float32
+                    ).reshape((-1, 2))
+                    word[:, 0] -= lineBreakPt
+                    word[:, 1] -= font.height
+                    charVertices[start:end] = word.ravel().tolist()
+                    # update line values (pen positions added up from the
+                    # start of the line, as for text starting it, rather than
+                    # less lineBreakPt, so that where text reaches is the same
+                    # to the last bit, for telling whether it fits)
+                    penEnd = 0
+                    for j in range(i - nMoved + 1, i + 1):
+                        lineNs[j] += 1
+                        penX[j] = penEnd
+                        penEnd = penEnd + spacedWidths[j]
+                    self._lineLenChars.append(charsThisLine - nMoved)
+                    # (the line ended may have had no character added after
+                    # wrapping to it, so its top/bottom isn't stored yet)
+                    if lineN + 1 > len(_lineBottoms):
+                        _lineBottoms.append(current[1])
                     lineN += 1
                     # and set current to correct location
-                    current[0] = wordWidth
+                    current[0] = penEnd
                     current[1] -= font.height
-                    charsThisLine = wordLen
-                    wordsThisLine = 1
+                    # (what's moved is the start of the word on the next line)
+                    wordLen = nMoved
+                    charsThisLine = nMoved
+
+                # a "-" ends the word it's in (once it's on a line it fits
+                # on): what follows it starts a new one, which can go on the
+                # next line
+                if charcode == "-":
+                    wordLen = 0
 
                 # have we stored the top/bottom of this line yet
                 if lineN + 1 > len(_lineBottoms):
                     _lineBottoms.append(current[1])
 
             # add length of this (unfinished) line
-            _lineWidths.append(current[0])
             self._lineLenChars.append(charsThisLine)
+
+            # where each line's text is seen to end, for aligning it: after
+            # its last character other than spaces (and not letterSpacing
+            # after it, as no character follows), or its hyphen if a word's
+            # broken there (from where characters ended up, once moved)
+            lineEnds = [0] * len(self._lineLenChars)
+            for j, charcode in enumerate(self._text):
+                if not charcode.isspace():
+                    lineEnds[lineNs[j]] = penX[j] + glyphWidths[j]
+            for rend in self._renderChars:
+                lineEnds[rend['line']] = (
+                    rend['current'][0] + rend['glyph'].advance[0])
+            _lineWidths.extend(lineEnds)
 
         elif self._lineBreaking == 'uax14':
 
@@ -996,93 +1447,134 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
             lineN = 0
             charwidth_list = []
-            segwidth_list = []
+            # widths of characters without letterSpacing, which is spacing
+            # between them (so not seen after the last of a line)
+            glyphwidth_list = []
             y_advance_list = []
             vertices_list = []
             texcoords_list = []
+            # values from the glyph for each character, got the first time the
+            # character comes up (glyphs don't change once they're fetched)
+            glyphValues = {}
             # keep track of simple char index
             i = 0
-            # calculate width of each segments
+            # calculate width of each character
             for this_seg in range(len(text_seg)):
-
-                thisSegWidth = 0 # width of this segment
-
                 for charcode in text_seg[this_seg]:
-                    printable = True  # unless we decide otherwise
                     # handle formatting codes
                     fakeItalic = 0.0
                     fakeBold = 0.0
-                    if "italic" in self._styles and self._styles['italic'][i]:
+                    if italics is not None and italics[i]:
                         fakeItalic = 0.1 * font.size
-                    if "bold" in self._styles and self._styles['bold'][i]:
+                    if bolds is not None and bolds[i]:
                         fakeBold = 0.3 * font.size
-                    if "bolditalic" in self._styles and self._styles['bolditalic'][i]:
+                    if boldItalics is not None and boldItalics[i]:
                         fakeItalic = 0.1 * font.size
                         fakeBold = 0.3 * font.size
 
                     # handle newline
-                    if charcode == '\n':
-                        printable = False
+                    printable = charcode != '\n'
 
+                    values = glyphValues.get(charcode)
+                    if values is None:
+                        if printable:
+                            if showWhiteSpace and charcode == " ":
+                                glyph = font[u"·"]
+                            else:
+                                glyph = font[charcode]
+                        else:
+                            glyph = font[u"·"]
+                        u0, v0, u1, v1 = glyph.texcoords
+                        values = glyphValues[charcode] = (
+                            glyph.offset[0],
+                            glyph.offset[1],
+                            glyph.size[1],
+                            glyph.size[0] * alphaCorrection,  # width
+                            (u0, v0, u0, v1, u1, v1, u1, v0),
+                            glyph.advance[0],
+                            glyph.advance[1],
+                        )
+                    offsetX, offsetY, height, width, texcoords, advanceX, advanceY = values
+
+                    yTop = offsetY
+                    yBot = yTop - height
                     # handle printable characters
                     if printable:
-                        if showWhiteSpace and charcode == " ":
-                            glyph = font[u"·"]
-                        else:
-                            glyph = font[charcode]
-                        xBotL = glyph.offset[0] - fakeItalic - fakeBold / 2
-                        xTopL = glyph.offset[0] - fakeBold / 2
-                        yTop = glyph.offset[1]
-                        xBotR = xBotL + glyph.size[0] * alphaCorrection + fakeBold
-                        xTopR = xTopL + glyph.size[0] * alphaCorrection + fakeBold
-                        yBot = yTop - glyph.size[1]
-                        u0 = glyph.texcoords[0]
-                        v0 = glyph.texcoords[1]
-                        u1 = glyph.texcoords[2]
-                        v1 = glyph.texcoords[3]
+                        xBotL = offsetX - fakeItalic - fakeBold / 2
+                        xTopL = offsetX - fakeBold / 2
+                        xBotR = xBotL + width + fakeBold
+                        xTopR = xTopL + width + fakeBold
                     else:
-                        glyph = font[u"·"]
-                        x = glyph.offset[0]
-                        yTop = glyph.offset[1]
-                        yBot = yTop - glyph.size[1]
+                        x = offsetX
                         xBotL = x
                         xTopL = x
                         xBotR = x
                         xTopR = x
-                        u0 = glyph.texcoords[0]
-                        v0 = glyph.texcoords[1]
-                        u1 = glyph.texcoords[2]
-                        v1 = glyph.texcoords[3]
 
-                    # calculate width and update segment width
-                    w = glyph.advance[0] + fakeBold / 2
-                    thisSegWidth += w
+                    # calculate width (spaced out by letterSpacing, as with the
+                    # default line breaking)
+                    w = spacedWidth(advanceX + fakeBold / 2)
 
                     # keep vertices, texcoords, width and y_advance of this character
                     vertices_list.append([[xTopL, yTop], [xBotL, yBot],
                                           [xBotR, yBot], [xTopR, yTop]])
-                    texcoords_list.append([[u0, v0], [u0, v1],
-                                           [u1, v1], [u1, v0]])
+                    texcoords_list.append(texcoords)
                     charwidth_list.append(w)
-                    y_advance_list.append(glyph.advance[1])
+                    glyphwidth_list.append(advanceX + fakeBold / 2)
+                    y_advance_list.append(advanceY)
                     i += 1
-
-                # append width of this segment to the list
-                segwidth_list.append(thisSegWidth)
 
             # concatenate segments to build line
             lines = []
+            # room needed for the hyphen after a broken word (its glyph, as
+            # nothing follows it)
+            hyphenWidth = font["-"].advance[0] if self.hyphenate else 0
+            # whether each line ends part way through a word
+            wordBroken = []
+            # index (in the text) of the first character of text_seg[0]
+            segStart = 0
             while text_seg:
+                # a segment too wide for a line on its own is broken part way
+                # through, the rest of it starting the next line
+                seg = text_seg[0]
+                segSlice = slice(segStart, segStart + len(seg))
+                k = _overlongBreak(seg, charwidth_list[segSlice],
+                                   glyphwidth_list[segSlice], lineMax,
+                                   hyphenWidth)
+                if k is not None:
+                    lines.append(seg[:k])
+                    wordBroken.append(True)
+                    text_seg[0] = seg[k:]
+                    segStart += k
+                    continue
                 line_width = 0
+                segEnd = segStart  # index (in the text) after text_seg[i]
                 for i in range(len(text_seg)):
-                    # if this segment is \n, break line here.
-                    if text_seg[i][-1] == '\n':
-                        i+=1 # increment index to include \n to current line
+                    seg = text_seg[i]
+                    segEnd += len(seg)
+                    endsLine = seg[-1] == '\n'
+                    # how far this segment's characters are seen to go on the
+                    # line: spaces and a \n ending it aren't seen, so need no
+                    # room, nor does letterSpacing after a character (added
+                    # up a character at a time, as where they're drawn is, so
+                    # that it's the same to the last bit)
+                    inkEnd = 0
+                    penEnd = line_width
+                    seenEnd = segEnd - (len(seg) - len(seg.rstrip()))
+                    for c in range(segEnd - len(seg), segEnd):
+                        if c < seenEnd:
+                            inkEnd = max(inkEnd, penEnd + glyphwidth_list[c])
+                        penEnd = penEnd + charwidth_list[c]
+                    # break if that's past lineMax (the segment going on the
+                    # next line, even one ending in \n), text reaching it
+                    # fitting, as with the default line breaking
+                    if lineMax < inkEnd:
                         break
                     # concatenate next segment
-                    line_width += segwidth_list[i]
-                    # break if line_width is greater than lineMax
-                    if lineMax < line_width:
+                    line_width = penEnd
+                    # if this segment ends in \n, break line after it
+                    if endsLine:
+                        i += 1  # increment index to include \n to current line
                         break
                 else:
                     # if for sentence finished without break, all segments 
@@ -1090,13 +1582,20 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     i = len(text_seg)
                 p = max(1, i)
                 # concatenate segments and remove from segment list
-                lines.append("".join(text_seg[:p]))
-                del text_seg[:p], segwidth_list[:p] #, avoid[:p]
+                line = "".join(text_seg[:p])
+                lines.append(line)
+                wordBroken.append(False)
+                segStart += len(line)
+                del text_seg[:p]
 
             # build lines
             i = 0 # index of the current character
             if lines:
-                for line in lines:
+                for line, broken in zip(lines, wordBroken):
+                    # where the line's text is seen to end, for aligning it:
+                    # after its last character other than spaces (and not
+                    # letterSpacing after it, as no character follows)
+                    lineEnd = 0
                     for c in line:
                         theseVertices = vertices_list[i]
                         #update vertices
@@ -1105,18 +1604,19 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                             theseVertices[j][1] += current[1]
                         texcoords = texcoords_list[i]
 
-                        vertices[i * 4:i * 4 + 4] = theseVertices
-                        self._texcoords[i * 4:i * 4 + 4] = texcoords
-                        # handle character color
-                        if "color" in self._styles and self._styles['color'][i] is not None:
-                            self._colors[i*4 : i*4+4, :4] = self._styles['color'][i] # set custom color
-                        else:
-                            self._colors[i*4 : i*4+4, :4] = rgb # set default color
-                        self._lineNs[i] = lineN
+                        for corner in theseVertices:
+                            charVertices.extend(corner)
+                        charTexcoords.extend(texcoords)
+                        # handle character color (others get the default color)
+                        if colors is not None and colors[i] is not None:
+                            customColors.append((i, colors[i]))  # set custom color
+                        lineNs.append(lineN)
 
+                        if not c.isspace():
+                            lineEnd = current[0] + glyphwidth_list[i]
                         current[0] = current[0] + charwidth_list[i]
                         current[1] = current[1] + y_advance_list[i]
-                        
+
                         # have we stored the top/bottom of this line yet
                         if lineN + 1 > len(_lineBottoms):
                             _lineBottoms.append(current[1])
@@ -1124,13 +1624,23 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                         # next chacactor
                         i += 1
 
+                    # a word broken part way through is hyphenated with a
+                    # character which is drawn but isn't part of the text
+                    if broken and self.hyphenate:
+                        self._renderChars.append({
+                            "line": lineN,
+                            "current": (current[0], current[1]),
+                            "glyph": font["-"]
+                        })
+                        # (which is seen at the end of the line)
+                        lineEnd = current[0] + font["-"].advance[0]
+
                     # prepare for next line
                     current[0] = 0
                     current[1] -= font.height
-                    
-                    lineBreakPt = vertices[(i-1) * 4, 0]
+
                     self._lineLenChars.append(len(line))
-                    _lineWidths.append(lineBreakPt)
+                    _lineWidths.append(lineEnd)
 
                     # need not increase lineN when the last line doesn't end with '\n'
                     if lineN < len(lines)-1 or line[-1] == '\n' :
@@ -1139,16 +1649,37 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             raise ValueError("Unknown lineBreaking option ({}) is"
                 "specified.".format(self._lineBreaking))
 
-        # Add render-only characters
+        # make arrays of the values gathered for each character
+        nVerts = len(visible_text) * 4
+        vertices = np.array(
+            charVertices, dtype=np.float32).reshape((nVerts, 2))
+        self._texcoords = np.array(
+            charTexcoords, dtype=np.double).reshape((nVerts, 2))
+        charColors = np.empty((len(visible_text), 4), dtype=np.double)
+        charColors[:] = rgb
+        for i, color in customColors:
+            charColors[i] = color
+        self._colors = np.repeat(charColors, 4, axis=0)
+        self._lineNs = np.array(lineNs, dtype=int)
+
+        # Add render-only characters, after all of the text's, so that the
+        # text's characters keep their indices (e.g. for the caret)
         for rend in self._renderChars:
             vertices = self._addRenderOnlyChar(
-                i=rend['i'],
                 x=rend['current'][0],
                 y=rend['current'][1],
                 vertices=vertices,
                 glyph=rend['glyph'],
                 alphaCorrection=alphaCorrection
             )
+
+        # a textbox which fits its text takes the size of its text (in the
+        # dimensions it fits), which the text is then aligned in
+        if fitWidth or fitHeight:
+            lastLine = min(_lineBottoms) if len(_lineBottoms) else current[1]
+            textSize = (max(_lineWidths, default=0), -(lastLine + font.descender))
+            if self._fitToText(textSize):
+                layoutKey = self._getLayoutKey()
 
         # Apply vertical alignment
         if self.alignment[1] in ("bottom", "center"):
@@ -1175,8 +1706,11 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             if self.alignment[0] == "center":
                 # Calculate adjust value per line
                 lineAdjustX = (self.contentBox._size.pix[0] - np.array(_lineWidths)) / 2
-            # Get adjust value per vertex
-            adjustX = lineAdjustX[np.repeat(self._lineNs, 4)]
+            # Get adjust value per vertex (render-only characters are last)
+            charLines = np.concatenate([
+                self._lineNs, [rend['line'] for rend in self._renderChars]
+            ]).astype(int)
+            adjustX = lineAdjustX[np.repeat(charLines, 4)]
             # Adjust vertices
             vertices[:, 0] = vertices[:, 0] + adjustX
 
@@ -1185,21 +1719,53 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # apply orientation
         self.vertices = (vertices * self.contentBox._size.pix).dot(self._rotationMatrix) / self.contentBox._size.pix
 
-        if len(_lineBottoms):
-            if self.flipVert:
-                self._lineBottoms = min(self.contentBox._vertices.pix[:, 1]) - np.array(_lineBottoms)
-            else:
-                self._lineBottoms = max(self.contentBox._vertices.pix[:, 1]) + np.array(_lineBottoms)
-            self._lineWidths = min(self.contentBox._vertices.pix[:, 0]) + np.array(_lineWidths)
-        else:
-            self._lineBottoms = np.array(_lineBottoms)
-            self._lineWidths = np.array(_lineWidths)
+        # store lines relative to the content box, so they move with it (see
+        # `_lineBottoms` and `_lineWidths`)
+        self._lineBottomsRel = np.array(_lineBottoms)
+        self._lineWidthsRel = np.array(_lineWidths)
 
-        # if we had to add more glyphs to make possible then 
+        # if we had to add more glyphs to make possible then
         if self.glFont._dirty:
             self.glFont.upload()
             self.glFont._dirty = False
         self._needVertexUpdate = True
+        self._glyphBufferStale = True  # (new texture coordinates and colors)
+        self._layoutKey = layoutKey
+        self._needLayout = False
+
+    @property
+    def _lineBottoms(self):
+        """Bottom of each line of text, in 'pix' (`np.ndarray`).
+
+        These are stored relative to the top of the content box, and converted
+        each time so they're correct wherever the textbox has since moved (or
+        scrolled) to.
+        """
+        self._ensureLayout()
+        rel = self._lineBottomsRel
+        if not len(rel):
+            return rel.copy()
+        ys = self.contentBox._vertices.pix[:, 1]
+        if self.flipVert:
+            return ys.min() - rel
+
+        return ys.max() + rel
+
+    @property
+    def _lineWidths(self):
+        """Right edge of each line of text, in 'pix' (`np.ndarray`), or each
+        line's width if there are no lines yet (e.g. there's no text).
+
+        These are stored relative to the left of the content box, and converted
+        each time so they're correct wherever the textbox has since moved (or
+        scrolled) to.
+        """
+        self._ensureLayout()
+        rel = self._lineWidthsRel
+        if not len(self._lineBottomsRel):
+            return rel.copy()
+
+        return self.contentBox._vertices.pix[:, 0].min() + rel
 
     @attributeSetter
     def ori(self, value):
@@ -1209,11 +1775,16 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         BaseVisualStim.ori.func(self, value)
         # set on all boxes
         self.box.ori = value
-        self.boundingBox.ori = value
         self.contentBox.ori = value
-        # trigger layout if value has changed
+        if hasattr(self, "_placeholder"):
+            self._placeholder.ori = value
         if lastOri != value:
-            self._layout()
+            # the content box is offset from the anchor in the rotated frame,
+            # so place it again (see `pos`)
+            if hasattr(self, "_pos"):
+                self.pos = self.pos
+            # and the text needs laying out again
+            self._needLayout = True
 
     def _setShader(self):
         """Select and compile the shader program to render the glyphs with.
@@ -1275,6 +1846,16 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             cache[key] = shaders.Shader(
                 shaders.vertSimple,
                 fragShader)
+            # the glyph atlas is always on texture unit 0, and a program keeps
+            # its uniforms' values, so this needn't be set each draw
+            if win is None or win.USE_LEGACY_GL:
+                cache[key].bind()
+                cache[key].setInt('texture', 0)
+                cache[key].unbind()
+            else:
+                gt.useProgram(cache[key].handle)
+                gt.setUniformSampler2D(cache[key].handle, b'uTexture', 0)
+                gt.useProgram(None)
 
         self.shader = cache[key]
         self._shaderKey = key
@@ -1289,9 +1870,69 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
         return self.shader
 
+    def _bindGlyphBuffer(self):
+        """Bind the buffer holding the glyphs' vertices, texture coordinates
+        and colors (laid out as `_GLYPH_ATTRIBS` describes) as the
+        `GL_ARRAY_BUFFER`, first filling it if any of them have changed since
+        it was last filled.
+
+        Static text keeps the same glyphs from one draw to the next, so keeping
+        them on the graphics card saves sending them every draw. The buffer is
+        made in the current OpenGL context the first time it's needed. Windows
+        share OpenGL objects with all the others of their backend (the font
+        atlas texture the glyphs are drawn from is shared by them too), so the
+        one buffer serves whichever window the textbox is drawn to.
+
+        Returns
+        -------
+        int
+            The number of vertices in the buffer (four per glyph).
+
+        """
+        if self._glyphBuffer is None:
+            self._glyphBuffer = gl.GLuint()
+            gl.glGenBuffers(1, ctypes.byref(self._glyphBuffer))
+            self._glyphBufferStale = True
+        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, self._glyphBuffer)
+
+        if self._glyphBufferStale:
+            # drawn one texel bigger all round than laid out, so that glyphs
+            # off the pixel grid aren't cut off (see `_padGlyphQuads`)
+            atlas = self.glFont.atlas
+            verts, texcoords = _padGlyphQuads(
+                self.verticesPix, self._texcoords, (atlas.width, atlas.height))
+            data = np.empty((len(verts), 8), dtype=np.float32)
+            data[:, 0:2] = verts
+            data[:, 2:4] = texcoords
+            data[:, 4:8] = self._colors
+            gl.glBufferData(
+                gl.GL_ARRAY_BUFFER, data.nbytes, data.ctypes.data,
+                gl.GL_STATIC_DRAW)
+            self._glyphBufferCount = len(data)
+            self._glyphBufferStale = False
+
+        return self._glyphBufferCount
+
+    def __del__(self):
+        """Delete the buffer of glyphs from the graphics card (see
+        `_bindGlyphBuffer`), as it would otherwise outlive the textbox.
+        """
+        buffer = self.__dict__.get('_glyphBuffer')
+        if buffer is None:
+            return
+        try:
+            # the garbage collector may be running on any thread, so it's
+            # deleted on the one with the window's OpenGL context
+            callOnGLThread(
+                self.__dict__.get('win'), _deleteGlyphBuffer, buffer)
+        except (ImportError, ModuleNotFoundError, TypeError, AttributeError,
+                gl.GLException):
+            pass  # has probably been garbage-collected already
+
     def _drawLegacyGL(self):
         """Legacy draw routine for older GL versions.
         """
+        self._selectWindow(self.win)
         gl.glPushMatrix()
         self.win.setScale('pix')
 
@@ -1300,28 +1941,27 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         gl.glEnable(gl.GL_TEXTURE_2D)
         gl.glDisable(gl.GL_DEPTH_TEST)
 
-        gl.glEnableClientState(gl.GL_VERTEX_ARRAY)
-        gl.glEnableClientState(gl.GL_COLOR_ARRAY)
-        gl.glEnableClientState(gl.GL_TEXTURE_COORD_ARRAY)
-        gl.glEnableClientState(gl.GL_VERTEX_ARRAY)
+        nVerts = self._bindGlyphBuffer()
+        if nVerts:
+            gl.glEnableClientState(gl.GL_VERTEX_ARRAY)
+            gl.glEnableClientState(gl.GL_COLOR_ARRAY)
+            gl.glEnableClientState(gl.GL_TEXTURE_COORD_ARRAY)
 
-        gl.glVertexPointer(2, gl.GL_DOUBLE, 0, self.verticesPix.ctypes)
-        gl.glColorPointer(4, gl.GL_DOUBLE, 0, self._colors.ctypes)
-        gl.glTexCoordPointer(2, gl.GL_DOUBLE, 0, self._texcoords.ctypes)
+            # (offsets into the buffer bound above, see `_GLYPH_ATTRIBS`)
+            gl.glVertexPointer(2, gl.GL_FLOAT, _GLYPH_STRIDE, 0)
+            gl.glTexCoordPointer(2, gl.GL_FLOAT, _GLYPH_STRIDE, 2 * 4)
+            gl.glColorPointer(4, gl.GL_FLOAT, _GLYPH_STRIDE, 4 * 4)
 
-        self.shader.bind()
-        self.shader.setInt('texture', 0)
-        self.shader.setFloat('pixel', [1.0 / 512, 1.0 / 512])
-        nVerts = (len(self._text) + len(self._renderChars)) * 4
+            self.shader.bind()  # (its sampler is set to unit 0 by `_setShader`)
+            gl.glDrawArrays(gl.GL_QUADS, 0, nVerts)
+            self.shader.unbind()
 
-        gl.glDrawArrays(gl.GL_QUADS, 0, nVerts)
-        self.shader.unbind()
-
-        # removed the colors and font texture
-        gl.glDisableClientState(gl.GL_COLOR_ARRAY)
-        gl.glDisableClientState(gl.GL_TEXTURE_COORD_ARRAY)
-        gl.glDisableVertexAttribArray(1)
-        gl.glDisableClientState(gl.GL_VERTEX_ARRAY)
+            # removed the colors and font texture
+            gl.glDisableClientState(gl.GL_COLOR_ARRAY)
+            gl.glDisableClientState(gl.GL_TEXTURE_COORD_ARRAY)
+            gl.glDisableVertexAttribArray(1)
+            gl.glDisableClientState(gl.GL_VERTEX_ARRAY)
+        gl.glBindBuffer(gl.GL_ARRAY_BUFFER, 0)
 
         gl.glActiveTexture(gl.GL_TEXTURE0)
         gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
@@ -1334,17 +1974,22 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
     def draw(self):
         """Draw the text to the back buffer"""
+        if self._editable:
+            # so the window knows it's on screen (to be clicked or tabbed to)
+            self.win._drawnEditable(self)
+        self._ensureLayout()
+        palette = self.palette
         # Border width
-        self.box.setLineWidth(self.palette['lineWidth']) # Use 1 as base if border width is none
-        # Border colour
-        self.box.setLineColor(self.palette['lineColor'], colorSpace='rgb')
-        # Background
-        self.box.setFillColor(self.palette['fillColor'], colorSpace='rgb')
+        self.box.setLineWidth(palette['lineWidth']) # Use 1 as base if border width is none
+        # Border colour and background, given to the box as they are rather
+        # than copied, so it keeps their cached renders between draws (and
+        # they're drawn with this textbox's contrast)
+        self.box.borderColor = palette['lineColor']
+        self.box.fillColor = palette['fillColor']
 
         # Inherit win
         self.box.win = self.win
         self.contentBox.win = self.win
-        self.boundingBox.win = self.win
 
         if self._needVertexUpdate:
             #print("Updating vertices...")
@@ -1357,29 +2002,36 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self.contentBox.draw()
             self.boundingBox.draw()
 
-        tightH = self.boundingBox._size.pix[1]
-        areaH = self.contentBox._size.pix[1]
-        if self.overflow in ("scroll",) and tightH > areaH:
-            # Draw scrollbar
-            self.scrollbar.draw()
-            # Scroll
-            if self._alignY == "top":
-                # Top aligned means scroll between 1 and 0, and no adjust for line height
-                adjMulti = (-self.scrollbar.markerPos + 1) / 2
-                adjAdd = -self.glFont.descender
-            elif self._alignY == "bottom":
-                # Top aligned means scroll between -1 and 0, and adjust for line height
-                adjMulti = (-self.scrollbar.markerPos - 1) / 2
-                adjAdd = -self.glFont.descender
-            else:
-                # Center aligned means scroll between -0.5 and 0.5, and 50% adjust for line height
-                adjMulti = -self.scrollbar.markerPos / 2
-                adjAdd = 0
-            self.contentBox._pos.pix = self._pos.pix + (
-                0,
-                (tightH - areaH) * adjMulti + adjAdd
-            )
-            self._needVertexUpdate = True
+        if self.container is not None or self.scrollbar is not None:
+            self._placeOverflow()
+
+        if self.overflow in ("scroll",):
+            tightH = self._tightSize.pix[1]
+            areaH = self.contentBox._size.pix[1]
+            offset = 0
+            if tightH > areaH:
+                # Draw scrollbar
+                self.scrollbar.draw()
+                # Scroll
+                if self._alignY == "top":
+                    # Top aligned means scroll between 1 and 0, and no adjust for line height
+                    adjMulti = (-self.scrollbar.markerPos + 1) / 2
+                    adjAdd = -self.glFont.descender
+                elif self._alignY == "bottom":
+                    # Top aligned means scroll between -1 and 0, and adjust for line height
+                    adjMulti = (-self.scrollbar.markerPos - 1) / 2
+                    adjAdd = -self.glFont.descender
+                else:
+                    # Center aligned means scroll between -0.5 and 0.5, and 50% adjust for line height
+                    adjMulti = -self.scrollbar.markerPos / 2
+                    adjAdd = 0
+                offset = (tightH - areaH) * adjMulti + adjAdd
+            # move the content box from where it rests, along the text's own
+            # vertical axis (and back to rest once the text fits)
+            scrolled = self._contentRestPix + np.dot((0, offset), self._rotationMatrix)
+            if not np.array_equal(self.contentBox._pos.pix, scrolled):
+                self.contentBox._pos.pix = scrolled
+                self._needVertexUpdate = True
 
         if self.overflow in ("hidden", "scroll"):
             # Activate aperture
@@ -1402,27 +2054,39 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             gl.glEnable(gl.GL_TEXTURE_2D)
             gl.glDisable(gl.GL_DEPTH_TEST)
 
+            # (its sampler is set to unit 0 by `_setShader`, and its uniforms
+            # are looked up once, see `Window._getUniformLocation`)
             prog = self.shader.handle
             gt.useProgram(prog)
-            gt.setUniformSampler2D(prog, b'uTexture', 0)
-            gt.setUniformValue(prog, b'uColor', self._glyphColor)
+            gt.setUniformValue(
+                prog,
+                self.win._getUniformLocation(prog, b'uColor'),
+                self._glyphColor)
             gt.setUniformMatrix(
-                prog, 
-                b'uModelViewMatrix', 
+                prog,
+                self.win._getUniformLocation(prog, b'uModelViewMatrix'),
                 self.win._getPixViewMatrix(),
                 transpose=True)
             gt.setUniformMatrix(
-                prog, 
-                b'uProjectionMatrix', 
+                prog,
+                self.win._getUniformLocation(prog, b'uProjectionMatrix'),
                 self.win._projectionMatrix,
                 transpose=True)
 
-            gt.drawClientArrays({
-                'gl_Vertex': self.verticesPix,
-                'gl_Color': self._colors,
-                'gl_MultiTexCoord0': self._texcoords}, 
-                'GL_QUADS')
-        
+            # (the attribute pointers are those of no vertex array object)
+            gl.glBindVertexArray(0)
+            nVerts = self._bindGlyphBuffer()
+            if nVerts:
+                for attrib, size, offset in _GLYPH_ATTRIBS:
+                    gl.glEnableVertexAttribArray(attrib)
+                    gl.glVertexAttribPointer(
+                        attrib, size, gl.GL_FLOAT, gl.GL_FALSE,
+                        _GLYPH_STRIDE, offset)
+                gl.glDrawArrays(gl.GL_QUADS, 0, nVerts)
+                for attrib, _, _ in _GLYPH_ATTRIBS:
+                    gl.glDisableVertexAttribArray(attrib)
+            gl.glBindBuffer(gl.GL_ARRAY_BUFFER, 0)
+
             gt.useProgram(None)
 
             gl.glActiveTexture(gl.GL_TEXTURE0)
@@ -1434,10 +2098,41 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
         # Draw placeholder if blank
         if self.editable and len(self.text) == 0:
-            self._placeholder.draw()
+            self._getPlaceholder().draw()
 
         if self.container is not None:
             self.container.disable()
+
+    def _placeOverflow(self):
+        """Put the aperture which clips overflowing text on the content box,
+        and the scrollbar just past the box's right side, both in the box's
+        (rotated) frame and turned with it, if the box has changed since they
+        were last placed.
+        """
+        rest = self._contentRestPix
+        boxSize = np.array(self._size.pix, float)
+        contentSize = np.array(self.contentBox._size.pix, float)
+        key = (tuple(rest), tuple(boxSize), tuple(contentSize), self.ori)
+        if key == self._overflowKey:
+            return
+        self._overflowKey = key
+        if self.container is not None:
+            aperture = self.container
+            # each setter redraws the aperture's mask unless told not to, so
+            # tell the first two not to
+            aperture._needReset = False
+            aperture.pos = layout.Position(rest, units='pix', win=self.win)
+            aperture._needReset = False
+            aperture.size = layout.Size(contentSize, units='pix', win=self.win)
+            aperture.ori = self.ori
+            # (redrawing the mask turns it on, but it's only wanted for the text)
+            aperture.disable()
+        if self.scrollbar is not None:
+            offset = np.dot((boxSize[0] * 1.05 / 2, 0), self._rotationMatrix)
+            self.scrollbar.place(
+                pos=layout.Position(rest + offset, units='pix', win=self.win),
+                size=layout.Size((boxSize[0] * 0.05, boxSize[1] / 1.2), units='pix', win=self.win),
+                ori=self.ori)
 
     def reset(self):
         """Resets the TextBox2 to hold **whatever it was given on initialisation**"""
@@ -1472,6 +2167,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         See Coder demos: shapeContains.py
         """
         if tight:
+            # (`boundingBox` is brought up to date with any changes first)
             return self.boundingBox.contains(x, y, units)
         else:
             return self.box.contains(x, y, units)
@@ -1494,23 +2190,24 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         See coder demo, shapeContains.py
         """
         if tight:
+            # (`boundingBox` is brought up to date with any changes first)
             return self.boundingBox.overlaps(polygon)
         else:
             return self.box.overlaps(polygon)
 
-    def _addRenderOnlyChar(self, i, x, y, vertices, glyph, alphaCorrection=1):
+    def _addRenderOnlyChar(self, x, y, vertices, glyph, alphaCorrection=1):
         """
-        Add a character at index i which is drawn but not actually part of the text
+        Add a character which is drawn but not actually part of the text (e.g.
+        a hyphen where a word is broken), after the characters of the text so
+        that theirs are still found by their index in the text
         """
-        i4 = i * 4
         # Get coordinates of glyph texture
         self._texcoords = np.vstack([
-            self._texcoords[:i4],
+            self._texcoords,
             [glyph.texcoords[0], glyph.texcoords[1]],
             [glyph.texcoords[0], glyph.texcoords[3]],
             [glyph.texcoords[2], glyph.texcoords[3]],
             [glyph.texcoords[2], glyph.texcoords[1]],
-            self._texcoords[i4:]
         ])
         # Get coords of box corners
         top = y + glyph.offset[1]
@@ -1519,35 +2216,53 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         left = mid - glyph.size[0] * alphaCorrection / 2
         right = mid + glyph.size[0] * alphaCorrection / 2
         vertices = np.vstack([
-            vertices[:i4],
+            vertices,
             [left, top],
             [left, bot],
             [right, bot],
             [right, top],
-            vertices[i4:]
         ])
         # Make same colour as other text
         self._colors = np.vstack([
-            self._colors[:i4],
+            self._colors,
             self._glyphColor,
             self._glyphColor,
             self._glyphColor,
             self._glyphColor,
-            self._colors[i4:]
-        ])
-        # Extend line numbers array
-        self._lineNs = np.hstack([
-            self._lineNs[:i],
-            self._lineNs[i-1],
-            self._lineNs[i:]
         ])
 
         return vertices
+
+    @property
+    def boundingBox(self):
+        """A :class:`~psychopy.visual.Rect` wrapped tightly around the text
+        (in 'pix' units, and turned with it), up to date with any changes.
+        Only drawn in debug mode.
+        """
+        self._ensureLayout()
+        if self._needVertexUpdate:
+            self._updateVertices()
+        if '_boundingBox' not in self.__dict__:
+            # made the first time it's asked for, as most textboxes never need it
+            self._boundingBox = Rect(
+                self.win,
+                units='pix', pos=(0, 0), size=(0, 0),
+                colorSpace=self.colorSpace, lineColor='blue', fillColor=None,
+                lineWidth=1, opacity=int(debug),
+                autoLog=False
+            )
+        box = self._boundingBox
+        box.win = self.win
+        box.size = self._tightSize.pix
+        box.pos = self._tightPos.pix
+        box.ori = self._tightOri
+        return box
 
     def _updateVertices(self):
         """Sets Stim.verticesPix and ._borderPix from pos, size, ori,
         flipVert, flipHoriz
         """
+        self._ensureLayout()
         # check whether stimulus needs flipping in either direction
         flip = np.array([1, 1])
         if hasattr(self, 'flipHoriz') and self.flipHoriz:
@@ -1555,25 +2270,36 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         if hasattr(self, 'flipVert') and self.flipVert:
             flip[1] = -1  # True=(-1), False->(+1)
 
-        self.__dict__['verticesPix'] = self._vertices.pix
+        verts = self._vertices.pix
+        self.__dict__['verticesPix'] = verts
+        self._glyphBufferStale = True
 
-        # tight bounding box
-        if hasattr(self._vertices, self.units) and self.vertices.shape[0] >= 1:
-            verts = self._vertices.pix
-            L = verts[:, 0].min()
-            R = verts[:, 0].max()
-            B = verts[:, 1].min()
-            T = verts[:, 1].max()
-            tightW = R-L
-            Xmid = (R+L)/2
-            tightH = T-B
-            Ymid = (T+B)/2
-            # for the tight box anchor offset is included in vertex calcs
-            self.boundingBox.size = tightW, tightH
-            self.boundingBox.pos = self.pos + (Xmid, Ymid)
+        # tight bounding box, around the glyphs in the text's own frame so that
+        # it turns with the text (see `boundingBox`)
+        if len(verts):
+            if self.ori % 360 == 0:
+                lo, hi = verts.min(axis=0), verts.max(axis=0)
+                mid = (lo + hi) / 2
+                tightOri = self.ori
+            else:
+                # glyphs are drawn at (laid out).dot(rotation) * flip + centre
+                # (see `_layout` and `layout.Vertices.getas`), so undo that
+                glyphFlip = self._vertices._flip[0]
+                rot = self._rotationMatrix
+                centre = self._vertices.pos.pix + np.multiply(
+                    self._vertices.anchorAdjust, self._vertices.size.pix)
+                own = ((verts - centre) * glyphFlip).dot(rot.T)
+                lo, hi = own.min(axis=0), own.max(axis=0)
+                mid = ((lo + hi) / 2).dot(rot) * glyphFlip + centre
+                # flipping one axis turns the text the other way
+                tightOri = -self.ori if glyphFlip[0] * glyphFlip[1] < 0 else self.ori
+            self._tightSize.pix = hi - lo
+            self._tightPos.pix = mid
+            self._tightOri = tightOri
         else:
-            self.boundingBox.size = 0, 0
-            self.boundingBox.pos = self.pos
+            self._tightSize.pix = (0, 0)
+            self._tightPos.pix = self._pos.pix
+            self._tightOri = self.ori
         # box (larger than bounding box) needs anchor offest adding
         self.box.pos = self.pos
         self.box.size = self.size  # this might have changed from _requested
@@ -1645,8 +2371,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         """
         px, py = pos[0] * 2.0, pos[1] * 2.0   # why x2?
 
-        # read verticies in blocks of 4
-        for i in range(0, len(self.vertices), 4):
+        # read verticies in blocks of 4 (only the text's characters, which come
+        # before any which are only drawn, such as hyphens)
+        for i in range(0, len(self._text) * 4, 4):
             # get the four corners of the character
             charVertices = self.vertices[i:i + 4]
             
@@ -1686,10 +2413,14 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     @hasFocus.setter
     def hasFocus(self, focus):
         if focus is False and self.hasFocus:
-            # If focus is being set to False, tell window to 
+            # If focus is being set to False, tell window to
             # give focus to next editable.
             if self.win:
                 self.win.nextEditable()
+                # if there's no other to give it to, focus comes back to
+                # this one, so take it away from all of them
+                if self.win.currentEditable is self:
+                    self.win.currentEditable = None
         elif focus is True and self.hasFocus is False:
             # If focus is being set True, set textbox instance to be
             # window.currentEditable.
@@ -1743,6 +2474,76 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         Set text to display when textbox is editable and has no content.
         """
         self.placeholder = value
+
+    def _getPlaceholder(self):
+        """The box which shows the placeholder text, made the first time it's
+        needed: most text boxes are never both editable and empty, and making
+        one costs about as much as making the text box itself."""
+        if '_placeholder' not in self.__dict__:
+            self._placeholder = PlaceholderText(self, self.placeholder)
+        else:
+            # settings which aren't passed on to it when they're set
+            self._placeholder.follow(self)
+        return self._placeholder
+
+    def _placeholderSize(self):
+        """The size of the box showing the placeholder text: the content
+        box's, with None in the dimensions this textbox fits its text in, so
+        the placeholder fits its own text likewise."""
+        size = list(getattr(self.contentBox._size, self.contentBox.units))
+        for i, fits in enumerate(self.__dict__.get('_sizeFits', (False, False))):
+            if fits:
+                size[i] = None
+        return size
+
+    @staticmethod
+    def _noneDims(value):
+        """Which dimensions of a size are given as None, i.e. fit the text
+        (a size of None as a whole is the default size, which doesn't)."""
+        if isinstance(value, (list, tuple)) or (
+                isinstance(value, np.ndarray) and value.dtype == object):
+            if len(value) == 2:
+                return tuple(v is None for v in value)
+        return (False, False)
+
+    def _fitToText(self, textSize):
+        """Size the textbox to fit its text (plus padding), in the dimensions
+        given as None, keeping it at its anchor point. An empty editable
+        textbox fits its placeholder text instead.
+
+        Parameters
+        ----------
+        textSize : tuple
+            Width (of the widest line) and height of the text, in pix.
+
+        Returns
+        -------
+        bool
+            Whether the size changed.
+        """
+        fits = self._sizeFits
+        # (read as set, as this can be laid out before it's been set)
+        placeholder = self.__dict__.get('placeholder')
+        if not self._text and self.__dict__.get('_editable') and placeholder:
+            placeholder = self._getPlaceholder()
+            placeholder._ensureLayout()
+            textSize = placeholder.contentBox._size.pix
+        contentSize = np.array(self.contentBox._size.pix, float)
+        for i in range(2):
+            if fits[i]:
+                # (at least a pixel, as the text is laid out relative to it)
+                contentSize[i] = max(float(textSize[i]), 1.0)
+        if np.array_equal(contentSize, self.contentBox._size.pix):
+            return False
+        self._size = layout.Size(
+            contentSize + 2 * np.array(self._padding.pix, float), units='pix',
+            win=self.win)
+        self.box.size = self._size
+        self.contentBox.size = layout.Size(contentSize, units='pix', win=self.win)
+        if hasattr(self, "_placeholder"):
+            self._placeholder.size = self._placeholderSize()
+        self._placeContent()
+        return True
 
 
 class Caret(ColorMixin):
@@ -1859,6 +2660,7 @@ class Caret(ColorMixin):
     @property
     def row(self):
         """What row is caret on?"""
+        self.textbox._ensureLayout()
         # Check that index is with range of all character indices
         if len(self.textbox._lineNs) == 0:  # no chars at all
             return 0
@@ -1866,8 +2668,8 @@ class Caret(ColorMixin):
             self.index = len(self.textbox._lineNs)
         # Get line of index
         if self.index >= len(self.textbox._lineNs):
-            if len(self.textbox._lineBottoms) - 1 > self.textbox._lineNs[-1]:
-                return len(self.textbox._lineBottoms) - 1
+            if len(self.textbox._lineBottomsRel) - 1 > self.textbox._lineNs[-1]:
+                return len(self.textbox._lineBottomsRel) - 1
             return self.textbox._lineNs[-1]
         else:
             return self.textbox._lineNs[self.index]
@@ -1875,6 +2677,7 @@ class Caret(ColorMixin):
     @row.setter
     def row(self, value):
         """Use line to index conversion to set index according to row value"""
+        self.textbox._ensureLayout()
         # Figure out how many characters into previous row the cursor was
         charsIn = self.char
         nRows = len(self.textbox._lineLenChars)
@@ -1898,6 +2701,7 @@ class Caret(ColorMixin):
     @property
     def char(self):
         """What character within current line is caret on?"""
+        self.textbox._ensureLayout()
         # Check that index is with range of all character indices
         self.index = min(self.index, len(self.textbox._lineNs))
         self.index = max(self.index, 0)
@@ -1906,6 +2710,7 @@ class Caret(ColorMixin):
     @char.setter
     def char(self, value):
         """Set character within row"""
+        self.textbox._ensureLayout()
         # If setting char to less than 0, move to last char on previous line
         row = self.row
         if value < 0:
@@ -1934,6 +2739,7 @@ class Caret(ColorMixin):
     @property
     def vertices(self):
         textbox = self.textbox
+        textbox._ensureLayout()
         # check we have a caret index
         if self.index is None or self.index > len(textbox._text):
             self.index = len(textbox._text)
@@ -1958,8 +2764,8 @@ class Caret(ColorMixin):
         else:
             # Otherwise, get caret position from character vertices
             if self.index >= len(textbox._lineNs):
-                if len(textbox._lineBottoms) - 1 > textbox._lineNs[-1]:
-                    x = textbox._lineWidths[len(textbox._lineBottoms) - 1]
+                if len(textbox._lineBottomsRel) - 1 > textbox._lineNs[-1]:
+                    x = textbox._lineWidths[len(textbox._lineBottomsRel) - 1]
                 else:
                     # If the caret is after the last char, position it to the right
                     chrVerts = textbox._vertices.pix[range((ii-1) * 4, (ii-1) * 4 + 4)]
@@ -2008,11 +2814,6 @@ class Styling:
         self.adjustments = []
         # maps indices in visible text to styles
         self.indices = []
-        # initialise arabic reshaper     
-        self.arabicReshaper = ArabicReshaper(configuration={
-            'delete_harakat': False,  # if present, retain any diacritics
-            'shift_harakat_position': False  # shift by 1 to be compatible with the bidi algorithm
-        })
         # do we need arabic or bidi transformation?
         self.needsBidi = languageStyle.lower() in ("rtl", "arabic")
         self.needsArabic = languageStyle.lower() == "arabic"
@@ -2063,7 +2864,13 @@ class Styling:
                 self.escapes = [
                     r"<(?!(?:\/|b|i|span)).+?>(?P<content>.*?)<\/.+?>"  
                 ]
-            
+
+    @property
+    def arabicReshaper(self):
+        """Reshaper used to transform arabic text (`ArabicReshaper`). This is
+        shared by all `Styling` objects and built the first time it's needed.
+        """
+        return _getArabicReshaper()
 
     def raw2visible(self, index):
         """
@@ -2125,7 +2932,7 @@ class Styling:
         # start with raw text
         visibleText = transformedText = self.text
         # reshape text using bidi
-        if self.needsArabic and hasattr(self, "arabicReshaper"):
+        if self.needsArabic:
             visibleText = transformedText = self.arabicReshaper.reshape(transformedText)
         if self.needsBidi:
             visibleText = transformedText = bidi.get_display(transformedText)
@@ -2254,20 +3061,29 @@ class PlaceholderText(TextBox2):
     def __init__(self, parent, text):
         # Should only ever be called from a textbox, make sure parent is a textbox
         assert isinstance(parent, TextBox2), "Parent of PlaceholderText object must be of type visual.TextBox2"
+        # colour settings, which `follow` compares against the parent's
+        self._followedColor = self._parentColor(parent)
         # Create textbox sdfs df
         TextBox2.__init__(
             self, parent.win, text,
-            font=parent.font, bold=parent.bold, italic=parent.italic,
+            # the parent's font as it is, so it's at the same size, bold,
+            # italic and line spacing (and the same if it was given ready-made)
+            font=parent.glFont,
             units=parent.contentBox.units, anchor=parent.contentBox.anchor,
-            pos=parent.contentBox.pos,  size=parent.contentBox.size,
+            pos=parent.contentBox.pos,  size=parent._placeholderSize(),
+            ori=parent.ori,
             letterHeight=parent.letterHeight,
-            color=parent.color, colorSpace=parent.colorSpace,
+            # the parent's colour as rgb, as its `color` has its contrast
+            # applied, which would then be applied again
+            color=self._followedColor[0], colorSpace='rgb',
+            contrast=parent.contrast,
             fillColor=None,
             borderColor=None,
-            opacity=0.5,
-            lineSpacing=parent.lineSpacing,
+            opacity=self._followedColor[1],
             padding=0,  # gap between box and text
             alignment=parent.alignment,
+            letterSpacing=parent.letterSpacing,
+            hyphenate=parent.hyphenate,
             flipHoriz=parent.flipHoriz,
             flipVert=parent.flipVert,
             languageStyle=parent.languageStyle,
@@ -2276,4 +3092,42 @@ class PlaceholderText(TextBox2):
             lineBreaking=parent._lineBreaking,
             autoLog=False, autoDraw=False
         )
+
+    @staticmethod
+    def _parentColor(parent):
+        """The parent's text colour (as rgb), the opacity to show placeholder
+        text at (half the parent's) and the parent's contrast."""
+        opacity = parent.opacity
+        if opacity is None:
+            opacity = 1
+        return (tuple(np.ravel(parent._foreColor.rgb)), 0.5 * opacity,
+                parent.contrast)
+
+    def follow(self, parent):
+        """Take on any of the parent's settings which have changed since this
+        was made or last followed them, other than those its setters pass on
+        as they're set (position, size, units, orientation, letter height,
+        alignment, language style and the text).
+
+        Parameters
+        ----------
+        parent : TextBox2
+            The text box this shows the placeholder text of.
+        """
+        # font (which has the parent's size, bold, italic and line spacing)
+        if self.glFont is not parent.glFont:
+            self.font = parent.glFont
+        # colour
+        color = self._parentColor(parent)
+        if color != self._followedColor:
+            self._followedColor = color
+            self.color = color[0]
+            self.contrast = color[2]
+            self.opacity = color[1]
+        # layout
+        for name in ('flipHoriz', 'flipVert', 'overflow', 'letterSpacing',
+                     'hyphenate'):
+            value = getattr(parent, name)
+            if getattr(self, name) != value:
+                setattr(self, name, value)
 
