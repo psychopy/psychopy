@@ -1161,3 +1161,103 @@ def test_psychtoolboxDriftMeasuredAfreshForNewStream():
     assert device._clockDrift == 0.0
     assert device._streamTimeOffset == 0.0
 
+
+# --- sounddevice stream latency ---
+#
+# With WASAPI, 'low' latency (a 22 ms buffer) dropped 8-20 ms of audio every
+# few minutes without saying so; 0.05 s (60 ms) dropped none. The extra room
+# doesn't hold samples up, so blocks are still timed by the latency a 'low'
+# stream has: using the bigger stream's put them 38 ms early.
+
+LOW_LATENCY = 0.022  # as PortAudio gave a 'low' WASAPI stream
+
+
+def _openSoundDeviceDevice(monkeypatch, hostAPIName="Windows WASAPI", probeFails=False,
+                           **kwargs):
+    """Make a sounddevice backend device on stand-in streams, and get the
+    streams it opened."""
+    import sounddevice
+    from psychopy.hardware.microphone.microphone_soundevice import \
+        SoundDeviceMicrophoneDevice
+    from psychopy.sound.audiodevice import AudioDeviceInfo
+
+    streams = []
+
+    class _InputStream:
+        def __init__(self, **settings):
+            if probeFails and settings['latency'] == 'low' and 'callback' not in settings:
+                raise RuntimeError("device busy")
+            self.settings = settings
+            # as WASAPI gave: the request plus a 10 ms period, 22 ms at least
+            requested = settings['latency']
+            self.latency = LOW_LATENCY if isinstance(requested, str) else \
+                max(LOW_LATENCY, requested + 0.010)
+            self.active = self.closed = False
+            streams.append(self)
+
+        def start(self):
+            self.active = True
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(sounddevice, "InputStream", _InputStream)
+    device = SoundDeviceMicrophoneDevice(
+        index=AudioDeviceInfo(
+            deviceIndex=3, deviceName="testMicrophone", hostAPIName=hostAPIName,
+            inputChannels=1),
+        **kwargs)
+
+    return device, streams
+
+
+def test_soundDeviceStreamLatencyDefaultWASAPI(monkeypatch):
+    device, streams = _openSoundDeviceDevice(monkeypatch)
+    probe, stream = streams
+
+    assert stream.settings['latency'] == 0.05 and stream.active
+    # a 'low' stream was opened (not started) just to ask its latency, before
+    # the stream, which may have the device to itself
+    assert probe.settings['latency'] == 'low'
+    assert probe.closed and not probe.active
+    assert device._inputLatency == LOW_LATENCY
+
+
+def test_soundDeviceStreamLatencyDefaultElsewhere(monkeypatch):
+    """With other host APIs, a higher latency may hold samples up, which
+    hasn't been measured, so they get 'low'."""
+    device, streams = _openSoundDeviceDevice(monkeypatch, hostAPIName="Core Audio")
+
+    assert [s.settings['latency'] for s in streams] == ['low']
+    assert device._inputLatency == LOW_LATENCY
+
+
+@pytest.mark.parametrize("latency, expectedStreams", [
+    ('low', ['low']),
+    (0.1, ['low', 0.1]),
+])
+def test_soundDeviceStreamLatencySet(monkeypatch, latency, expectedStreams):
+    device, streams = _openSoundDeviceDevice(monkeypatch, streamLatency=latency)
+
+    assert [s.settings['latency'] for s in streams] == expectedStreams
+    assert device._inputLatency == LOW_LATENCY
+
+
+def test_soundDeviceInputLatencyWithoutProbe(monkeypatch):
+    """If a 'low' stream can't be opened to ask, the stream's own latency is
+    used."""
+    device, streams = _openSoundDeviceDevice(monkeypatch, probeFails=True)
+
+    assert [s.settings['latency'] for s in streams] == [0.05]
+    assert device._inputLatency == pytest.approx(0.06)
+
+
+def test_psychtoolboxAcceptsStreamLatency():
+    """A device profile which sets `streamLatency` for the sounddevice backend
+    works with the Psychtoolbox one too, which doesn't use it."""
+    import inspect
+    from psychopy.hardware.microphone.microphone_psychtoolbox import \
+        PsychtoolboxMicrophoneDevice
+
+    assert 'streamLatency' in inspect.signature(
+        PsychtoolboxMicrophoneDevice.__init__).parameters

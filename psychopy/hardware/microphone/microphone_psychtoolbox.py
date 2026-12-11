@@ -100,6 +100,10 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         `poll()` manually to update the recording buffer. This should be less than 
         the `streamBufferSecs` parameter to ensure that the buffer does not 
         overflow. By default, polling occurs every 0.1 seconds.
+    streamLatency : float, str or None
+        Not used by this backend, whose latency is set by `exclusive`. Accepted
+        so that a device profile which sets it for the `sounddevice` backend
+        works with this one too.
 
     Examples
     --------
@@ -157,6 +161,7 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
             exclusive=False,
             audioRunMode=1,
             pollingInterval=0.1,
+            streamLatency=None,
             # legacy
             audioLatencyMode=None,
         ):

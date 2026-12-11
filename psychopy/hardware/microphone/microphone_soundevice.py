@@ -32,6 +32,20 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
     audio library is selected. Users usually do not create instances of this
     class themselves.
 
+    Parameters
+    ----------
+    streamLatency : float, str or None
+        Input latency to ask PortAudio for, in seconds, or one of its names
+        for it ('low' or 'high'). This sets how much audio the stream can hold
+        while waiting to hand it over, so how long it can be held up without
+        dropping samples. With WASAPI, 'low' (a 22 ms buffer, measured) dropped
+        8-20 ms of audio every few minutes, without reporting it, while 0.05 s
+        (60 ms) dropped none, and samples arrived no later with it: WASAPI
+        hands them over as they come in, however much room there is. So
+        `None`, the default, asks for 0.05 s with WASAPI. With other host APIs
+        a higher latency may hold samples back longer, which hasn't been
+        measured, so `None` asks for 'low' with them.
+
     """
     # Block times are worked out by counting samples, from when the stream's
     # timestamps put the first of them (see `_getBlockStartTime`). That is
@@ -56,6 +70,7 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
             policyWhenFull='warn',
             exclusive=False,
             audioRunMode=1,
+            streamLatency=None,
             # legacy
             audioLatencyMode=None
         ):
@@ -170,18 +185,19 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         logging.debug('Set stream sample rate to {} Hz'.format(
             self._sampleRateHz))
 
-        # Latency to ask PortAudio for. This is not the same thing as
-        # Psychtoolbox's `audioLatencyMode`, which is an enum: `sounddevice`
-        # wants either one of its own names or a number of seconds, and passing
-        # the mode number through means asking for one or two *seconds* of
-        # input latency. PsychoPy wants samples as promptly as the device can
-        # give them, so ask for the low-latency setting either way.
+        # Latency to ask PortAudio for (see `streamLatency` in the class
+        # docstring). This is not the same thing as Psychtoolbox's
+        # `audioLatencyMode`, which is an enum: `sounddevice` wants either one
+        # of its own names or a number of seconds, and passing the mode number
+        # through means asking for one or two *seconds* of input latency.
         self._audioLatencyMode = 2 if exclusive else 1
-        self._streamLatency = 'low'
+        if streamLatency is None:
+            streamLatency = 0.05 if 'WASAPI' in str(self._device.hostAPIName) else 'low'
+        self._streamLatency = streamLatency
         logging.debug(
             'Set audio latency mode to {}, requesting {!r} stream '
             'latency'.format(self._audioLatencyMode, self._streamLatency))
-        # input latency of the open stream in seconds, as PortAudio estimates it
+        # how long after being captured samples arrive, see `_getInputLatency`
         self._inputLatency = 0.0
         # for counting samples to timestamp blocks, see `_getBlockStartTime`
         self._resetBlockClock()
@@ -254,8 +270,8 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         others give 0. A block can only reach the callback after its last
         sample was captured, so when the reported time says otherwise it's
         estimated instead, from when the callback was called, the stream's
-        input latency and the length of the block (about 8 ms later than
-        Psychtoolbox's timestamps, on the same measure).
+        input latency (see `_getInputLatency`) and the length of the block
+        (about 8 ms later than Psychtoolbox's timestamps, on the same measure).
 
         Parameters
         ----------
@@ -443,6 +459,9 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
                 _translate(msg),
                 deviceClass=SoundDeviceMicrophoneDevice) from None
 
+        # before the stream is open, which may have the device to itself
+        self._inputLatency = self._getInputLatency(sd)
+
         # open a stream for this device
         try:
             self._stream = sd.InputStream(
@@ -459,13 +478,56 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
             raise AudioStreamError(
                 "An error occurred while opening the microphone stream. See logs for details."
             ) from e
-        # input latency PortAudio estimates for the stream, used to timestamp blocks when its
-        # own timestamps can't be (see `_getBlockStartTime`)
-        self._inputLatency = float(self._stream.latency)
+        if self._inputLatency is None:
+            self._inputLatency = float(self._stream.latency)
         # a new stream's samples are counted from its first block
         self._resetBlockClock()
 
         self._stream.start()
+
+    def _getInputLatency(self, sd):
+        """Get how long after being captured samples arrive from the stream,
+        as far as PortAudio can say, which is used to timestamp blocks when the
+        stream's own timestamps can't be (see `_estimateBlockStartTime`).
+
+        That's the latency PortAudio gives a stream with its lowest latency,
+        'low'. A stream asked for more latency (see `streamLatency`) gives more,
+        but that's room to hold samples, which with WASAPI doesn't hold them up:
+        the time from capture to callback was the same with 22 and 60 ms, as
+        measured against Psychtoolbox's timestamps for the same samples. So a
+        stream with 'low' latency is opened here to ask, unless this one is.
+
+        Parameters
+        ----------
+        sd : module
+            The `sounddevice` module.
+
+        Returns
+        -------
+        float or None
+            Latency in seconds, or `None` to use the open stream's.
+        """
+        if self._streamLatency == 'low':
+            return None
+
+        try:
+            probe = sd.InputStream(
+                samplerate=self._sampleRateHz,
+                channels=self._channels,
+                device=self._device.deviceIndex,
+                latency='low',
+                dtype='float32',
+            )
+        except Exception as err:
+            logging.debug(
+                "Couldn't open a low latency stream to find the input latency, "
+                "using the stream's own: {}".format(err))
+            return None
+
+        try:
+            return float(probe.latency)
+        finally:
+            probe.close()
 
     def close(self):
         """Close the stream for this microphone device.
