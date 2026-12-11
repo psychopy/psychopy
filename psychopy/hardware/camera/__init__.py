@@ -76,6 +76,7 @@ from psychopy.hardware import DeviceManager, BaseDevice
 from psychopy.sound.audioclip import AudioClip
 from psychopy.sound.microphone import Microphone
 from psychopy.hardware.microphone import MicrophoneDevice
+from psychopy.hardware.microphone._base import BaseMicrophoneDevice
 import psychopy.logging as logging
 import psychopy.clock as clock
 
@@ -6089,8 +6090,11 @@ class Camera:
         # takes in, so both tracks end at the same moment.
         self._tRecordingStopRequested = self._absVideoRecStopTime
 
-        # stop audio recording if we have a microphone
-        if self.hasMic:
+        # Microphones which stream into their clients' buffers stop adding to
+        # ours at the stop time set above, and are left running: stopping one
+        # would cut off the samples still on their way to us, and any other
+        # client of the device. Others record device-side, so are told to stop.
+        if self.hasMic and not self._micStreamsToClients():
             # the microphone calls its scheduled stop time `stopTime`
             self.mic.stop(stopTime=self._absVideoRecStopTime)
 
@@ -6230,11 +6234,13 @@ class Camera:
         """Whether the microphone has actually started capturing samples.
 
         Microphone backends split into two camps and report this differently.
-        Backends such as `ptb` record on the device itself and say so through
-        `isRecording`/`isStarted`. Backends such as `sounddevice` keep one
-        always-running stream and write samples into the buffers of the clients
-        bound to it, so the device never reports itself as recording at all and
-        the only honest signal is that samples have started arriving here.
+        Some record on the device itself and say so through
+        `isRecording`/`isStarted`. The built-in ones (`BaseMicrophoneDevice`
+        subclasses) keep one always-running stream and write samples into the
+        buffers of the clients bound to it. `ptb` reports its stream as started
+        while it runs, but `sounddevice` never reports itself as recording at
+        all, so for it the only honest signal is that samples have started
+        arriving here.
 
         Returns
         -------
@@ -6254,6 +6260,37 @@ class Camera:
         # samples having reached us as the signal that audio is running
         return self._nRecordedFrames > 0
 
+    def _micStreamsToClients(self):
+        """Whether the microphone streams samples into the buffers of the
+        clients bound to it, this camera among them, rather than recording
+        device-side (`bool`). See `_isAudioRecording()`.
+        """
+        return isinstance(self.mic, BaseMicrophoneDevice)
+
+    def _waitForAudioTail(self, timeout=0.5):
+        """Wait for the microphone to deliver the samples captured up to the
+        requested stop time.
+
+        Samples reach this camera some time after they are captured, so the
+        last of them are still on their way when the recording stops. Reading
+        the buffer straight away would cut the end off the audio track.
+
+        Parameters
+        ----------
+        timeout : float
+            Longest to wait in seconds, once the stop time has passed.
+
+        """
+        tStop = self._tRecordingStopRequested
+        if not self._micStreamsToClients() or tStop is None or \
+                not np.isfinite(tStop):
+            return
+
+        if not self.mic.waitForSamples(tStop, timeout=timeout):
+            logging.warning(
+                "The microphone did not deliver all the audio up to the end of "
+                "the recording, so the audio track may be cut short.")
+
     def _getRecordedAudio(self):
         """Get the audio captured during the last recording.
 
@@ -6270,6 +6307,9 @@ class Camera:
         """
         if self.mic is None:
             return None
+
+        # make sure the end of the recording has arrived before using it
+        self._waitForAudioTail()
 
         # Backends which stream into their clients' buffers have left the
         # samples with us, so those are the recording.

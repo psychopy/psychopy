@@ -4,6 +4,8 @@ These run without a microphone: `Microphone` only works out when a recording
 should start, in its device's timebase, and leaves it to the device to start
 recording then. So the device is stood in for, and the clocks are frozen.
 """
+import threading
+import time
 import types
 
 import numpy as np
@@ -152,6 +154,8 @@ def _makeSoundDeviceDevice():
     device._opening = device._closing = False
     device._rtBuffer = None
     device._inputLatency = INPUT_LATENCY
+    device._absLastBlockEndTime = float('-inf')
+    device._stream = types.SimpleNamespace(active=True)
 
     def giveBlock(samples, tBlock):
         # as a host API which timestamps blocks properly would: the block
@@ -174,15 +178,31 @@ def _makePsychtoolboxDevice():
     device._opening = device._closing = False
     device._possiblyAsleep = False
     device._rtBuffer = None
+    device._absLastBlockEndTime = float('-inf')
+    device._isStarted = True
+    device._pollingLock = threading.Lock()
     pending = []
-    # `get_audio_data()` gives the samples, the position of the first in the
-    # recording (in samples), overflow and the time the recording started
+
+    def getAudioData():
+        # `get_audio_data()` gives the samples, the position of the first in
+        # the recording (in samples), overflow and the time the recording
+        # started, with no samples if none have been captured since last time
+        if pending:
+            return pending.pop(0)
+        return np.zeros((0, 1), dtype=np.float32), 0, 0, 0.0
+
     device._stream = types.SimpleNamespace(
-        _closed=False, get_audio_data=lambda: pending.pop(0))
+        _closed=False, get_audio_data=getAudioData)
+
+    def queueBlock(samples, tBlock):
+        """Leave a block in the stream, for the next poll to pick up."""
+        pending.append((samples, round(tBlock * SAMPLE_RATE), 0, 0.0))
 
     def giveBlock(samples, tBlock):
-        pending.append((samples, round(tBlock * SAMPLE_RATE), 0, 0.0))
+        queueBlock(samples, tBlock)
         device.poll()
+
+    giveBlock.queueBlock = queueBlock
 
     return device, giveBlock
 
@@ -395,3 +415,259 @@ def test_recordingWithWASAPITimestamps(tmp_path, soundDeviceDevice):
     finally:
         mic.clear()
         DeviceManager.devices.pop(DEVICE_NAME, None)
+
+
+# --- Waiting for the end of a recording ---
+#
+# Samples reach a client some time after they're captured, so when a recording
+# stops the last of them are still on their way. `waitForSamples()` holds on
+# until they've arrived. The Camera relies on this: it used to stop the device
+# instead, which cut the tail off its audio (and, with Psychtoolbox, left the
+# stream stopped, so the next recording got no audio at all).
+
+def _queueBlocks(device, giveBlock, t0, n=1):
+    """Leave `n` blocks from `t0` in a Psychtoolbox stand-in's stream, as
+    captured but not yet polled."""
+    for i in range(n):
+        tBlock = t0 + i * BLOCK / SAMPLE_RATE
+        giveBlock.queueBlock(_blockSamples(tBlock), tBlock)
+
+
+def test_waitForSamplesWhenAlreadyDelivered(backendMic):
+    mic, device, feed = backendMic.mic, backendMic.device, backendMic.feed
+
+    mic.record(stopTime=0.150)
+    feed(DEVICE_NOW, n=2)
+
+    assert device.waitForSamples(mic._tRecordingStopRequested, timeout=0.0)
+    assert _recordedTimes(mic) == _msRange(0, 150)
+
+
+def test_waitForSamplesPollsPsychtoolboxTail():
+    """The end of a recording still in the Psychtoolbox stream is polled out
+    of it, rather than waiting on the polling thread."""
+    device, giveBlock = _makePsychtoolboxDevice()
+    device._sampleRateHz = SAMPLE_RATE
+    device._clients = []
+    device._getTime = lambda: DEVICE_NOW
+    client = _ClientStandIn(DEVICE_NOW, DEVICE_NOW + 0.150)
+    device.bind(client)
+
+    giveBlock(_blockSamples(DEVICE_NOW), DEVICE_NOW)
+    _queueBlocks(device, giveBlock, DEVICE_NOW + 0.1)
+
+    assert device.waitForSamples(client._tRecordingStopRequested, timeout=0.5)
+    assert client.recordedTimes() == _msRange(0, 150)
+
+
+def test_waitForSamplesWaitsForSoundDeviceCallback():
+    """The end of a recording arrives from the sounddevice stream callback, on
+    another thread, while waiting."""
+    device, giveBlock = _makeSoundDeviceDevice()
+    device._sampleRateHz = SAMPLE_RATE
+    device._clients = []
+    device._getTime = lambda: DEVICE_NOW
+    client = _ClientStandIn(DEVICE_NOW, DEVICE_NOW + 0.150)
+    device.bind(client)
+
+    giveBlock(_blockSamples(DEVICE_NOW), DEVICE_NOW)
+    tLast = DEVICE_NOW + 0.1
+    callback = threading.Timer(
+        0.05, giveBlock, args=(_blockSamples(tLast), tLast))
+    callback.start()
+    try:
+        assert device.waitForSamples(
+            client._tRecordingStopRequested, timeout=2.0)
+    finally:
+        callback.join()
+
+    assert client.recordedTimes() == _msRange(0, 150)
+
+
+def test_waitForSamplesTimesOut(backendMic):
+    """A stream which delivers nothing doesn't hold things up past the
+    timeout."""
+    device = backendMic.device
+
+    tStart = time.monotonic()
+    assert not device.waitForSamples(DEVICE_NOW - 1.0, timeout=0.05)
+    assert time.monotonic() - tStart < 1.0
+
+
+def test_waitForSamplesFromStoppedStream(backendMic):
+    """A stream which isn't running won't deliver anything, so isn't waited
+    on."""
+    device = backendMic.device
+    if backendMic.backend == "sounddevice":
+        device._stream.active = False
+    else:
+        device._isStarted = False
+
+    tStart = time.monotonic()
+    assert not device.waitForSamples(DEVICE_NOW - 1.0, timeout=5.0)
+    assert time.monotonic() - tStart < 1.0
+
+
+class _ClientStandIn:
+    """Stands in for a client bound to a device (e.g. a Camera), holding the
+    attributes devices write recordings into."""
+
+    def __init__(self, tStart, tStop):
+        self._tRecordingStartRequested = tStart
+        self._tRecordingStopRequested = tStop
+        self._recordingBuffer = []
+        self._nRecordedFrames = 0
+        self._isRecording = False
+
+    def recordedTimes(self):
+        samples = np.concatenate(self._recordingBuffer)[:, 0]
+        return (np.round(samples * TIME_SCALE) + TIME_OFFSET).astype(int).tolist()
+
+
+# --- Restarting a stopped Psychtoolbox stream ---
+
+def _makeStoppablePsychtoolboxDevice(active):
+    """A Psychtoolbox device whose (open) stream is stopped, or running if
+    `active`, counting the times it is started."""
+    from psychopy.hardware.microphone.microphone_psychtoolbox import \
+        PsychtoolboxMicrophoneDevice
+
+    device = PsychtoolboxMicrophoneDevice.__new__(PsychtoolboxMicrophoneDevice)
+    device._device = types.SimpleNamespace(deviceIndex=0)
+    device._isStarted = False
+    device._pollingInterval = None
+    device._absRecStartTime = -1.0
+    starts = []
+
+    def start(**kwargs):
+        starts.append(kwargs)
+        return DEVICE_NOW
+
+    device._stream = types.SimpleNamespace(
+        _closed=False, status={'Active': int(active)}, start=start)
+
+    return device, starts
+
+
+def test_startRestartsStoppedStream():
+    """`start()` used to leave a stream `stop()` had stopped as it was, since
+    it was still open, so nothing more was captured."""
+    device, starts = _makeStoppablePsychtoolboxDevice(active=False)
+
+    assert device.start() == DEVICE_NOW
+    assert len(starts) == 1
+    assert device.isStarted
+
+
+def test_stopThenStartRestartsStream():
+    """`stop()` then `start()` leaves the stream running. Psychtoolbox reports
+    a stream it is stopping in the background as still active, so `stop()`
+    has to wait for it to stop, or `start()` takes it for running."""
+    device, giveBlock = _makePsychtoolboxDevice()
+    device._sampleRateHz = SAMPLE_RATE
+    device._clients = []
+    device._device = types.SimpleNamespace(deviceIndex=0)
+    device._pollingTimerThread = None
+    device._pollingInterval = None
+    stream = device._stream
+    stream.status = {'Active': 1}
+
+    def stop(block_until_stopped=1, **kwargs):
+        # only a blocking stop is over by the time it returns
+        stream.status = {'Active': 0 if block_until_stopped else 1}
+        return 0.0, 0.0, 0, 0.0
+
+    def start(**kwargs):
+        stream.status = {'Active': 1}
+        return DEVICE_NOW
+
+    stream.stop, stream.start = stop, start
+
+    device.stop()
+    assert not device.isStarted
+    device.start()
+    assert device.isStarted
+
+
+def test_startLeavesRunningStreamAlone():
+    """A stream which is already running (started by another device object
+    sharing it) isn't started again."""
+    device, starts = _makeStoppablePsychtoolboxDevice(active=True)
+
+    device.start()
+    assert starts == []
+
+
+# --- The Camera as a client of a microphone ---
+
+def _makeCameraClient(mic, tStart, tStop):
+    """A Camera with nothing opened, recording from `tStart` to `tStop` on
+    `mic`, bound to it if it streams to its clients."""
+    from psychopy.hardware.camera import Camera
+
+    cam = Camera.__new__(Camera)
+    cam.mic = mic
+    cam._tRecordingStartRequested = tStart
+    cam._tRecordingStopRequested = tStop
+    cam._recordingBuffer = []
+    cam._nRecordedFrames = 0
+    cam._startRecOffset = 0
+    if hasattr(mic, 'bind'):
+        mic.bind(cam)
+
+    return cam
+
+
+def test_cameraAudioHasTheEndOfTheRecording():
+    """The Camera's audio track runs to the stop time, although the last of
+    it was still in the stream when the recording stopped."""
+    device, giveBlock = _makePsychtoolboxDevice()
+    device._sampleRateHz = SAMPLE_RATE
+    device._clients = []
+    device._getTime = lambda: DEVICE_NOW
+    cam = _makeCameraClient(device, DEVICE_NOW, DEVICE_NOW + 0.150)
+
+    giveBlock(_blockSamples(DEVICE_NOW), DEVICE_NOW)
+    _queueBlocks(device, giveBlock, DEVICE_NOW + 0.1)
+
+    audio = cam._getRecordedAudio()
+    times = (np.round(audio.samples[:, 0] * TIME_SCALE) + TIME_OFFSET)
+    assert times.astype(int).tolist() == _msRange(0, 150)
+
+
+@pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
+def test_cameraStopLeavesStreamingMicRunning(backend):
+    """Stopping the Camera leaves a microphone which streams to its clients
+    running: it stops adding to the Camera's buffer at the stop time anyway,
+    and stopping it would cut off samples on their way, and other clients."""
+    if backend == "sounddevice":
+        device, _ = _makeSoundDeviceDevice()
+    else:
+        device, _ = _makePsychtoolboxDevice()
+    device._clients = []
+    stops = []
+    device.stop = lambda *args, **kwargs: stops.append(kwargs)
+
+    cam = _makeCameraClient(device, DEVICE_NOW, None)
+    cam._getTime = lambda: DEVICE_NOW
+    cam._whenToLocalTime = lambda when: DEVICE_NOW + 1.0
+
+    cam.stop(when=CLOCK_NOW + 1.0)
+
+    assert stops == []
+    assert cam._tRecordingStopRequested == DEVICE_NOW + 1.0
+
+
+def test_cameraStopStopsOtherMics():
+    """A microphone which records device-side is still told when to stop."""
+    stops = []
+    mic = types.SimpleNamespace(
+        stop=lambda *args, **kwargs: stops.append(kwargs))
+
+    cam = _makeCameraClient(mic, DEVICE_NOW, None)
+    cam._getTime = lambda: DEVICE_NOW
+    cam._whenToLocalTime = lambda when: DEVICE_NOW + 1.0
+
+    cam.stop(when=CLOCK_NOW + 1.0)
+
+    assert stops == [{'stopTime': DEVICE_NOW + 1.0}]

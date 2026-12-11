@@ -800,7 +800,49 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
 
         """
         self.open()
+        # `open()` leaves an open stream as it is, so one stopped by `stop()`
+        # has to be started again here
+        if not self._isStarted and not self._streamIsActive():
+            self._startStream()
+
         return self._absRecStartTime
+
+    def _streamIsActive(self):
+        """Whether the stream is open and capturing, whichever device object
+        started it (`bool`)."""
+        if self._stream is None or self._stream._closed:
+            return False
+
+        return bool(self._stream.status.get('Active', 0))
+
+    def _startStream(self):
+        """Start the stream capturing samples, and the polling thread which
+        hands them over.
+        """
+        # reset timer for possibly asleep
+        self._possiblyAsleep = False
+        # reset the recording buffer
+        self._recordingBuffer = []
+        self._totalSamples = 0
+        self._recPositionSecs = 0.0
+
+        # start the stream and take audio samples
+        self._absRecStartTime = self._stream.start(
+            repetitions=0,
+            when=0,
+            wait_for_start=0,
+            stop_time=None)
+
+        # recording has begun or is scheduled to do so
+        self._isStarted = True
+
+        # polling, this thread calls the `poll` method at regular intervals
+        if self._pollingInterval is not None:
+            self._setupAutoPolling()
+
+        logging.debug(
+            'Scheduled start of audio capture for device #{} at t={}.'.format(
+                self._device.deviceIndex, self._absRecStartTime))
 
     def record(self, when=None, waitForStart=0, stopTime=None):
         """Start an audio recording (alias of `.start()`).
@@ -866,8 +908,11 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         # poll remaining samples, if any
         _ = self._pollWithLock()
 
+        # A stream left stopping in the background still reports itself as
+        # active for a while, so `start()` straight afterwards would take it
+        # for running and not start it again.
         startTime, endPositionSecs, xruns, estStopTime = self._stream.stop(
-            block_until_stopped=0,
+            block_until_stopped=int(bool(blockUntilStopped)),
             stopTime=None)
 
         self._isStarted = False
@@ -923,6 +968,7 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
                 f"MicrophoneDevice object."
             )
             self._stream = PsychtoolboxMicrophoneDevice._streams[self._device.deviceIndex]
+            self._opening = False
             return
         
         # if no open streams, make one
@@ -956,34 +1002,8 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
 
         if self._stream is None:
             raise AudioStreamError("Stream not ready.")
-        
-        # reset timer for possibly asleep
-        self._possiblyAsleep = False
-        # reset the recording buffer
-        self._recordingBuffer = []
-        self._totalSamples = 0
-        self._recPositionSecs = 0.0
 
-        # reset warnings
-        # self._warnedRecBufferFull = False
-
-        # open the stream and take audio samples
-        self._absRecStartTime = self._stream.start(
-            repetitions=0,
-            when=0,
-            wait_for_start=0,
-            stop_time=None)
-
-        # recording has begun or is scheduled to do so
-        self._isStarted = True
-
-        # polling, this thread calls the `poll` method at regular intervals
-        if self._pollingInterval is not None:
-            self._setupAutoPolling()
-
-        logging.debug(
-            'Scheduled start of audio capture for device #{} at t={}.'.format(
-                self._device.deviceIndex, self._absRecStartTime))
+        self._startStream()
 
         # set flag that it's done opening
         self._opening = False
@@ -1093,6 +1113,18 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         """
         return GetSecs()
     
+    def _isCapturing(self):
+        """Whether the stream is running and delivering samples (`bool`).
+        """
+        return (
+            self._isStarted and self._stream is not None
+            and not self._stream._closed)
+
+    def _pollForSamples(self):
+        """Poll the stream for samples it is holding, see `waitForSamples()`.
+        """
+        self._pollWithLock()
+
     def _pollWithLock(self):
         """Call `poll` with the polling lock acquired. This is used internally to
         prevent race conditions when `poll` is called from the polling thread and 
@@ -1202,6 +1234,11 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
                     if len(block):
                         mic._recordingBuffer.append(block)
                         mic._nRecordedFrames += len(block)
+
+        # only once the clients have their samples, see `waitForSamples()`
+        if sampleCount:
+            self._absLastBlockEndTime = cStartTime + (
+                (absRecPosition + sampleCount) / self._sampleRateHz)
 
         # if self.recordingFull and not self._policyWhenFull == 'ignore':
         #     if self._policyWhenFull == 'warn':

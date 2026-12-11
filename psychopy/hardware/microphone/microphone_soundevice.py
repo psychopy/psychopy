@@ -287,11 +287,14 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
             # whether or not anything is recording.
             self._rtBuffer = indata.copy()
 
-        if len(indata) and self._clients:
-            # compute the absolute time the block started and ended
-            absBlockStartTime = self._getBlockStartTime(timedat, frames)
-            absBlockEndTime = absBlockStartTime + (frames / self._sampleRateHz)
-            
+        if not len(indata):
+            return
+
+        # compute the absolute time the block started and ended
+        absBlockStartTime = self._getBlockStartTime(timedat, frames)
+        absBlockEndTime = absBlockStartTime + (frames / self._sampleRateHz)
+
+        if self._clients:
             # iterate over attached microphone objects and write data to their 
             # recording buffers if we're past the requested start time
             for mic in self._clients:
@@ -309,6 +312,14 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
 
                     if reqStopTime is not None and absBlockEndTime >= reqStopTime:
                         mic._isRecording = False
+
+        # only once the clients have their samples, see `waitForSamples()`
+        self._absLastBlockEndTime = absBlockEndTime
+
+    def _isCapturing(self):
+        """Whether the stream is running and delivering samples (`bool`).
+        """
+        return self._stream is not None and bool(self._stream.active)
 
     @property
     def index(self):

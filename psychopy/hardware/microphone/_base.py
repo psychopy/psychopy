@@ -13,6 +13,7 @@ __all__ = [
     "BaseMicrophoneDevice",
 ]
 
+import time
 import psychopy.logging as logging
 from psychopy.preferences import prefs
 from psychopy import logging as logging, prefs, core
@@ -83,6 +84,11 @@ class BaseMicrophoneDevice(BaseDevice):
         # are recorded, they will be written to the recording buffer of each attached Microphone
         # object according to the requested start time of each Microphone.
         self._clients = []
+
+        # Time the newest sample the stream has delivered was captured, in this
+        # device's timebase. Used by `waitForSamples()` to tell when a
+        # recording's samples have all arrived.
+        self._absLastBlockEndTime = float('-inf')
 
         # listeners for liason
         self.listeners = []
@@ -326,6 +332,54 @@ class BaseMicrophoneDevice(BaseDevice):
             stop = min(max(start, stop), nSamples)
 
         return slice(start, stop)
+
+    def waitForSamples(self, untilTime, timeout=0.5):
+        """Wait until the stream has delivered the samples captured up to a
+        given time.
+
+        Samples reach bound clients some time after they are captured, since
+        the device buffers them and the stream hands them over a block at a
+        time. A client whose recording has just stopped can call this to make
+        sure its recording holds everything up to the stop time before it is
+        used.
+
+        Parameters
+        ----------
+        untilTime : float
+            Capture time to wait for, in this device's timebase (e.g. a client's
+            `_tRecordingStopRequested`).
+        timeout : float
+            Longest to wait in seconds, once `untilTime` has passed.
+
+        Returns
+        -------
+        bool
+            `True` if samples up to `untilTime` have been delivered, `False` if
+            the wait timed out or the stream is not capturing.
+
+        """
+        tStart = time.monotonic()
+        # a time still to come has to be waited out before the timeout starts
+        maxWait = max(0.0, untilTime - self._getTime()) + timeout
+        while self._absLastBlockEndTime < untilTime:
+            if not self._isCapturing() or time.monotonic() - tStart > maxWait:
+                return False
+            self._pollForSamples()
+            time.sleep(0.001)
+
+        return True
+
+    def _isCapturing(self):
+        """Whether the stream is running and delivering samples (`bool`).
+        """
+        return self._stream is not None
+
+    def _pollForSamples(self):
+        """Get the stream to deliver any samples it is holding, for backends
+        which need polling. Backends whose stream delivers samples on its own
+        (e.g. from a callback) need do nothing.
+        """
+        pass
 
     def unbindAll(self):
         """Unbind all Microphone objects from this device stream.
