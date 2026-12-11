@@ -87,8 +87,9 @@ class Microphone:
         self._recordingBuffer = []
         self._nRecordedFrames = 0
         self._active = False  # whether the microphone is currently active (i.e. recording or paused)
-        self._startRecOffset = 0
-        self._endRecOffset = 0
+        # whether the device has started writing the current recording to the buffer (it trims
+        # the samples from before the requested start time off the first block it writes)
+        self._isRecording = False
 
         # setup clips and transcripts dicts
         self.clips = {}
@@ -265,7 +266,9 @@ class Microphone:
             self._tRecordingStartRequested = now + float(when) - clock.getTime()
         if stopTime is not None:
             self._tRecordingStopRequested = self._tRecordingStartRequested + stopTime
-        
+        # this is a new recording, so its first block needs trimming to the start time
+        self._isRecording = False
+
         self.device.bind(self)  # register with device to receive audio data
 
         return self._tRecordingStartRequested
@@ -490,17 +493,10 @@ class Microphone:
             logging.warning("No audio data in recording buffer.")
             return None
         
-        # trim samples in buffer according to start and end offsets
-        if self._startRecOffset > 0:
-            self._recordingBuffer[0] = self._recordingBuffer[0][self._startRecOffset:]
-
-        # collapse recording buffer into a single array
+        # collapse recording buffer into a single array (blocks are trimmed to the requested start
+        # time as they're written, so they can be joined as they are)
         self._recordingBuffer = [
             np.concatenate(self._recordingBuffer, axis=0, dtype=np.float32)]
-        
-        # reset offsets
-        self._startRecOffset = 0
-        self._endRecOffset = 0
 
         from psychopy.sound.audioclip import AudioClip
 
