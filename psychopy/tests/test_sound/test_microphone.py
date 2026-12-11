@@ -1223,10 +1223,14 @@ def test_soundDeviceStreamLatencyDefaultWASAPI(monkeypatch):
     assert device._inputLatency == LOW_LATENCY
 
 
-def test_soundDeviceStreamLatencyDefaultElsewhere(monkeypatch):
-    """With other host APIs, a higher latency may hold samples up, which
-    hasn't been measured, so they get 'low'."""
-    device, streams = _openSoundDeviceDevice(monkeypatch, hostAPIName="Core Audio")
+@pytest.mark.parametrize("hostAPIName", [
+    "MME", "Windows DirectSound", "Windows WDM-KS", "Core Audio", "ALSA",
+])
+def test_soundDeviceStreamLatencyDefaultElsewhere(monkeypatch, hostAPIName):
+    """With other host APIs a number gets a smaller buffer than 'low' (MME,
+    DirectSound) or holds samples up (WDM-KS), or hasn't been measured, so
+    they get 'low'."""
+    device, streams = _openSoundDeviceDevice(monkeypatch, hostAPIName=hostAPIName)
 
     assert [s.settings['latency'] for s in streams] == ['low']
     assert device._inputLatency == LOW_LATENCY

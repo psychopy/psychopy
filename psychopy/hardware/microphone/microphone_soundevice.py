@@ -42,9 +42,13 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         8-20 ms of audio every few minutes, without reporting it, while 0.05 s
         (60 ms) dropped none, and samples arrived no later with it: WASAPI
         hands them over as they come in, however much room there is. So
-        `None`, the default, asks for 0.05 s with WASAPI. With other host APIs
-        a higher latency may hold samples back longer, which hasn't been
-        measured, so `None` asks for 'low' with them.
+        `None`, the default, asks for 0.05 s with WASAPI, and 'low' with
+        every other host API, where a number of seconds means something else
+        (measured on Windows, same microphone): with MME and DirectSound,
+        0.05 s gets a *smaller* buffer than 'low' (7 vs 13 ms, 12.5 vs 30 ms),
+        and with WDM-KS it sets how often the callback is called, so samples
+        arrive up to 50 ms after capture rather than 10 ms. Core Audio, ALSA,
+        JACK and PulseAudio haven't been measured.
 
     """
     # Block times are worked out by counting samples, from when the stream's
@@ -191,6 +195,8 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         # of its own names or a number of seconds, and passing the mode number
         # through means asking for one or two *seconds* of input latency.
         self._audioLatencyMode = 2 if exclusive else 1
+        # a number only means "this much room" with WASAPI, so only ask for
+        # one there (see the class docstring for what it does elsewhere)
         if streamLatency is None:
             streamLatency = 0.05 if 'WASAPI' in str(self._device.hostAPIName) else 'low'
         self._streamLatency = streamLatency
