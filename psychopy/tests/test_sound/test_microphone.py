@@ -157,8 +157,16 @@ def _makeSoundDeviceDevice():
     device._inputLatency = INPUT_LATENCY
     device._absLastBlockEndTime = float('-inf')
     device._stream = types.SimpleNamespace(active=True)
+    device._resetBlockClock()
+    tNextBlock = [None]
 
     def giveBlock(samples, tBlock):
+        # Tests skip ahead between blocks, where a real stream's follow on from
+        # each other. The device counts samples to time blocks, so would take
+        # a skip for lost samples, so start it counting again.
+        if tNextBlock[0] is not None and abs(tBlock - tNextBlock[0]) > 1e-9:
+            device._resetBlockClock()
+        tNextBlock[0] = tBlock + len(samples) / SAMPLE_RATE
         # as a host API which timestamps blocks properly would: the block
         # arrives after it's been captured, with the time it was captured
         tArrived = tBlock + len(samples) / SAMPLE_RATE + INPUT_LATENCY
@@ -363,7 +371,7 @@ def test_blockStartTrustsPlausibleTimestamp(soundDeviceDevice):
     tArrived = DEVICE_NOW + 0.5
     tAdc = tArrived - 0.137
 
-    assert soundDeviceDevice._getBlockStartTime(_timeInfo(tArrived, tAdc), BLOCK) == tAdc
+    assert soundDeviceDevice._estimateBlockStartTime(_timeInfo(tArrived, tAdc), BLOCK) == tAdc
 
 
 @pytest.mark.parametrize("tAdcFromArrival", [
@@ -377,7 +385,7 @@ def test_blockStartEstimatedFromImpossibleTimestamp(soundDeviceDevice, tAdcFromA
     tArrived = DEVICE_NOW + 0.5
     tAdc = 0.0 if tAdcFromArrival is None else tArrived + tAdcFromArrival
 
-    tStart = soundDeviceDevice._getBlockStartTime(_timeInfo(tArrived, tAdc), BLOCK)
+    tStart = soundDeviceDevice._estimateBlockStartTime(_timeInfo(tArrived, tAdc), BLOCK)
 
     assert tStart == pytest.approx(tArrived - INPUT_LATENCY - BLOCK / SAMPLE_RATE)
 
@@ -385,9 +393,110 @@ def test_blockStartEstimatedFromImpossibleTimestamp(soundDeviceDevice, tAdcFromA
 def test_blockStartWithoutCallbackTime(soundDeviceDevice):
     """A host API which doesn't give the time of the callback either is
     timed by the device's own clock, which PortAudio's is the same as."""
-    tStart = soundDeviceDevice._getBlockStartTime(_timeInfo(0.0, 0.0), BLOCK)
+    tStart = soundDeviceDevice._estimateBlockStartTime(_timeInfo(0.0, 0.0), BLOCK)
 
     assert tStart == pytest.approx(DEVICE_NOW - INPUT_LATENCY - BLOCK / SAMPLE_RATE)
+
+
+# Each block's own timestamp is only as good as the time its callback was
+# called, which varies, so blocks are timed by counting samples instead, kept
+# to the timestamps by averaging them over about a second.
+
+BLOCK_SECS = BLOCK / SAMPLE_RATE
+
+
+def _giveTimedBlocks(device, tTrue, jitter=None, overflow=False):
+    """Give a device blocks captured at the times `tTrue`, with no
+    `inputBufferAdcTime` (as WASAPI, in effect), their callbacks called late by
+    `jitter`, and get the times the device puts them at."""
+    if jitter is None:
+        jitter = np.zeros(len(tTrue))
+    status = types.SimpleNamespace(input_overflow=overflow)
+
+    return np.array([
+        device._getBlockStartTime(
+            _timeInfo(t + BLOCK_SECS + INPUT_LATENCY + j, 0.0), BLOCK, status)
+        for t, j in zip(tTrue, jitter)])
+
+
+def test_blockTimesCountSamples(soundDeviceDevice):
+    """Blocks follow on from each other steadily, where the callbacks don't:
+    once the first second has been averaged over, only the small nudges which
+    keep the count to the timestamps are left."""
+    tTrue = DEVICE_NOW + np.arange(40) * BLOCK_SECS
+    jitter = np.random.default_rng(0).uniform(0, 0.002, len(tTrue))
+
+    tBlocks = _giveTimedBlocks(soundDeviceDevice, tTrue, jitter)
+
+    # the callbacks come up to 2 ms early or late on the last
+    assert np.max(np.abs(np.diff(jitter))) > 0.0015
+    assert np.max(np.abs(np.diff(tBlocks)[10:] - BLOCK_SECS)) < 0.0002
+
+
+def test_blockTimesAverageOutJitter(soundDeviceDevice):
+    """Where the blocks are put is averaged over their timestamps, so ends up
+    much closer to when they were captured than the timestamps are."""
+    tTrue = DEVICE_NOW + np.arange(60) * BLOCK_SECS
+    # callbacks 1 ms early and late by turns, about their usual time
+    jitter = np.where(np.arange(len(tTrue)) % 2, -0.001, 0.001)
+
+    tBlocks = _giveTimedBlocks(soundDeviceDevice, tTrue, jitter)
+
+    assert np.max(np.abs(tBlocks - tTrue)[30:]) < 0.0002
+
+
+def test_blockTimesFollowDrift(soundDeviceDevice):
+    """The sound card's clock drifts from the host's, which counting samples
+    alone would drift with."""
+    drift = 200e-6  # the sound card runs this much slow
+    tTrue = DEVICE_NOW + np.arange(200) * BLOCK_SECS * (1 + drift)
+
+    tBlocks = _giveTimedBlocks(soundDeviceDevice, tTrue)
+
+    # counting alone would be 4 ms out by the end
+    assert abs(tBlocks[-1] - tTrue[-1]) < 0.0005
+
+
+def test_heldUpCallbackLeftOut(soundDeviceDevice):
+    """A callback which was held up doesn't put its block (or later ones)
+    late."""
+    tTrue = DEVICE_NOW + np.arange(20) * BLOCK_SECS
+    jitter = np.zeros(len(tTrue))
+    jitter[10] = 0.030
+
+    tBlocks = _giveTimedBlocks(soundDeviceDevice, tTrue, jitter)
+
+    np.testing.assert_allclose(tBlocks, tTrue, rtol=0, atol=1e-6)
+
+
+def test_countingStartsAgainAfterOverflow(soundDeviceDevice):
+    """Samples dropped in an overflow aren't counted, so the block after is
+    timed from its own timestamp."""
+    device = soundDeviceDevice
+    _giveTimedBlocks(device, DEVICE_NOW + np.arange(10) * BLOCK_SECS)
+    # 37 ms of samples lost
+    tAfter = DEVICE_NOW + 10 * BLOCK_SECS + 0.037
+
+    tBlocks = _giveTimedBlocks(device, [tAfter], overflow=True)
+
+    assert tBlocks[0] == pytest.approx(tAfter)
+
+
+def test_countingStartsAgainWhenSamplesGoMissing(soundDeviceDevice):
+    """Blocks which keep arriving well away from where counting puts them,
+    with no overflow to say so, mean samples went missing."""
+    device = soundDeviceDevice
+    nOff = device._blockTimeMaxErrorBlocks
+    _giveTimedBlocks(device, DEVICE_NOW + np.arange(10) * BLOCK_SECS)
+    # 37 ms of samples lost
+    tAfter = DEVICE_NOW + 10 * BLOCK_SECS + 0.037 + np.arange(nOff + 5) * BLOCK_SECS
+
+    tBlocks = _giveTimedBlocks(device, tAfter)
+
+    # taken for held up callbacks, until there are too many in a row
+    np.testing.assert_allclose(
+        tBlocks[:nOff - 1], tAfter[:nOff - 1] - 0.037, rtol=0, atol=1e-6)
+    np.testing.assert_allclose(tBlocks[nOff - 1:], tAfter[nOff - 1:], rtol=0, atol=1e-6)
 
 
 def test_recordingWithWASAPITimestamps(tmp_path, soundDeviceDevice):

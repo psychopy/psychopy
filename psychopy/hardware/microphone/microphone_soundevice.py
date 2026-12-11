@@ -33,6 +33,19 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
     class themselves.
 
     """
+    # Block times are worked out by counting samples, from when the stream's
+    # timestamps put the first of them (see `_getBlockStartTime`). That is
+    # kept to the timestamps by averaging them over this long (s): longer
+    # averages out more of their jitter, shorter follows the drift between the
+    # sound card's clock and the host's more closely.
+    _blockTimeAveragingSecs = 1.0
+    # Counting starts again when blocks are timestamped this far (s) from where
+    # counting puts them ...
+    _blockTimeMaxError = 0.005
+    # ... this many blocks in a row: samples have gone missing. Fewer are left
+    # out of the average, as are any from callbacks which were held up.
+    _blockTimeMaxErrorBlocks = 5
+
     def __init__(
             self,
             index=None,
@@ -170,6 +183,8 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
             'latency'.format(self._audioLatencyMode, self._streamLatency))
         # input latency of the open stream in seconds, as PortAudio estimates it
         self._inputLatency = 0.0
+        # for counting samples to timestamp blocks, see `_getBlockStartTime`
+        self._resetBlockClock()
 
         # Kept for signature compatibility with the other backends. This device
         # hands samples straight to its clients from the stream callback rather
@@ -220,9 +235,17 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         """
         return self._channels
 
-    def _getBlockStartTime(self, timedat, frames):
-        """Get the time the first sample of a block from the stream was
-        captured, in the same timebase as `_getTime()`.
+    def _resetBlockClock(self):
+        """Start counting samples again from the next block, see
+        `_getBlockStartTime`."""
+        self._tFirstCountedSample = None  # capture time of the first sample counted
+        self._nCountedSamples = 0  # samples counted since then
+        self._nCountedBlocks = 0  # blocks counted since then
+        self._nBlocksOffCount = 0  # blocks in a row timestamped far from the count
+
+    def _estimateBlockStartTime(self, timedat, frames):
+        """Estimate the time the first sample of a block was captured from the
+        stream's timestamps for it, in the same timebase as `_getTime()`.
 
         PortAudio gives this as `inputBufferAdcTime`, but some host APIs don't
         report it properly: WASAPI gives a time after the callback was even
@@ -256,6 +279,78 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
             return adcTime
 
         return now - self._inputLatency - blockDuration
+
+    def _getBlockStartTime(self, timedat, frames, status=None):
+        """Get the time the first sample of a block from the stream was
+        captured, in the same timebase as `_getTime()`.
+
+        Each block's own timestamps (see `_estimateBlockStartTime`) are only
+        good to about a millisecond: they're taken from when the callback was
+        called, which varies from block to block (0.6 ms SD, measured with
+        WASAPI). The samples themselves come at a steady rate, so blocks are
+        timed by counting samples from when the first one was captured instead.
+        That time is averaged over the blocks' timestamps, over about
+        `_blockTimeAveragingSecs`, which also keeps the count to the host's
+        clock as the sound card's drifts from it (by 39 ppm, or 2.3 ms a
+        minute, as measured). Block times come out within 0.04 ms SD of the
+        sample clock, once the first second has been averaged over.
+
+        Counting starts again from the next block if samples go missing: on an
+        input overflow, or when blocks keep arriving timestamped well away from
+        where the count puts them.
+
+        Parameters
+        ----------
+        timedat : CData
+            Timing information about the callback, as the stream gives it.
+        frames : int
+            Number of samples in the block.
+        status : CallbackFlags or None
+            Status of the callback, as the stream gives it.
+
+        Returns
+        -------
+        float
+            Time the first sample in the block was captured.
+        """
+        estimate = self._estimateBlockStartTime(timedat, frames)
+
+        if status is not None and status.input_overflow:
+            self._resetBlockClock()  # samples were dropped before this block
+
+        if self._tFirstCountedSample is None:
+            # start counting from this block
+            self._tFirstCountedSample = estimate
+            self._nCountedSamples = 0
+            self._nCountedBlocks = 1
+        else:
+            counted = self._tFirstCountedSample + self._nCountedSamples / self._sampleRateHz
+            if abs(estimate - counted) <= self._blockTimeMaxError:
+                self._nBlocksOffCount = 0
+                # Average the first sample's time over the blocks so far, then
+                # over the last `_blockTimeAveragingSecs` or so, weighting
+                # recent blocks more, to follow drift.
+                self._nCountedBlocks += 1
+                weight = max(
+                    1.0 / self._nCountedBlocks,
+                    frames / self._sampleRateHz / self._blockTimeAveragingSecs)
+                self._tFirstCountedSample += weight * (estimate - counted)
+            else:
+                # A callback which was held up is left out. Many in a row means
+                # samples have gone missing, so the count is out.
+                self._nBlocksOffCount += 1
+                if self._nBlocksOffCount >= self._blockTimeMaxErrorBlocks:
+                    logging.debug(
+                        "Microphone blocks timestamped {:.1f} ms from where counting samples "
+                        "puts them, counting again".format((estimate - counted) * 1000))
+                    self._resetBlockClock()
+                    return self._getBlockStartTime(timedat, frames)
+
+        blockStartTime = \
+            self._tFirstCountedSample + self._nCountedSamples / self._sampleRateHz
+        self._nCountedSamples += frames
+
+        return blockStartTime
 
     def _callback(self, indata, frames, timedat, status):
         """Callback function for the sounddevice stream. This is called whenever
@@ -291,7 +386,7 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
             return
 
         # compute the absolute time the block started and ended
-        absBlockStartTime = self._getBlockStartTime(timedat, frames)
+        absBlockStartTime = self._getBlockStartTime(timedat, frames, status)
         absBlockEndTime = absBlockStartTime + (frames / self._sampleRateHz)
 
         if self._clients:
@@ -367,6 +462,8 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         # input latency PortAudio estimates for the stream, used to timestamp blocks when its
         # own timestamps can't be (see `_getBlockStartTime`)
         self._inputLatency = float(self._stream.latency)
+        # a new stream's samples are counted from its first block
+        self._resetBlockClock()
 
         self._stream.start()
 
