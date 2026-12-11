@@ -168,6 +168,8 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         logging.debug(
             'Set audio latency mode to {}, requesting {!r} stream '
             'latency'.format(self._audioLatencyMode, self._streamLatency))
+        # input latency of the open stream in seconds, as PortAudio estimates it
+        self._inputLatency = 0.0
 
         # Kept for signature compatibility with the other backends. This device
         # hands samples straight to its clients from the stream callback rather
@@ -218,6 +220,43 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         """
         return self._channels
 
+    def _getBlockStartTime(self, timedat, frames):
+        """Get the time the first sample of a block from the stream was
+        captured, in the same timebase as `_getTime()`.
+
+        PortAudio gives this as `inputBufferAdcTime`, but some host APIs don't
+        report it properly: WASAPI gives a time after the callback was even
+        called (measured at `currentTime` + one block, which put samples about
+        50 ms later than Psychtoolbox's timestamps for the same samples), and
+        others give 0. A block can only reach the callback after its last
+        sample was captured, so when the reported time says otherwise it's
+        estimated instead, from when the callback was called, the stream's
+        input latency and the length of the block (about 8 ms later than
+        Psychtoolbox's timestamps, on the same measure).
+
+        Parameters
+        ----------
+        timedat : CData
+            Timing information about the callback, as the stream gives it.
+        frames : int
+            Number of samples in the block.
+
+        Returns
+        -------
+        float
+            Time the first sample in the block was captured.
+        """
+        blockDuration = frames / self._sampleRateHz
+        # PortAudio's clock is the same as `_getTime()`'s, but fall back on the latter in case the
+        # host API doesn't give the time either
+        now = timedat.currentTime or self._getTime()
+        adcTime = timedat.inputBufferAdcTime
+        # trust the reported time if the block could have been captured by then
+        if 0 < adcTime <= now - blockDuration:
+            return adcTime
+
+        return now - self._inputLatency - blockDuration
+
     def _callback(self, indata, frames, timedat, status):
         """Callback function for the sounddevice stream. This is called whenever
         new audio data is available from the stream.
@@ -239,8 +278,6 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
             # as they may be unstable
             return
         
-        timeAtADC = timedat.inputBufferAdcTime
-
         if status:
             logging.warning(f"SoundDevice stream callback returned with status: {status}")
         
@@ -251,8 +288,8 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
             self._rtBuffer = indata.copy()
 
         if len(indata) and self._clients:
-            # compute the absulute time of the end of the current recording pos
-            absBlockStartTime = timeAtADC
+            # compute the absolute time the block started and ended
+            absBlockStartTime = self._getBlockStartTime(timedat, frames)
             absBlockEndTime = absBlockStartTime + (frames / self._sampleRateHz)
             
             # iterate over attached microphone objects and write data to their 
@@ -316,6 +353,9 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
             raise AudioStreamError(
                 "An error occurred while opening the microphone stream. See logs for details."
             ) from e
+        # input latency PortAudio estimates for the stream, used to timestamp blocks when its
+        # own timestamps can't be (see `_getBlockStartTime`)
+        self._inputLatency = float(self._stream.latency)
 
         self._stream.start()
 

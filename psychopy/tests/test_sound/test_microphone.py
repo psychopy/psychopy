@@ -131,6 +131,15 @@ DEVICE_NAME = "testMicrophoneBackend"
 # (time - TIME_OFFSET) / TIME_SCALE
 TIME_OFFSET = round(DEVICE_NOW * SAMPLE_RATE)
 TIME_SCALE = 4096
+INPUT_LATENCY = 0.022  # s, as PortAudio reported for a WASAPI stream
+
+
+def _blockSamples(tBlock, n=BLOCK):
+    """Samples for a block captured from `tBlock`, each sample's value being
+    its time in ms (scaled to fit in an AudioClip, see `_recordedTimes`)."""
+    times = np.arange(n) + round(tBlock * SAMPLE_RATE)
+
+    return ((times - TIME_OFFSET) / TIME_SCALE).astype(np.float32)[:, np.newaxis]
 
 
 def _makeSoundDeviceDevice():
@@ -142,11 +151,15 @@ def _makeSoundDeviceDevice():
     device = SoundDeviceMicrophoneDevice.__new__(SoundDeviceMicrophoneDevice)
     device._opening = device._closing = False
     device._rtBuffer = None
+    device._inputLatency = INPUT_LATENCY
 
     def giveBlock(samples, tBlock):
+        # as a host API which timestamps blocks properly would: the block
+        # arrives after it's been captured, with the time it was captured
+        tArrived = tBlock + len(samples) / SAMPLE_RATE + INPUT_LATENCY
         device._callback(
             samples, len(samples),
-            types.SimpleNamespace(inputBufferAdcTime=tBlock), None)
+            types.SimpleNamespace(currentTime=tArrived, inputBufferAdcTime=tBlock), None)
 
     return device, giveBlock
 
@@ -202,10 +215,7 @@ def backendMic(request, tmp_path):
     def feed(t0, n=1):
         for i in range(n):
             tBlock = t0 + i * BLOCK / SAMPLE_RATE
-            # each sample's value is its time in ms, scaled to fit in an AudioClip
-            times = np.arange(BLOCK) + round(tBlock * SAMPLE_RATE)
-            samples = ((times - TIME_OFFSET) / TIME_SCALE).astype(np.float32)
-            giveBlock(samples[:, np.newaxis], tBlock)
+            giveBlock(_blockSamples(tBlock), tBlock)
 
     yield types.SimpleNamespace(
         mic=mic, device=device, feed=feed, backend=request.param)
@@ -306,3 +316,82 @@ def test_soundDeviceFlagsRecordingUntilStop(backendMic):
     assert mic._isRecording
     feed(DEVICE_NOW + 0.1, n=1)
     assert not mic._isRecording
+
+
+# --- Timestamping sounddevice blocks ---
+
+@pytest.fixture
+def soundDeviceDevice():
+    """A sounddevice backend device with nothing opened."""
+    device, giveBlock = _makeSoundDeviceDevice()
+    device._sampleRateHz = SAMPLE_RATE
+    device._clients = []
+    device._getTime = lambda: DEVICE_NOW
+
+    return device
+
+
+def _timeInfo(currentTime, inputBufferAdcTime):
+    return types.SimpleNamespace(
+        currentTime=currentTime, inputBufferAdcTime=inputBufferAdcTime)
+
+
+def test_blockStartTrustsPlausibleTimestamp(soundDeviceDevice):
+    """A timestamp from before the block could have arrived is used as is."""
+    tArrived = DEVICE_NOW + 0.5
+    tAdc = tArrived - 0.137
+
+    assert soundDeviceDevice._getBlockStartTime(_timeInfo(tArrived, tAdc), BLOCK) == tAdc
+
+
+@pytest.mark.parametrize("tAdcFromArrival", [
+    BLOCK / SAMPLE_RATE,  # after it arrived, as WASAPI reports it
+    -BLOCK / SAMPLE_RATE / 2,  # before it arrived, but too late to hold a whole block
+    None,  # not reported (0)
+])
+def test_blockStartEstimatedFromImpossibleTimestamp(soundDeviceDevice, tAdcFromArrival):
+    """A timestamp the block couldn't have been captured by is replaced with
+    one from when it arrived, the input latency and the block's length."""
+    tArrived = DEVICE_NOW + 0.5
+    tAdc = 0.0 if tAdcFromArrival is None else tArrived + tAdcFromArrival
+
+    tStart = soundDeviceDevice._getBlockStartTime(_timeInfo(tArrived, tAdc), BLOCK)
+
+    assert tStart == pytest.approx(tArrived - INPUT_LATENCY - BLOCK / SAMPLE_RATE)
+
+
+def test_blockStartWithoutCallbackTime(soundDeviceDevice):
+    """A host API which doesn't give the time of the callback either is
+    timed by the device's own clock, which PortAudio's is the same as."""
+    tStart = soundDeviceDevice._getBlockStartTime(_timeInfo(0.0, 0.0), BLOCK)
+
+    assert tStart == pytest.approx(DEVICE_NOW - INPUT_LATENCY - BLOCK / SAMPLE_RATE)
+
+
+def test_recordingWithWASAPITimestamps(tmp_path, soundDeviceDevice):
+    """With blocks timestamped as WASAPI does (one block after they arrive),
+    a recording still holds exactly the samples between its start and stop:
+    taking those timestamps as they were, it was given samples from about 50 ms
+    earlier than asked for, or missed its start if that block arrived before
+    recording began."""
+    from psychopy.hardware.manager import DeviceManager
+
+    device = soundDeviceDevice
+    DeviceManager.devices[DEVICE_NAME] = device
+    try:
+        mic = Microphone(device=DEVICE_NAME, recordingFolder=tmp_path)
+        mic.record(stopTime=0.150)
+        # blocks captured from 50 ms before the start, each arriving a block
+        # plus the input latency after it began, timestamped a block later
+        for i in range(-5, 30):
+            tBlock = DEVICE_NOW + i * BLOCK / SAMPLE_RATE / 10
+            n = BLOCK // 10
+            tArrived = tBlock + n / SAMPLE_RATE + INPUT_LATENCY
+            device._callback(
+                _blockSamples(tBlock, n), n,
+                _timeInfo(tArrived, tArrived + n / SAMPLE_RATE), None)
+
+        assert _recordedTimes(mic) == _msRange(0, 150)
+    finally:
+        mic.clear()
+        DeviceManager.devices.pop(DEVICE_NAME, None)
