@@ -815,9 +815,18 @@ class Window():
 
         self.refreshThreshold = 1.0  # initial val needed by flip()
 
+        # the aperture whose mask is in the stencil buffer, as a weakref (see
+        # `Aperture._drawMask`)
+        self._stencilMask = None
         # store editable stimuli
         self._editableChildren = []
         self._currentEditableRef = None
+        # editables drawn since the last flip, and those on screen (drawn
+        # before it), as weakrefs in the order they were drawn (see `flip`)
+        self._editablesDrawn = []
+        self._editablesOnScreen = []
+        # those of the editables on screen which are autoDrawn
+        self._editablesAutoDrawn = []
         # store draggable stimuli
         self.currentDraggable = None
 
@@ -874,7 +883,7 @@ class Window():
         openWindows.append(self)
 
         self.autoLog = autoLog
-        if self.autoLog:
+        if self.autoLog and logging.isEnabledFor(logging.EXP):
             logging.exp("Created %s = %s" % (self.name, str(self)))
 
         # Make sure this window's close method is called when exiting, even in
@@ -1273,6 +1282,10 @@ class Window():
             desired.
 
         """
+        # the repr of `obj` can be slow, so isn't made for a message no log
+        # would keep (whether it would is decided now, rather than at the flip)
+        if not logging.isEnabledFor(level):
+            return
         self._toLog.append({'msg': msg, 'level': level, 'obj': repr(obj)})
 
     def callOnFlip(self, function, *args, **kwargs):
@@ -1410,13 +1423,18 @@ class Window():
 
     @property
     def currentEditable(self):
-        """The editable (Text?) object that currently has key focus"""
+        """The editable (Text?) object that currently has key focus, or None
+        if none has. Set to None to take focus away from all editables."""
         if self._currentEditableRef:
             return self._currentEditableRef()
 
     @currentEditable.setter
     def currentEditable(self, editable):
         """Keeps the current editable stored as a weak ref"""
+        # None takes focus away from all editables
+        if editable is None:
+            self._currentEditableRef = None
+            return
         # Ensure that item is added to editables list
         self.addEditable(editable)
 
@@ -1462,39 +1480,76 @@ class Window():
         self._cleanEditables()
 
     def removeEditable(self, editable):
+        """Removes an element from the window's editables (e.g. as it's no
+        longer editable or drawn), so it no longer receives typed text: if it
+        had focus, focus moves on to another editable (or none).
+
+        Anything which isn't one of the window's editables (e.g. a stimulus
+        which never was editable, or one removed already) is left alone, as
+        every stimulus is removed when its `autoDraw` is set False.
+
+        :param editable:
+        :return: Whether it was one of the window's editables.
+        """
         # If editable is present, remove it from editables list
         for ref in weakref.getweakrefs(editable):
             if ref in self._editableChildren:
                 # If editable was current, move on to next current
                 if self.currentEditable == editable:
                     self.nextEditable()
+                    # if there's no other to move to, focus comes back to
+                    # this one, so take it away from all of them
+                    if self.currentEditable is editable:
+                        self.currentEditable = None
                 self._editableChildren.remove(ref)
                 return True
-            else:
-                logging.warning(f"Request to remove editable object {editable} could not be completed as weakref "
-                                f"to this object could not be found in window.")
         # Clean editables list
         self._cleanEditables()
 
         return False
     
     def nextEditable(self):
-        """Moves focus of the cursor to the next editable window"""
+        """Moves focus of the cursor to the next editable window
+
+        If there are editables on screen (drawn before the last flip), focus
+        moves among them, in the order they were drawn, rather than to one
+        which isn't shown (e.g. a textbox of a later routine): to the next one
+        if the editable with focus is on screen, otherwise to the first.
+        """
         # Clean editables list
         self._cleanEditables()
+        # the editables focus moves among
+        pool = []
+        for ref in self._editablesOnScreen:
+            obj = ref()
+            if obj is not None and getattr(obj, 'editable', False):
+                pool.append(obj)
+        current = self.currentEditable
+        # (with none on screen, all of them, starting from the first only if
+        # none has focus)
+        nextObj = pool[0] if pool else None
+        if not pool:
+            pool = [ref() for ref in self._editableChildren if ref() is not None]
+            if current is None and pool:
+                nextObj = pool[0]
         # Progress
-        if self.currentEditable is None:
-            if len(self._editableChildren):
-                self._currentEditableRef = self._editableChildren[0]            
-        else:
-            for ref in weakref.getweakrefs(self.currentEditable):
-                if ref in self._editableChildren:
-                    cei = self._editableChildren.index(ref)
-                    nei = cei+1
-                    if nei >= len(self._editableChildren):
-                        nei=0
-                    self._currentEditableRef = self._editableChildren[nei]            
+        for i, obj in enumerate(pool):
+            if obj is current:
+                nextObj = pool[(i + 1) % len(pool)]
+                break
+        if nextObj is not None:
+            self.currentEditable = nextObj
         return self.currentEditable
+
+    def _drawnEditable(self, editable):
+        """Note that an editable was drawn (called by editables when they're
+        drawn), so that at the next flip it's known to be on screen: only
+        editables on screen take focus when clicked, and tab moves focus
+        among them (see `flip` and `nextEditable`).
+        """
+        ref = weakref.ref(editable)
+        if ref not in self._editablesDrawn:
+            self._editablesDrawn.append(ref)
 
     @classmethod
     def dispatchAllWindowEvents(cls):
@@ -1578,6 +1633,9 @@ class Window():
             for thisStim in self._toDraw:
                 # draw
                 thisStim.draw()
+                # editables note themselves as drawn, but in case one doesn't
+                if getattr(thisStim, "editable", False):
+                    self._drawnEditable(thisStim)
                 # draw validation rect if needed
                 if thisStim in self.validators:
                     self.validators[thisStim].draw()
@@ -1609,28 +1667,43 @@ class Window():
         # disable lighting
         self.useLights = False
 
-        # Check for mouse clicks on editables
-        if hasattr(self, '_editableChildren'):
-            # Make sure _editableChildren has actually been created
-            editablesOnScreen = []
-            for thisObj in self._editableChildren:
-                # Iterate through editables and decide which one should have focus
-                if isinstance(thisObj, weakref.ref):
-                    # Solidify weakref if necessary
-                    thisObj = thisObj()
-                if thisObj is None:
-                    continue
-                if isinstance(thisObj.autoDraw, (bool, int, float)):
-                    # Store whether this editable is on screen
-                    editablesOnScreen.append(thisObj.autoDraw)
-                else:
-                    editablesOnScreen.append(False)
+        # Decide which editable has focus
+        if hasattr(self, '_editablesDrawn'):
+            # Make sure the editables lists have actually been created
+            # editables on screen are those drawn this frame (autoDrawn or
+            # not), as weakrefs, which compare equal while their objects are
+            # the same, plus those still on screen if it isn't cleared
+            drawn = self._editablesDrawn
+            self._editablesDrawn = []
+            if not clearBuffer:
+                drawn = [
+                    ref for ref in self._editablesOnScreen if ref not in drawn
+                ] + drawn
+            onScreen = []
+            for ref in drawn:
+                thisObj = ref()
+                if thisObj is not None and getattr(thisObj, 'editable', False):
+                    onScreen.append(ref)
+            self._editablesOnScreen = onScreen
+            # If there's only one autoDrawn editable, it starts off with focus,
+            # i.e. it's given focus when the autoDrawn editables change (not
+            # every flip, so focus can be moved to another editable or taken
+            # away)
+            autoDrawn = []
+            for ref in onScreen:
+                autoDraw = ref().autoDraw
+                if isinstance(autoDraw, (bool, int, float)) and autoDraw:
+                    autoDrawn.append(ref)
+            if autoDrawn != self._editablesAutoDrawn:
+                self._editablesAutoDrawn = autoDrawn
+                if len(autoDrawn) == 1:
+                    self.currentEditable = autoDrawn[0]()
+            # Only editables on screen can be clicked on
+            for ref in onScreen:
+                thisObj = ref()
                 if self._mouse.isPressedIn(thisObj):
                     # If editable was clicked on, give it focus
                     self.currentEditable = thisObj
-            # If there is only one editable on screen, make sure it starts off with focus
-            if sum(editablesOnScreen) == 1:
-                self.currentEditable = self._editableChildren[editablesOnScreen.index(True)]()
 
         flipThisFrame = self._startOfFlip()
         if self.useFBO and flipThisFrame:
@@ -2067,6 +2140,7 @@ class Window():
 
         if stencil:
             clearBufferBits |= GL.GL_STENCIL_BUFFER_BIT
+            self._stencilMask = None  # no aperture's mask is there now
 
         # reset returned buffer for next frame
         GL.glClear(clearBufferBits)
@@ -4296,6 +4370,41 @@ class Window():
 
         return self._pixViewMatrix
 
+    def _getUniformLocation(self, program, name):
+        """Get the location of a uniform in one of this window's shader
+        programs, looking it up only the first time it's asked for.
+
+        Looking a uniform up makes the driver finish every command given
+        before it, which costs more than setting the uniform, so stimuli pass
+        the location this gives to the `gltools.setUniform*` functions rather
+        than the uniform's name. Locations stay the same for as long as the
+        window keeps its programs, which is until it closes (they're compiled
+        once, see `_setupShaders`).
+
+        Parameters
+        ----------
+        program : int
+            Handle of the program, which must belong to this window (made by
+            it, or kept for it, such as `TextBox2`'s programs).
+        name : bytes
+            Name of the uniform.
+
+        Returns
+        -------
+        int
+            Location of the uniform, -1 if it isn't in the program.
+
+        """
+        locations = self.__dict__.get('_uniformLocations')
+        if locations is None:
+            locations = self._uniformLocations = {}
+        key = (program, name)
+        loc = locations.get(key)
+        if loc is None:
+            loc = locations[key] = GL.glGetUniformLocation(program, name)
+
+        return loc
+
     def _checkMatchingSizes(self, requested, actual):
         """Checks whether the requested and actual screen sizes differ.
         If not then a warning is output and the window size is set to actual
@@ -4513,6 +4622,7 @@ class Window():
         GL.glClear(GL.GL_COLOR_BUFFER_BIT)
         GL.glClear(GL.GL_STENCIL_BUFFER_BIT)
         GL.glClear(GL.GL_DEPTH_BUFFER_BIT)
+        self._stencilMask = None  # no aperture's mask is there now
 
         return True
 

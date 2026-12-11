@@ -148,7 +148,7 @@ class CustomMouse(MinimalStim):
         # set autoLog now that params have been initialised
         wantLog = autoLog is None and self.win.autoLog
         self.__dict__['autoLog'] = autoLog or wantLog
-        if self.autoLog:
+        if self.autoLog and logging.isEnabledFor(logging.EXP):
             logging.exp("Created %s = %s" % (self.name, str(self)))
 
     def _setPos(self, pos=None):

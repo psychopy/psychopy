@@ -61,6 +61,48 @@ if pyglet.version < '1.4':
 else:
     _default_display_ = pyglet_display.get_display()
 
+# On Linux, the pyglet display (X server connection) each requested X screen's
+# windows are made on, with whether it's of that X screen, by requested screen
+_xDisplays = {}
+
+
+def _getXDisplay(xScreen):
+    """Get the pyglet display for windows on an X screen (Linux only).
+
+    Each pyglet display is a connection to the X server, which pyglet never
+    closes (not even when its windows are closed), and an X server takes a
+    limited number of connections (e.g. 256 for Xvfb). So the windows of an X
+    screen share one display, rather than each opening (and leaking) its own.
+
+    Parameters
+    ----------
+    xScreen : int
+        The X screen requested (the window's `screen`).
+
+    Returns
+    -------
+    tuple
+        The display, and whether it's of the X screen requested (if not, it's
+        of X screen 0, whose screens, e.g. with Xinerama, include it).
+    """
+    if xScreen in _xDisplays:
+        return _xDisplays[xScreen]
+
+    if xScreen == getattr(_default_display_, 'x_screen', None):
+        # the default display already connects to this X screen
+        found = (_default_display_, True)
+    else:
+        try:
+            found = (pyglet_display.Display(x_screen=xScreen), True)
+        except pyglet_display.xlib.NoSuchDisplayException:
+            # Maybe xinerama? Use X screen 0, and get the specified screen
+            # from its screens (the failed attempt is remembered too, as it
+            # opens a connection before finding there's no such X screen)
+            found = (_getXDisplay(0)[0], False)
+    _xDisplays[xScreen] = found
+    return found
+
+
 USE_LEGACY_GL = GL.USE_LEGACY_GL
 
 
@@ -266,15 +308,9 @@ class PygletBackend(BaseBackend):
 
         skip_screen_warn = False
         if platform.system() == 'Linux':
-            NoSuchDisplayException = pyglet_display.xlib.NoSuchDisplayException
-            try:
-                display = pyglet_display.Display(x_screen=win.screen)
-                # in this case, we'll only get a single x-screen back
-                skip_screen_warn = True
-            except NoSuchDisplayException:
-                # Maybe xinerama? Try again and get the specified screen later
-                display = pyglet_display.Display(x_screen=0)
-
+            # (if it's of the X screen requested, we'll only get a single
+            # x-screen back, otherwise the specified screen is got later)
+            display, skip_screen_warn = _getXDisplay(int(win.screen))
             allScrs = display.get_screens()
         else:
             allScrs = _default_display_.get_screens()

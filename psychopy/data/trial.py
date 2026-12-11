@@ -1503,7 +1503,7 @@ class TrialHandler2(_BaseTrialHandler, FileSaveMixin):
             lines.append(thisLine)
             # first the params for this stim (from self.trialList)
             for heading in stimOut:
-                thisLine.append(self.trialList[stimN][heading])
+                thisLine.append(self.elapsedTrials[stimN][heading])
 
             # then the data for this stim (from self.data)
             for thisDataOut in dataOut:

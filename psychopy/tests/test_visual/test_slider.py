@@ -121,6 +121,36 @@ class Test_Slider(_TestColorMixin, _TestBoilerplateMixin, _TestSerializationMixi
             s.pos = newPos
             assert array_equal(s.pos, newPos) # Check that the position updates
 
+    def test_marker_follows_layout(self):
+        # Moving or resizing a slider (before or after drawing it, with or
+        # without a rating) keeps its marker at markerPos, rather than moving
+        # it to the rating, or to 0 if there's none yet
+        import numpy as np
+        for drawFirst in (False, True):
+            for rated in (False, True):
+                s = Slider(self.win, ticks=(1, 2, 3, 4, 5), startValue=4,
+                           size=(1, 0.1), units='height')
+                if rated:
+                    s.recordRating(2)
+                    s.markerPos = 3  # as when the marker is dragged
+                if drawFirst:
+                    s.draw()
+                    self.win.flip()  # (so as not to leave it for later tests)
+                expected = s.markerPos
+                for change in (dict(pos=(0.1, 0.2)), dict(size=(0.6, 0.08))):
+                    for name, value in change.items():
+                        setattr(s, name, value)
+                    for when in ("set", "drawn"):
+                        if when == "drawn":
+                            s.draw()
+                            self.win.flip()
+                        got = np.ravel(s.marker.pos)
+                        want = np.ravel(s._ratingToPos(expected))
+                        assert np.allclose(got, want), (
+                            f"{change} {when} ({'rated' if rated else 'unrated'}, "
+                            f"{'drawn' if drawFirst else 'not drawn'} first): "
+                            f"marker at {got}, should be at {want} (markerPos {expected})")
+
     def test_triangle_marker(self):
         # Test with triangular marker 
 
