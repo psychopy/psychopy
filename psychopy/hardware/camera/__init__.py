@@ -5968,7 +5968,11 @@ class Camera:
 
         # Discard audio captured for any previous recording. A fresh list is
         # assigned rather than cleared in place because the microphone's own
-        # thread appends to this one.
+        # thread appends to this one. That thread keeps writing to us between
+        # recordings, so it is held off first, by moving the start out of
+        # reach: clearing the last recording's stop time with its start still
+        # in place would let in everything captured since then.
+        self._tRecordingStartRequested = float('inf')
         self._recordingBuffer = []
         self._nRecordedFrames = 0
         self._startRecOffset = 0
@@ -6234,13 +6238,16 @@ class Camera:
         """Whether the microphone has actually started capturing samples.
 
         Microphone backends split into two camps and report this differently.
-        Some record on the device itself and say so through
-        `isRecording`/`isStarted`. The built-in ones (`BaseMicrophoneDevice`
-        subclasses) keep one always-running stream and write samples into the
-        buffers of the clients bound to it. `ptb` reports its stream as started
-        while it runs, but `sounddevice` never reports itself as recording at
-        all, so for it the only honest signal is that samples have started
-        arriving here.
+        The built-in ones (`BaseMicrophoneDevice` subclasses) keep one
+        always-running stream and write samples into the buffers of the
+        clients bound to it, this camera among them. What their devices report
+        is about the stream, not this recording: `ptb` reports itself as
+        started whenever its stream runs, before the recording is due to start
+        too, and `sounddevice` never reports itself as recording at all. So for
+        these, the recording's first samples having reached us is the signal,
+        just as the first frame of the recording is for the video. Others
+        record on the device itself and say so through
+        `isRecording`/`isStarted`.
 
         Returns
         -------
@@ -6251,14 +6258,20 @@ class Camera:
         if self.mic is None:
             return False
 
-        # backends which record device-side report it directly
-        for attrName in ('isRecording', 'isStarted'):
-            if getattr(self.mic, attrName, False):
-                return True
+        # the device only writes samples from the requested start onwards
+        if self._micStreamsToClients():
+            # ask for any samples a device which needs polling (`ptb`) is
+            # holding, rather than leave it to its own polling interval, which
+            # can be longer than a few frames
+            if self._nRecordedFrames == 0:
+                self.mic._pollForSamples()
 
-        # backends which stream into their clients' buffers do not, so take
-        # samples having reached us as the signal that audio is running
-        return self._nRecordedFrames > 0
+            return self._nRecordedFrames > 0
+
+        # backends which record device-side report it directly
+        return any(
+            getattr(self.mic, attrName, False)
+            for attrName in ('isRecording', 'isStarted'))
 
     def _micStreamsToClients(self):
         """Whether the microphone streams samples into the buffers of the

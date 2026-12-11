@@ -850,3 +850,110 @@ def test_cameraStopStopsOtherMics():
     cam.stop(when=CLOCK_NOW + 1.0)
 
     assert stops == [{'stopTime': DEVICE_NOW + 1.0}]
+
+
+# --- When the Camera's audio counts as started ---
+#
+# `Camera._isAudioRecording()` used to take the device saying it was started as
+# the audio having started. A Psychtoolbox device says so whenever its stream
+# runs, so the Camera counted its audio as started before anything for the
+# recording had arrived (or, with a stopped stream, at all).
+
+def _makeStreamingDevice(backend):
+    """A device of a streaming backend, with nothing opened, and a function
+    giving it a block as its stream would."""
+    if backend == "sounddevice":
+        device, giveBlock = _makeSoundDeviceDevice()
+    else:
+        device, giveBlock = _makePsychtoolboxDevice()
+    device._sampleRateHz = SAMPLE_RATE
+    device._clients = []
+    device._getTime = lambda: DEVICE_NOW
+
+    return device, giveBlock
+
+
+def _bufferTimes(buffer):
+    """Get the times (ms) of the samples in a client's recording buffer."""
+    samples = np.concatenate(buffer)[:, 0]
+
+    return (np.round(samples * TIME_SCALE) + TIME_OFFSET).astype(int).tolist()
+
+
+@pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
+def test_cameraAudioStartsWithItsSamples(backend):
+    device, giveBlock = _makeStreamingDevice(backend)
+    cam = _makeCameraClient(device, DEVICE_NOW, None)
+
+    # (the Psychtoolbox stand-in says its stream is started throughout)
+    assert not cam._isAudioRecording()
+    giveBlock(_blockSamples(DEVICE_NOW), DEVICE_NOW)
+    assert cam._isAudioRecording()
+
+
+@pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
+def test_cameraAudioNotStartedBeforeTheRecording(backend):
+    """Samples from before the requested start don't count."""
+    device, giveBlock = _makeStreamingDevice(backend)
+    cam = _makeCameraClient(device, DEVICE_NOW + 0.5, None)
+
+    giveBlock(_blockSamples(DEVICE_NOW), DEVICE_NOW)
+    assert not cam._isAudioRecording()
+
+
+def test_cameraAudioStartPollsPsychtoolbox():
+    """Samples waiting in the Psychtoolbox stream count, without waiting for
+    its polling interval."""
+    device, giveBlock = _makeStreamingDevice("ptb")
+    cam = _makeCameraClient(device, DEVICE_NOW, None)
+
+    giveBlock.queueBlock(_blockSamples(DEVICE_NOW), DEVICE_NOW)
+    assert cam._isAudioRecording()
+
+
+@pytest.mark.parametrize("isRecording, isStarted, expected", [
+    (True, False, True),
+    (False, True, True),
+    (False, False, False),
+])
+def test_cameraAudioStartFromDeviceSideMic(isRecording, isStarted, expected):
+    """A microphone which records device-side says whether it is recording."""
+    mic = types.SimpleNamespace(isRecording=isRecording, isStarted=isStarted)
+    cam = _makeCameraClient(mic, DEVICE_NOW, None)
+
+    assert cam._isAudioRecording() == expected
+
+
+@pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
+def test_cameraRecordLeavesOutAudioFromBetweenRecordings(backend):
+    """The Camera stays bound to its microphone between recordings. While
+    `record()` resets for the next one, the device kept writing to it with
+    the last recording's start and no stop, so audio from between the
+    recordings got into the new one (and counted as its audio starting)."""
+    import collections
+    from psychopy.hardware.camera import CAMERA_MODE_VIDEO
+
+    device, giveBlock = _makeStreamingDevice(backend)
+    device.record = lambda **kwargs: None
+    # the last recording, stopped at 150 ms
+    cam = _makeCameraClient(device, DEVICE_NOW, DEVICE_NOW + 0.150)
+    cam._isStarted = True
+    cam._isRecording = False
+    cam._frameStore = collections.deque()
+    cam._usageMode = CAMERA_MODE_VIDEO
+    cam._getTime = lambda: DEVICE_NOW + 0.4
+    cam._whenToLocalTime = lambda when: DEVICE_NOW + 0.4
+
+    def openMovieFileWriter():
+        # the microphone delivers a block from between the recordings while
+        # `record()` is part way through
+        giveBlock(_blockSamples(DEVICE_NOW + 0.2), DEVICE_NOW + 0.2)
+
+    cam._openMovieFileWriter = openMovieFileWriter
+
+    cam.record()
+    assert not cam._isAudioRecording()
+    giveBlock(_blockSamples(DEVICE_NOW + 0.4), DEVICE_NOW + 0.4)
+
+    assert _bufferTimes(cam._recordingBuffer) == _msRange(400, 500)
+
