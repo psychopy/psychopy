@@ -42,6 +42,7 @@ class _MicrophoneStandIn(Microphone):
         self.device = _DeviceStandIn()
         self._tRecordingStartRequested = None
         self._tRecordingStopRequested = None
+        self._bound = False
 
     def __del__(self):
         pass
@@ -238,7 +239,8 @@ def backendMic(request, tmp_path):
             giveBlock(_blockSamples(tBlock), tBlock)
 
     yield types.SimpleNamespace(
-        mic=mic, device=device, feed=feed, backend=request.param)
+        mic=mic, device=device, feed=feed, giveBlock=giveBlock,
+        backend=request.param)
 
     mic.clear()
     DeviceManager.devices.pop(DEVICE_NAME, None)
@@ -415,6 +417,183 @@ def test_recordingWithWASAPITimestamps(tmp_path, soundDeviceDevice):
     finally:
         mic.clear()
         DeviceManager.devices.pop(DEVICE_NAME, None)
+
+
+# --- Stopping a Microphone ---
+#
+# `Microphone.stop()` used to unbind from the device straight away, so the end
+# of the recording, still on its way from the device, was lost: about 100 ms
+# with Psychtoolbox (its polling interval) and 30 ms with sounddevice. Its
+# `stopTime` did nothing either, as the stop time was cleared along with it.
+# Now it sets the stop time and stays bound, and `getRecording()` waits for the
+# end to arrive before unbinding.
+
+def _setDeviceTime(device, t):
+    """Move a stand-in device's clock to `t` s after DEVICE_NOW."""
+    device._getTime = lambda: DEVICE_NOW + t
+
+
+def _deliverLater(backendMic, t0, n=1):
+    """Have the device deliver `n` blocks from `t0` only once something waits
+    for them: left in the Psychtoolbox stream for a poll to pick up, or given
+    to the sounddevice callback from another thread shortly.
+
+    Returns
+    -------
+    callable
+        Call once done, to wait for any thread used to finish.
+    """
+    times = [t0 + i * BLOCK / SAMPLE_RATE for i in range(n)]
+    if backendMic.backend == "ptb":
+        for tBlock in times:
+            backendMic.giveBlock.queueBlock(_blockSamples(tBlock), tBlock)
+        return lambda: None
+
+    def giveBlocks():
+        for tBlock in times:
+            backendMic.giveBlock(_blockSamples(tBlock), tBlock)
+
+    thread = threading.Timer(0.05, giveBlocks)
+    thread.start()
+    return thread.join
+
+
+def test_stopKeepsTheEndOfTheRecording(backendMic):
+    """Samples from before the stop which arrive after it are kept."""
+    mic, device, feed = backendMic.mic, backendMic.device, backendMic.feed
+
+    mic.record()
+    feed(DEVICE_NOW)
+    _setDeviceTime(device, 0.150)
+    mic.stop()
+    # the rest of the recording arrives after `stop()`
+    feed(DEVICE_NOW + 0.1, n=2)
+
+    assert _recordedTimes(mic) == _msRange(0, 150)
+
+
+def test_getRecordingWaitsForTheEnd(backendMic):
+    """`getRecording()` straight after `stop()` waits for the end of the
+    recording to arrive from the device."""
+    mic, device, feed = backendMic.mic, backendMic.device, backendMic.feed
+
+    mic.record()
+    feed(DEVICE_NOW)
+    _setDeviceTime(device, 0.150)
+    mic.stop()
+    done = _deliverLater(backendMic, DEVICE_NOW + 0.1)
+    try:
+        assert _recordedTimes(mic) == _msRange(0, 150)
+    finally:
+        done()
+    # it's all arrived, so the device has no more to give it
+    assert mic not in device._clients
+
+
+def test_getRecordingWhileRecordingDoesntWait(backendMic):
+    """A recording can be looked at while it's going, including before a
+    scheduled stop."""
+    mic, device, feed = backendMic.mic, backendMic.device, backendMic.feed
+
+    mic.record(stopTime=1.0)
+    feed(DEVICE_NOW)
+
+    tStart = time.monotonic()
+    assert _recordedTimes(mic) == _msRange(0, 100)
+    assert time.monotonic() - tStart < 0.25
+    assert mic in device._clients
+
+
+def test_stopTimeIsFromNow(backendMic):
+    """`stop(stopTime=...)` stops that many seconds after it's called (it used
+    to be ignored)."""
+    mic, device, feed = backendMic.mic, backendMic.device, backendMic.feed
+
+    mic.record()
+    _setDeviceTime(device, 0.100)
+    mic.stop(stopTime=0.050)
+    feed(DEVICE_NOW, n=3)
+
+    assert _recordedTimes(mic) == _msRange(0, 150)
+
+
+def test_stopKeepsAnEarlierStop(backendMic):
+    """Stopping after a stop already due, or already passed (Builder stops
+    once in the frame loop and again at the end of the routine), doesn't
+    extend the recording."""
+    mic, device, feed = backendMic.mic, backendMic.device, backendMic.feed
+
+    mic.record(stopTime=0.120)
+    _setDeviceTime(device, 0.150)
+    mic.stop()
+    _setDeviceTime(device, 0.300)
+    mic.stop()
+    feed(DEVICE_NOW, n=4)
+
+    assert _recordedTimes(mic) == _msRange(0, 120)
+
+
+def test_stopWithoutRecordingDoesNothing(backendMic):
+    mic, device = backendMic.mic, backendMic.device
+
+    mic.stop()
+
+    assert mic._tRecordingStopRequested is None
+    assert mic not in device._clients
+
+
+def test_recordBeforeTheLastRecordingIsCollected(backendMic):
+    """Recording again before the end of the last recording was collected
+    leaves that end out, and doesn't bind to the device twice."""
+    mic, device, feed = backendMic.mic, backendMic.device, backendMic.feed
+
+    mic.record()
+    feed(DEVICE_NOW)
+    _setDeviceTime(device, 0.150)
+    mic.stop()
+    _setDeviceTime(device, 0.400)
+    mic.record()
+    # the end of the first recording, then the second
+    feed(DEVICE_NOW + 0.1, n=4)
+
+    assert [c for c in device._clients if c is mic] == [mic]
+    # (the buffer holds the first recording until it is banked or cleared)
+    assert _recordedTimes(mic) == _msRange(0, 100) + _msRange(400, 500)
+
+
+def test_clearCollectsTheEndOfAStoppedRecording(backendMic):
+    """Clearing after `stop()` waits for the end of the recording, so it
+    doesn't turn up in the cleared buffer afterwards."""
+    mic, device, feed = backendMic.mic, backendMic.device, backendMic.feed
+
+    mic.record()
+    feed(DEVICE_NOW)
+    _setDeviceTime(device, 0.150)
+    mic.stop()
+    done = _deliverLater(backendMic, DEVICE_NOW + 0.1)
+    try:
+        mic.clear()
+    finally:
+        done()
+    feed(DEVICE_NOW + 0.2)
+
+    assert mic._recordingBuffer == []
+    assert mic not in device._clients
+
+
+def test_closeUnbindsAStoppedRecording(backendMic):
+    """Closing lets the device close, although the end of the recording
+    wasn't collected."""
+    mic, device, feed = backendMic.mic, backendMic.device, backendMic.feed
+    device.close = lambda: None
+
+    mic.record()
+    feed(DEVICE_NOW)
+    _setDeviceTime(device, 0.150)
+    mic.stop()
+    mic.close()
+
+    assert mic not in device._clients
 
 
 # --- Waiting for the end of a recording ---
