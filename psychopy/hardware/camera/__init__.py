@@ -5186,7 +5186,6 @@ class Camera:
 
         # current camera frame since the start of recording
         self.status = NOT_STARTED
-        self._startRecOffset = 0  # offset in samples 
         self._recording = False
         self._bufferSecs = float(bufferSecs)
         self._lastFrame = None  # use None to avoid imports for ImageStim
@@ -5975,7 +5974,6 @@ class Camera:
         self._tRecordingStartRequested = float('inf')
         self._recordingBuffer = []
         self._nRecordedFrames = 0
-        self._startRecOffset = 0
         self._tRecordingStopRequested = None
 
         # reset the last frame
@@ -6325,21 +6323,13 @@ class Camera:
         self._waitForAudioTail()
 
         # Backends which stream into their clients' buffers have left the
-        # samples with us, so those are the recording.
+        # samples with us, so those are the recording. They are trimmed to the
+        # requested start and stop as they are written, so are used as they are.
         if self._recordingBuffer:
             self._mergeAudioFragments()
-            audioTrack = AudioClip(
+            return AudioClip(
                 self._recordingBuffer[0],
                 sampleRateHz=self.mic.sampleRateHz)
-
-            # drop the samples captured before the recording was asked to start
-            if self._startRecOffset > 0:
-                audioTrack = audioTrack.trimmed(
-                    direction='start',
-                    duration=self._startRecOffset,
-                    units='samples')
-
-            return audioTrack
 
         # otherwise the recording is held by the device itself
         try:

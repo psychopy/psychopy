@@ -790,7 +790,6 @@ def _makeCameraClient(mic, tStart, tStop):
     cam._tRecordingStopRequested = tStop
     cam._recordingBuffer = []
     cam._nRecordedFrames = 0
-    cam._startRecOffset = 0
     if hasattr(mic, 'bind'):
         mic.bind(cam)
 
