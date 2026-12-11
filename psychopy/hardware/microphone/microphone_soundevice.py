@@ -263,16 +263,12 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
                 if reqStartTime < absBlockEndTime and (
                         reqStopTime is None or absBlockStartTime < reqStopTime):
                     
-                    block = indata
-                    if not mic._isRecording:
-                        # this is the first block of the recording, so drop the samples from
-                        # before the requested start time
-                        startOffset = max(
-                            0, round((reqStartTime - absBlockStartTime) * self._sampleRateHz))
-                        block = indata[startOffset:]
-                        mic._isRecording = True
-                    mic._recordingBuffer.append(block.copy())
-                    mic._nRecordedFrames += len(block)
+                    # drop samples from before the requested start or after the requested stop
+                    block = indata[self._getRecordingSlice(mic, absBlockStartTime, frames)]
+                    mic._isRecording = True
+                    if len(block):
+                        mic._recordingBuffer.append(block.copy())
+                        mic._nRecordedFrames += len(block)
 
                     if reqStopTime is not None and absBlockEndTime >= reqStopTime:
                         mic._isRecording = False

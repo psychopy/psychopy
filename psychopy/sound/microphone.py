@@ -87,8 +87,8 @@ class Microphone:
         self._recordingBuffer = []
         self._nRecordedFrames = 0
         self._active = False  # whether the microphone is currently active (i.e. recording or paused)
-        # whether the device has started writing the current recording to the buffer (it trims
-        # the samples from before the requested start time off the first block it writes)
+        # whether audio for the current recording has started arriving (set by backends which
+        # stream into their clients' buffers)
         self._isRecording = False
 
         # setup clips and transcripts dicts
@@ -266,7 +266,7 @@ class Microphone:
             self._tRecordingStartRequested = now + float(when) - clock.getTime()
         if stopTime is not None:
             self._tRecordingStopRequested = self._tRecordingStartRequested + stopTime
-        # this is a new recording, so its first block needs trimming to the start time
+        # this is a new recording, so no audio for it has arrived yet
         self._isRecording = False
 
         self.device.bind(self)  # register with device to receive audio data

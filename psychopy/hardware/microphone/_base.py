@@ -290,6 +290,43 @@ class BaseMicrophoneDevice(BaseDevice):
             "it is not bound to."
         )
 
+    def _getRecordingSlice(self, client, absBlockStartTime, nSamples):
+        """Get which samples of a block from the stream belong to a client's
+        recording.
+
+        A block can straddle the requested start or stop time of a recording,
+        so only the samples between them are kept: the rest were captured
+        before the recording was asked to start or after it was asked to stop.
+
+        Parameters
+        ----------
+        client : object
+            Bound client (e.g. `psychopy.sound.Microphone`), which has the
+            attributes `_tRecordingStartRequested` and
+            `_tRecordingStopRequested`, in this device's timebase.
+        absBlockStartTime : float
+            Time the first sample in the block was captured, in this device's
+            timebase.
+        nSamples : int
+            Number of samples in the block.
+
+        Returns
+        -------
+        slice
+            Slice of the block's samples within the recording (empty if none
+            are).
+        """
+        start = round(
+            (client._tRecordingStartRequested - absBlockStartTime) * self._sampleRateHz)
+        start = min(max(0, start), nSamples)
+        stop = nSamples
+        if client._tRecordingStopRequested is not None:
+            stop = round(
+                (client._tRecordingStopRequested - absBlockStartTime) * self._sampleRateHz)
+            stop = min(max(start, stop), nSamples)
+
+        return slice(start, stop)
+
     def unbindAll(self):
         """Unbind all Microphone objects from this device stream.
         """
