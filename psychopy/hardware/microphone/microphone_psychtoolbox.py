@@ -137,6 +137,15 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
     # `Microphone.getDevices()`
     enforceWASAPI = True
 
+    # Drift estimates larger than this (as a fraction) are taken to be wrong:
+    # sound cards' clocks are good to within 100 ppm or so.
+    _maxClockDrift = 1e-3
+    # Reads of the stream this many in a row, all further from the drift's fit
+    # than a block, mean samples went missing (see `_measureClockDrift`).
+    _maxOffFitReads = 5
+    # reads needed before a read can be told to be off the fit
+    _minFitReads = 10
+
     def __init__(
             self,
             index=None,
@@ -285,6 +294,11 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         self._pollingInterval = pollingInterval
         self._pollingTimerThread = None  # set later
         self._pollingLock = threading.Lock()  # lock to prevent race conditions
+        # for correcting stream times for the sound card's clock drift, see
+        # `_getStreamTime`
+        self._tLastRead = None  # when the stream was last read
+        self._blockSecs = None  # duration of the stream's blocks
+        self._resetClockDrift()
 
         # status flag for Builder
         self._statusFlag = NOT_STARTED
@@ -1113,6 +1127,188 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         """
         return GetSecs()
     
+    def _resetClockDrift(self, captureStartTime=None):
+        """Start measuring the drift of the stream's clock afresh, for a stream
+        started at `captureStartTime`, see `_getStreamTime`."""
+        self._driftCaptureStartTime = captureStartTime
+        # drift and offset (from samples having gone missing) taken out
+        self._clockDrift = 0.0
+        self._streamTimeOffset = 0.0
+        # Running least squares fit of how late reads were against position,
+        # with a line for each stretch of the stream between samples going
+        # missing, all with the same slope (the drift). These are the sums for
+        # the stretches before this one ...
+        self._driftPooledN = 0
+        self._driftPooledSxx = self._driftPooledSxy = self._driftPooledSyy = 0.0
+        self._driftNSegments = 1
+        self._driftFirstMeans = None  # (x, y) means of the first stretch
+        # ... and for this one
+        self._startDriftSegment()
+        self._offFitReads = []  # reads in a row which were off the fit, (x, y)
+
+    def _startDriftSegment(self):
+        """Start the fit of a new stretch of the stream, see
+        `_resetClockDrift`."""
+        self._driftN = 0
+        self._driftMeanX = self._driftMeanY = 0.0
+        self._driftSxx = self._driftSxy = self._driftSyy = 0.0
+
+    def _addDriftRead(self, x, y):
+        """Add a read to the fit of the current stretch of the stream."""
+        self._driftN += 1
+        dx = x - self._driftMeanX
+        dy = y - self._driftMeanY
+        self._driftMeanX += dx / self._driftN
+        self._driftMeanY += dy / self._driftN
+        self._driftSxx += dx * (x - self._driftMeanX)
+        self._driftSxy += dx * (y - self._driftMeanY)
+        self._driftSyy += dy * (y - self._driftMeanY)
+
+    def _gateClockDrift(self, drift, driftVar):
+        """Get how much of a measured drift to take out, given how uncertain
+        it is (its variance).
+
+        Until there are enough reads to tell the drift from how late each read
+        happened to be, which varies by up to a block, a measure of it is
+        mostly that, and taking it out would make the times worse than leaving
+        them. So none of it is taken out until it's three times its standard
+        error, and all of it once it's well clear of that. (Of the ways tried,
+        this was the one which never made times worse than leaving them, on
+        simulated streams.)
+        """
+        return drift * max(0.0, 1.0 - 9.0 * driftVar / drift ** 2) if drift else 0.0
+
+    def _measureClockDrift(self, captureStartTime, endPositionSecs, tRead):
+        """Take the time the stream was read at into the measure of its clock
+        drift, see `_getStreamTime`.
+
+        Parameters
+        ----------
+        captureStartTime : float
+            Time the stream started capturing, as Psychtoolbox gives it.
+        endPositionSecs : float
+            Position in the stream of the end of the samples read, in seconds
+            at the nominal sample rate.
+        tRead : float
+            Time the samples were read, on `_getTime()`'s clock.
+        """
+        tLastRead, self._tLastRead = self._tLastRead, tRead
+
+        if captureStartTime != self._driftCaptureStartTime:
+            self._resetClockDrift(captureStartTime)  # the stream was started again
+
+        if self._blockSecs is None:
+            # the stream's block size is only known once it's running
+            status = getattr(self._stream, 'status', None)
+            if isinstance(status, dict) and status.get('BufferSize', 0) > 0:
+                self._blockSecs = status['BufferSize'] / self._sampleRateHz
+            return
+
+        # A read a block or more after the last one is a block's length or
+        # less after the last block arrived, by an amount which doesn't depend
+        # on how often the stream is read. One sooner after the last read only
+        # finds samples if a block arrived in between, so is read sooner after
+        # it, and would skew the fit towards whenever it's read often.
+        if tLastRead is None or tRead - tLastRead < self._blockSecs:
+            return
+
+        # how late this read was, which drifts with the stream's clock
+        x = endPositionSecs
+        y = tRead - captureStartTime - endPositionSecs
+
+        sxx = self._driftPooledSxx + self._driftSxx
+        nReads = self._driftPooledN + self._driftN
+        if nReads >= self._minFitReads and sxx > 0 and self._driftN:
+            # Reads vary by up to a block about the fit. A read further off
+            # than that is left out of it, as it would skew it: it may have
+            # been held up. Several in a row mean samples went missing, which
+            # Psychtoolbox doesn't count, so the samples since were really
+            # captured later than counting puts them, by as much as the reads
+            # are off. The stream is fitted from there as a new stretch.
+            slope = (self._driftPooledSxy + self._driftSxy) / sxx
+            offFit = y - (self._driftMeanY + slope * (x - self._driftMeanX))
+            if abs(offFit) > self._blockSecs:
+                self._offFitReads.append((x, y))
+                if len(self._offFitReads) < self._maxOffFitReads:
+                    return
+                logging.debug(
+                    "Microphone stream reads {:.1f} ms off where counting samples puts "
+                    "them, taking it that samples went missing".format(offFit * 1000))
+                if self._driftFirstMeans is None:
+                    self._driftFirstMeans = (self._driftMeanX, self._driftMeanY)
+                self._driftPooledN += self._driftN
+                self._driftPooledSxx += self._driftSxx
+                self._driftPooledSxy += self._driftSxy
+                self._driftPooledSyy += self._driftSyy
+                self._driftNSegments += 1
+                self._startDriftSegment()
+                for read in self._offFitReads:
+                    self._addDriftRead(*read)
+                self._offFitReads = []
+            else:
+                self._offFitReads = []
+                self._addDriftRead(x, y)
+        else:
+            self._addDriftRead(x, y)
+
+        self._updateClockDrift()
+
+    def _updateClockDrift(self):
+        """Work out the drift and offset to take out of the stream's times
+        from the fit, see `_measureClockDrift`."""
+        sxx = self._driftPooledSxx + self._driftSxx
+        sxy = self._driftPooledSxy + self._driftSxy
+        syy = self._driftPooledSyy + self._driftSyy
+        # one line per stretch, sharing a slope
+        dof = self._driftPooledN + self._driftN - self._driftNSegments - 1
+        if dof < 1 or sxx <= 0:
+            return
+
+        drift = sxy / sxx
+        if abs(drift) > self._maxClockDrift:
+            return  # not believable, see `_maxClockDrift`
+
+        driftVar = max(syy - drift * sxy, 0.0) / dof / sxx
+        drift = self._gateClockDrift(drift, driftVar)
+        self._clockDrift = drift
+
+        # how much later this stretch's reads are than the first's, at the
+        # same position, which is how much went missing in between
+        if self._driftFirstMeans is not None:
+            firstX, firstY = self._driftFirstMeans
+            self._streamTimeOffset = \
+                (self._driftMeanY - drift * self._driftMeanX) - (firstY - drift * firstX)
+
+    def _getStreamTime(self, captureStartTime, positionSecs):
+        """Get the time a sample in the stream was captured, on `_getTime()`'s
+        clock.
+
+        Psychtoolbox gives the time the stream started capturing, and counts
+        samples from there at the nominal sample rate. The sound card's clock
+        drifts from the host's though, by 39 ppm (2.3 ms a minute) as measured,
+        so samples' times drift further and further from when they were
+        captured as the stream runs: 140 ms an hour. The drift is measured by
+        how much later each read of the stream is than its samples' times
+        (`_measureClockDrift`), which goes up with it, and taken out. Samples
+        which go missing make the reads later than counting puts them all at
+        once instead, which is taken out too.
+
+        Parameters
+        ----------
+        captureStartTime : float
+            Time the stream started capturing, as Psychtoolbox gives it.
+        positionSecs : float
+            Position of the sample in the stream, in seconds at the nominal
+            sample rate.
+
+        Returns
+        -------
+        float
+            Time the sample was captured.
+        """
+        return captureStartTime + positionSecs * (1.0 + self._clockDrift) + \
+            self._streamTimeOffset
+
     def _isCapturing(self):
         """Whether the stream is running and delivering samples (`bool`).
         """
@@ -1183,8 +1379,12 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
 
         # poll the buffer and get new audio samples
         audioData, absRecPosition, overflow, cStartTime = self._stream.get_audio_data()
+        tRead = self._getTime()
         sampleCount = len(audioData)
         self._rtBuffer = audioData.copy()
+        if sampleCount:
+            self._measureClockDrift(
+                cStartTime, (absRecPosition + sampleCount) / self._sampleRateHz, tRead)
         
         # detect and handle the microphone going to sleep
         if sampleCount:
@@ -1217,9 +1417,10 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         # add samples to recording buffer
         if sampleCount and self._clients:
             # compute the absulute time of the end of the current recording pos
-            absBlockStartTime = cStartTime + (absRecPosition / self._sampleRateHz)
-            absBlockEndTime = cStartTime + (
-                (absRecPosition + sampleCount) / self._sampleRateHz)
+            absBlockStartTime = self._getStreamTime(
+                cStartTime, absRecPosition / self._sampleRateHz)
+            absBlockEndTime = self._getStreamTime(
+                cStartTime, (absRecPosition + sampleCount) / self._sampleRateHz)
             
             # iterate over attached microphone objects and write data to their 
             # recording buffers if we're past the requested start time
@@ -1237,8 +1438,8 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
 
         # only once the clients have their samples, see `waitForSamples()`
         if sampleCount:
-            self._absLastBlockEndTime = cStartTime + (
-                (absRecPosition + sampleCount) / self._sampleRateHz)
+            self._absLastBlockEndTime = self._getStreamTime(
+                cStartTime, (absRecPosition + sampleCount) / self._sampleRateHz)
 
         # if self.recordingFull and not self._policyWhenFull == 'ignore':
         #     if self._policyWhenFull == 'warn':

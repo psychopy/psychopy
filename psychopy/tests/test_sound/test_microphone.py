@@ -190,6 +190,9 @@ def _makePsychtoolboxDevice():
     device._absLastBlockEndTime = float('-inf')
     device._isStarted = True
     device._pollingLock = threading.Lock()
+    device._tLastRead = None
+    device._blockSecs = None
+    device._resetClockDrift()
     pending = []
 
     def getAudioData():
@@ -1064,4 +1067,97 @@ def test_cameraRecordLeavesOutAudioFromBetweenRecordings(backend):
     giveBlock(_blockSamples(DEVICE_NOW + 0.4), DEVICE_NOW + 0.4)
 
     assert _bufferTimes(cam._recordingBuffer) == _msRange(400, 500)
+
+
+# --- Psychtoolbox clock drift ---
+#
+# Psychtoolbox counts samples from when its stream started at the nominal
+# sample rate, so its times drifted with the sound card's clock: 2.3 ms a
+# minute, measured. The drift is measured by how late each read of the stream
+# is, which goes up with it. Here the blocks are long (100 ms), so the drift is
+# made larger to match.
+
+def _readDriftingStream(nBlocks, drift, lostAt=None, lostSecs=0.0, seed=0):
+    """Have a Psychtoolbox device read a stream whose clock runs `drift` slow,
+    one block at a time, each read a random time (up to a block) after the
+    block arrived. If `lostAt` is given, `lostSecs` of samples go missing
+    before that block, without Psychtoolbox counting them.
+
+    Returns
+    -------
+    tuple
+        The device, and the times each block really ended and the device put
+        its end at.
+    """
+    device, giveBlock = _makeStreamingDevice("ptb")
+    device._stream.status = {'BufferSize': BLOCK}
+    clock = [DEVICE_NOW]
+    device._getTime = lambda: clock[0]
+    rng = np.random.default_rng(seed)
+
+    tTrueEnds, tDeviceEnds = [], []
+    for k in range(nBlocks):
+        tCounted = DEVICE_NOW + k * BLOCK_SECS  # where counting puts it
+        lost = lostSecs if lostAt is not None and k >= lostAt else 0.0
+        tTrue = DEVICE_NOW + (k * BLOCK_SECS + lost) * (1 + drift)
+        tTrueEnd = tTrue + BLOCK_SECS * (1 + drift)
+        clock[0] = tTrueEnd + rng.uniform(0, BLOCK_SECS)  # when it's read
+        giveBlock(_blockSamples(tCounted), tCounted)
+        tTrueEnds.append(tTrueEnd)
+        tDeviceEnds.append(device._absLastBlockEndTime)
+
+    return device, np.array(tTrueEnds), np.array(tDeviceEnds)
+
+
+def test_psychtoolboxTimesFollowDrift():
+    drift = 500e-6
+    device, tTrue, tDevice = _readDriftingStream(2000, drift)
+
+    # counting alone would be 100 ms out by the end (up to 9 ms seen, over
+    # 30 random seeds)
+    assert abs(tDevice[-1] - tTrue[-1]) < 0.020
+    assert device._clockDrift == pytest.approx(drift, rel=0.2)
+
+
+def test_psychtoolboxTimesWithoutDrift():
+    """A stream which doesn't drift isn't made to."""
+    device, tTrue, tDevice = _readDriftingStream(2000, 0.0)
+
+    # (up to 5 ms seen, at any point, over 30 random seeds)
+    assert np.max(np.abs(tDevice - tTrue)) < 0.010
+
+
+def test_psychtoolboxDriftUncertainAtFirst():
+    """Before there are enough reads to tell the drift from how late each read
+    happened to be, the correction is held back, rather than making the times
+    worse than leaving them."""
+    drift = 500e-6
+    device, tTrue, tDevice = _readDriftingStream(20, drift)
+
+    # the drift has moved them by 1 ms so far
+    assert np.max(np.abs(tDevice - tTrue)) < 0.003
+
+
+def test_psychtoolboxSamplesGoingMissing():
+    """Samples which go missing, without Psychtoolbox counting them, would put
+    every block after them early, and would throw out the measure of the drift
+    if taken into it."""
+    drift = 500e-6
+    device, tTrue, tDevice = _readDriftingStream(
+        2000, drift, lostAt=1000, lostSecs=0.25)
+
+    assert abs(tDevice[-1] - tTrue[-1]) < 0.020
+    assert device._clockDrift == pytest.approx(drift, rel=0.2)
+
+
+def test_psychtoolboxDriftMeasuredAfreshForNewStream():
+    """A stream started again counts from its new start, so its drift is
+    measured from there."""
+    device, tTrue, tDevice = _readDriftingStream(500, 500e-6)
+    assert device._clockDrift != 0.0
+
+    device._measureClockDrift(DEVICE_NOW + 100.0, 0.1, DEVICE_NOW + 100.2)
+
+    assert device._clockDrift == 0.0
+    assert device._streamTimeOffset == 0.0
 
