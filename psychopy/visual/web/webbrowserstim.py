@@ -33,7 +33,7 @@ __all__ = ['WebBrowserStim']
 DEFAULT_RESOLUTION = (1024, 768)
 
 # ways `WebBrowserStim` can read its `source`
-SOURCE_TYPES = ('auto', 'url', 'html', 'folder')
+SOURCE_TYPES = ('auto', 'url', 'html', 'file', 'folder')
 
 # page shown when there is no `source`, as the server shows
 _BLANK_HTML = '<!doctype html><html><body></body></html>'
@@ -132,6 +132,18 @@ def _folderUrl(path):
     return index.resolve().as_uri()
 
 
+def _fileUrl(path):
+    """The ``file://`` address of a file, raising an error if the file is
+    missing."""
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError("File {} doesn't exist".format(path))
+    if path.is_dir():
+        raise IsADirectoryError(
+            "{} is a folder, use sourceType='folder' to show it".format(path))
+    return path.resolve().as_uri()
+
+
 def _resolveSource(source, sourceType='auto'):
     """Work out what to load for a `WebBrowserStim` `source`.
 
@@ -160,6 +172,8 @@ def _resolveSource(source, sourceType='auto'):
         return 'url', str(source)
     if sourceType == 'html':
         return 'html', str(source)
+    if sourceType == 'file':
+        return 'url', _fileUrl(os.fspath(source))
     if sourceType == 'folder':
         return 'url', _folderUrl(os.fspath(source))
     # 'auto', checking for HTML first so it isn't looked for as a file
@@ -214,10 +228,11 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         Page to show, read as `sourceType` says. `None` shows a blank page.
     sourceType : str or None
         How to read `source`: `'url'` as the address of a page, `'html'` as
-        the HTML of a page, `'folder'` as a folder whose ``index.html`` is
-        shown (so it can load images, scripts etc. from the folder), and
-        `'auto'` (or `None`) as a folder if it is one, a local file if it is
-        one, HTML if it starts with ``<``, and an address otherwise.
+        the HTML of a page, `'file'` as the path of a local file, `'folder'`
+        as a folder whose ``index.html`` is shown (so it can load images,
+        scripts etc. from the folder), and `'auto'` (or `None`) as a folder
+        if it is one, a local file if it is one, HTML if it starts with ``<``,
+        and an address otherwise.
     baseUrl : str or None
         Address relative links are relative to when `source` is HTML, e.g. a
         ``file://`` folder to load local images from (see `setHtml`).
@@ -643,10 +658,10 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
             page.
         sourceType : str or None
             How to read `source`: `'url'` as the address of a page, `'html'`
-            as the HTML of a page, `'folder'` as a folder whose ``index.html``
-            is shown, and `'auto'` (or `None`) as a folder if it is one, a
-            local file if it is one, HTML if it starts with ``<``, and an
-            address otherwise.
+            as the HTML of a page, `'file'` as the path of a local file,
+            `'folder'` as a folder whose ``index.html`` is shown, and `'auto'`
+            (or `None`) as a folder if it is one, a local file if it is one,
+            HTML if it starts with ``<``, and an address otherwise.
         baseUrl : str or None
             Address relative links are relative to when `source` is HTML (see
             `setHtml`).
@@ -717,6 +732,26 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         if log or (log is None and self.autoLog):
             self.win.logOnFlip(
                 "Set {} html ({} characters)".format(self.name, len(html)),
+                level=logging.EXP, obj=self)
+
+    def setFile(self, file, log=None):
+        """Show a page from a local file, e.g. an ``.html`` file.
+
+        The file is gone to at its ``file://`` address, so images, scripts
+        etc. beside it load, and `url` is its address.
+
+        Parameters
+        ----------
+        file : str or path-like
+            Path of the file.
+        log : bool or None
+            Whether to log the change, `autoLog` if `None`.
+
+        """
+        self.setUrl(_fileUrl(file), log=False)
+        if log or (log is None and self.autoLog):
+            self.win.logOnFlip(
+                "Set {} file={}".format(self.name, os.fspath(file)),
                 level=logging.EXP, obj=self)
 
     def back(self):
