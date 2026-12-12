@@ -1185,11 +1185,8 @@ class Experiment:
                     if not recognised:
                         unknownParams.append(paramNode.get("name"))
                 # get condition names from within conditionsFile, if any:
-                try:
-                    # psychophysicsstaircase demo has no such param
-                    conditionsFile = loop.params['conditionsFile'].val
-                except Exception:
-                    conditionsFile = None
+                conditionsParam = loop.getConditionsFileParam()
+                conditionsFile = conditionsParam.val if conditionsParam is not None else None
                 if conditionsFile in ['None', '']:
                     conditionsFile = None
                 if conditionsFile:
@@ -1537,9 +1534,9 @@ class Experiment:
         for thisEntry in self.flow:
             if thisEntry.getType() == 'LoopInitiator':
                 # find all loops and check for conditions filename
-                params = thisEntry.loop.params
-                if 'conditionsFile' in params:
-                    condsPaths = findPathsInFile(params['conditionsFile'].val)
+                conditionsParam = thisEntry.loop.getConditionsFileParam()
+                if conditionsParam is not None:
+                    condsPaths = findPathsInFile(conditionsParam.val)
                     # If handled, remove non-conditions file resources
                     if handled:
                         condsPathsRef = copy(condsPaths)  # copy of condsPaths for reference in loop

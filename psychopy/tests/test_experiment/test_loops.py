@@ -6,12 +6,68 @@ from tempfile import mkdtemp
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from ..utils import TESTS_DATA_PATH
 from psychopy import experiment, core, logging
 
 from psychopy import prefs, core
 prefs.hardware['audioLib'] = ['ptb', 'sounddevice']
+
+
+@pytest.mark.parametrize("target", ["PsychoPy", "PsychoJS"])
+@pytest.mark.parametrize("stair_type", ["simple", "QUEST", "questplus"])
+def test_multistair_compiles_with_selected_conditions_file(tmp_path, target, stair_type):
+    exp = experiment.Experiment()
+    exp.filename = str(tmp_path / "staircase.psyexp")
+    exp.addRoutine("trial")
+    exp.flow.addRoutine(exp.routines["trial"], 0)
+    loop = experiment.loops.MultiStairHandler(exp=exp, name="stairs", stairType=stair_type)
+    for kind in ("simple", "QUEST", "questplus"):
+        path = tmp_path / f"{kind}.csv"
+        path.write_text("label,startVal\nlow,0.5\nhigh,0.8\n", encoding="utf-8")
+        loop.params[f"conditionsFile_{kind}"].val = path.name
+    exp.flow.addLoop(loop, startPos=0, endPos=1)
+
+    script = exp.writeScript(target=target)
+
+    assert any(
+        f"{stair_type}.csv" in line and ".importConditions(" in line
+        for line in script.splitlines()
+    )
+    if target == "PsychoPy":
+        compile(script, exp.filename, "exec")
+    else:
+        for kind in ("simple", "QUEST", "questplus"):
+            assert (f"{kind}.csv" in script) == (kind == stair_type)
+
+
+@pytest.mark.parametrize("param_name", ["conditionsFile_QUEST", "conditionsFile"])
+def test_multistair_restores_conditions_file_from_xml(tmp_path, monkeypatch, param_name):
+    monkeypatch.chdir(tmp_path)
+    conditions = tmp_path / "saved-conditions.csv"
+    conditions.write_text("label,startVal,trialFeature\nlow,0.5,1\n", encoding="utf-8")
+    exp = experiment.Experiment()
+    exp.addRoutine("trial")
+    exp.flow.addRoutine(exp.routines["trial"], 0)
+    loop = experiment.loops.MultiStairHandler(exp=exp, name="stairs", stairType="QUEST")
+    if param_name == "conditionsFile":
+        loop.params[param_name] = experiment.Param(conditions.name, valType="file")
+    else:
+        loop.params[param_name].val = conditions.name
+    exp.flow.addLoop(loop, startPos=0, endPos=1)
+
+    filename = exp.saveToXML(tmp_path / "saved.psyexp")
+    restored = experiment.Experiment()
+    restored.loadFromXML(filename)
+
+    assert "trialFeature" in restored.namespace.user
+    for target in ("PsychoPy", "PsychoJS"):
+        script = restored.writeScript(target=target)
+        assert any(
+            conditions.name in line and ".importConditions(" in line
+            for line in script.splitlines()
+        )
 
 
 class TestLoops:
