@@ -9,7 +9,10 @@ from psychopy import data
 
 
 @pytest.mark.parametrize("have_xlrd", [False, True], ids=["openpyxl", "pandas"])
-def test_excel_conditions_preserve_interior_blank_rows(tmp_path, monkeypatch, have_xlrd):
+@pytest.mark.parametrize("styled_tail", [False, True], ids=["plain-tail", "styled-tail"])
+def test_excel_conditions_preserve_interior_blank_rows(
+    tmp_path, monkeypatch, have_xlrd, styled_tail
+):
     path = tmp_path / "chooseRule.xlsx"
     workbook = openpyxl.Workbook()
     sheet = workbook.active
@@ -18,8 +21,10 @@ def test_excel_conditions_preserve_interior_blank_rows(tmp_path, monkeypatch, ha
     sheet.append(["colour.xlsx", None])
     sheet.append([None, None])
     sheet.append(["number.xlsx", 0])
-    # Formatting an empty cell extends the worksheet past the last trial.
-    sheet["A60"].number_format = "@"
+    sheet.append([None, None])
+    if styled_tail:
+        # Formatting an empty cell extends the worksheet past the last trial.
+        sheet["A60"].number_format = "@"
     workbook.save(path)
 
     monkeypatch.setattr(data.utils, "haveXlrd", have_xlrd)
