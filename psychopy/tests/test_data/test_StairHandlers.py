@@ -881,6 +881,65 @@ def makeBasicResponseCycles(cycles=10, nCorrect=4, nIncorrect=4,
         return responses
 
 
+
+def _makeQuestObject():
+    from psychopy.contrib.quest import QuestObject
+    return QuestObject(tGuess=0, tGuessSd=1, pThreshold=0.82, beta=3.5,
+                       delta=0.01, gamma=0.5)
+
+
+def test_QuestObject_p_outside_table():
+    # Outside the internal table, p() must return the psychometric function's
+    # asymptotes (Psychtoolbox QuestP), not the table's intensity limits.
+    q = _makeQuestObject()
+    gamma, delta = q.gamma, q.delta
+    assert np.isclose(q.p(-100), gamma)
+    assert np.isclose(q.p(100), delta * gamma + (1 - delta))
+    assert q.p(-100) == q.p2[0]
+    assert q.p(100) == q.p2[-1]
+
+
+def test_QuestObject_pdf_at_and_beta_analysis():
+    import io
+    q = _makeQuestObject()
+    for intensity, response in [(0.2, 1), (0.1, 0), (0.0, 1), (-0.1, 1)]:
+        q.update(intensity, response)
+    t, p = q.mode()
+    assert q.pdf_at(t) == p
+    stream = io.StringIO()
+    q.beta_analysis(stream=stream)
+    assert len(stream.getvalue().splitlines()[-1].split()) == 5
+
+
+def test_QuestObject_update_upper_table_edge():
+    # tGuess - (dim/2 + 1) * grain maps one step past the end of the
+    # psychometric table; it must be clamped (with a warning), not raise
+    q = _makeQuestObject()
+    intensity = q.tGuess - (q.dim / 2 + 1) * q.grain
+    with pytest.warns(RuntimeWarning):
+        q.update(intensity, 1)
+    with pytest.raises(RuntimeError):
+        q.update(0, 2)
+
+
+def test_QuestObject_recompute_normalizePdf():
+    q = _makeQuestObject()
+    q.update(0.1, 1)
+    q.update(-0.1, 0)
+    mean = q.mean()
+    q.normalizePdf = True
+    q.recompute()
+    assert np.isclose(q.pdf.sum(), 1)
+    assert np.isclose(q.mean(), mean)
+
+
+def test_QuestHandler_simulate_mode():
+    q = data.QuestHandler(0.5, 0.2, pThreshold=0.63, gamma=0.01,
+                          nTrials=20, minVal=0, maxVal=1, method='mode')
+    next(q)
+    assert q.simulate(tActual=0.4) in (True, False)
+
+
 def test_QuestPlusHandler():
     import sys
     if not (sys.version_info.major == 3 and sys.version_info.minor >= 6):

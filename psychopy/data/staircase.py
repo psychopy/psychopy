@@ -1048,7 +1048,7 @@ class QuestHandler(StairHandler):
         if self.method == 'mean':
             tTest = self._quest.mean()
         elif self.method == 'mode':
-            tTest = self._quest.mode()
+            tTest = self._quest.mode()[0]
         elif self.method == 'quantile':
             tTest = self._quest.quantile()
         return self._quest.simulate(tTest, tActual)
