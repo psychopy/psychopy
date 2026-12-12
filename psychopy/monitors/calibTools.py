@@ -1237,7 +1237,7 @@ def gammaFun(xx, minLum, maxLum, gamma, eq=1, a=None, b=None, k=None):
             raise AttributeError(msg)
         elif nMissing == 1:
             if a is None:
-                a = minLum - b ** invGamma  # when y=min, x=0
+                a = minLum - b ** gamma  # when y=min, x=0
             elif b is None:
                 if a >= minLum:
                     b = 0.1 ** invGamma  # can't take inv power of -ve
