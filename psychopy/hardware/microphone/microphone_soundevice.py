@@ -57,12 +57,15 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
     # averages out more of their jitter, shorter follows the drift between the
     # sound card's clock and the host's more closely.
     _blockTimeAveragingSecs = 1.0
-    # Counting starts again when blocks are timestamped this far (s) from where
-    # counting puts them ...
+    # Blocks timestamped this far (s) from where counting puts them are left
+    # out of the average: their callbacks were held up, or samples have gone
+    # missing ...
     _blockTimeMaxError = 0.005
-    # ... this many blocks in a row: samples have gone missing. Fewer are left
-    # out of the average, as are any from callbacks which were held up.
-    _blockTimeMaxErrorBlocks = 5
+    # ... which is when this many in a row are off by the same amount (to
+    # within `_blockTimeMaxError`), so the count is moved on by that much.
+    # Held up callbacks catch up instead, each arriving closer to where the
+    # count puts it.
+    _blockTimeMaxErrorBlocks = 3
 
     def __init__(
             self,
@@ -263,7 +266,31 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         self._tFirstCountedSample = None  # capture time of the first sample counted
         self._nCountedSamples = 0  # samples counted since then
         self._nCountedBlocks = 0  # blocks counted since then
-        self._nBlocksOffCount = 0  # blocks in a row timestamped far from the count
+        self._blockErrorsOff = []  # how far off the last blocks in a row were
+
+    def _moveBlockClock(self, step, frames):
+        """Move the sample count on by `step` (s), for samples which went
+        missing, see `_getBlockStartTime`.
+
+        Parameters
+        ----------
+        step : float
+            How far the last blocks were from where the count put them (s).
+        frames : int
+            Number of samples in the last block.
+        """
+        # whole blocks go missing (with WASAPI, when the buffer holds a whole
+        # number of them), so leave out the timestamps' own jitter
+        blockDuration = frames / self._sampleRateHz
+        nBlocks = round(step / blockDuration)
+        if nBlocks and abs(step - nBlocks * blockDuration) <= self._blockTimeMaxError / 2:
+            step = nBlocks * blockDuration
+        logging.debug(
+            "Microphone blocks timestamped {:.1f} ms from where counting samples puts them, "
+            "moving the count on by {:.2f} ms".format(
+                self._blockErrorsOff[-1] * 1000, step * 1000))
+        self._tFirstCountedSample += step
+        self._blockErrorsOff = []
 
     def _estimateBlockStartTime(self, timedat, frames):
         """Estimate the time the first sample of a block was captured from the
@@ -317,9 +344,21 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         minute, as measured). Block times come out within 0.04 ms SD of the
         sample clock, once the first second has been averaged over.
 
-        Counting starts again from the next block if samples go missing: on an
-        input overflow, or when blocks keep arriving timestamped well away from
-        where the count puts them.
+        When samples go missing, with or without an input overflow to say so,
+        blocks keep arriving steadily off from where the count puts them, and
+        the count is moved on by that much. With WASAPI, whole blocks go
+        missing when the stream's buffer holds a whole number of them, as its
+        default one does (see `streamLatency` in the class docstring), so the
+        step is rounded to whole blocks, which keeps the count exact. Callbacks
+        which were held up are left out, as are the blocks that come all at
+        once after them. Measured against a stream which didn't lose any
+        samples, by holding up the callback on purpose: the count was 0.1 ms
+        or less out from the block after the step was found, where starting
+        it again put blocks up to 5 ms late for the next second, and the 2-3
+        blocks before that are still timed by the old count. With a buffer of
+        some blocks and a part (as 'low' gives, 22 ms), the part is left over
+        after the loss, which puts blocks later than they were captured by up
+        to a block (2 ms, measured), and that can't be told from the callbacks.
 
         Parameters
         ----------
@@ -328,7 +367,8 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         frames : int
             Number of samples in the block.
         status : CallbackFlags or None
-            Status of the callback, as the stream gives it.
+            Status of the callback, as the stream gives it. Not used: an input
+            overflow is found from the blocks after it, as is any other loss.
 
         Returns
         -------
@@ -337,8 +377,9 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         """
         estimate = self._estimateBlockStartTime(timedat, frames)
 
-        if status is not None and status.input_overflow:
-            self._resetBlockClock()  # samples were dropped before this block
+        # An input overflow is handled as any other samples going missing: the
+        # blocks after it come all at once, so this one's timestamp is no
+        # better a guess of when it was captured than the count's.
 
         if self._tFirstCountedSample is None:
             # start counting from this block
@@ -348,7 +389,7 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         else:
             counted = self._tFirstCountedSample + self._nCountedSamples / self._sampleRateHz
             if abs(estimate - counted) <= self._blockTimeMaxError:
-                self._nBlocksOffCount = 0
+                self._blockErrorsOff = []
                 # Average the first sample's time over the blocks so far, then
                 # over the last `_blockTimeAveragingSecs` or so, weighting
                 # recent blocks more, to follow drift.
@@ -358,15 +399,13 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
                     frames / self._sampleRateHz / self._blockTimeAveragingSecs)
                 self._tFirstCountedSample += weight * (estimate - counted)
             else:
-                # A callback which was held up is left out. Many in a row means
-                # samples have gone missing, so the count is out.
-                self._nBlocksOffCount += 1
-                if self._nBlocksOffCount >= self._blockTimeMaxErrorBlocks:
-                    logging.debug(
-                        "Microphone blocks timestamped {:.1f} ms from where counting samples "
-                        "puts them, counting again".format((estimate - counted) * 1000))
-                    self._resetBlockClock()
-                    return self._getBlockStartTime(timedat, frames)
+                # A callback which was held up is left out. Several in a row
+                # off by the same amount means samples have gone missing.
+                self._blockErrorsOff.append(estimate - counted)
+                errors = self._blockErrorsOff[-self._blockTimeMaxErrorBlocks:]
+                if (len(errors) == self._blockTimeMaxErrorBlocks and
+                        max(errors) - min(errors) <= self._blockTimeMaxError):
+                    self._moveBlockClock(float(np.median(errors)), frames)
 
         blockStartTime = \
             self._tFirstCountedSample + self._nCountedSamples / self._sampleRateHz

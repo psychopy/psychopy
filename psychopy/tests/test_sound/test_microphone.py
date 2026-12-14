@@ -472,34 +472,79 @@ def test_heldUpCallbackLeftOut(soundDeviceDevice):
     np.testing.assert_allclose(tBlocks, tTrue, rtol=0, atol=1e-6)
 
 
-def test_countingStartsAgainAfterOverflow(soundDeviceDevice):
-    """Samples dropped in an overflow aren't counted, so the block after is
-    timed from its own timestamp."""
-    device = soundDeviceDevice
-    _giveTimedBlocks(device, DEVICE_NOW + np.arange(10) * BLOCK_SECS)
-    # 37 ms of samples lost
-    tAfter = DEVICE_NOW + 10 * BLOCK_SECS + 0.037
-
-    tBlocks = _giveTimedBlocks(device, [tAfter], overflow=True)
-
-    assert tBlocks[0] == pytest.approx(tAfter)
-
-
-def test_countingStartsAgainWhenSamplesGoMissing(soundDeviceDevice):
-    """Blocks which keep arriving well away from where counting puts them,
-    with no overflow to say so, mean samples went missing."""
+@pytest.mark.parametrize("overflow", [False, True])
+def test_countMovesOnWhenSamplesGoMissing(soundDeviceDevice, overflow):
+    """Blocks which keep arriving the same amount away from where counting
+    puts them mean samples went missing, whether or not there's an overflow
+    to say so, and the count is moved on by that much."""
     device = soundDeviceDevice
     nOff = device._blockTimeMaxErrorBlocks
     _giveTimedBlocks(device, DEVICE_NOW + np.arange(10) * BLOCK_SECS)
     # 37 ms of samples lost
     tAfter = DEVICE_NOW + 10 * BLOCK_SECS + 0.037 + np.arange(nOff + 5) * BLOCK_SECS
 
-    tBlocks = _giveTimedBlocks(device, tAfter)
+    tBlocks = _giveTimedBlocks(device, tAfter, overflow=overflow)
 
-    # taken for held up callbacks, until there are too many in a row
+    # taken for held up callbacks, until there are enough in a row
     np.testing.assert_allclose(
         tBlocks[:nOff - 1], tAfter[:nOff - 1] - 0.037, rtol=0, atol=1e-6)
     np.testing.assert_allclose(tBlocks[nOff - 1:], tAfter[nOff - 1:], rtol=0, atol=1e-6)
+
+
+def test_countMovesOnByWholeBlocks(soundDeviceDevice):
+    """Samples go missing a block at a time (with WASAPI, when the stream's
+    buffer holds a whole number of blocks), so the count moves on by whole
+    blocks, not by however far the jittery timestamps put the step, and the
+    count is as exact after the loss as it was before."""
+    device = soundDeviceDevice
+    nOff = device._blockTimeMaxErrorBlocks
+    _giveTimedBlocks(device, DEVICE_NOW + np.arange(10) * BLOCK_SECS)
+    # two blocks lost, the callbacks after it 2 ms late and 1 ms early by
+    # turns, so the step looks 2 ms longer than it was
+    tAfter = DEVICE_NOW + 12 * BLOCK_SECS + np.arange(nOff + 5) * BLOCK_SECS
+    jitter = np.tile([0.002, -0.001], len(tAfter))[:len(tAfter)]
+
+    tBlocks = _giveTimedBlocks(device, tAfter, jitter)
+
+    # exact from the block the step was found at, then nudged a little by
+    # averaging in the jittery timestamps as usual
+    assert tBlocks[nOff - 1] == pytest.approx(tAfter[nOff - 1], abs=1e-6)
+    np.testing.assert_allclose(tBlocks[nOff:], tAfter[nOff:], rtol=0, atol=0.0003)
+
+
+def test_heldUpCallbacksCatchingUpLeftOut(soundDeviceDevice):
+    """Callbacks held up for several blocks then come all at once, each block
+    less late than the one before, which isn't samples going missing."""
+    tTrue = DEVICE_NOW + np.arange(30) * BLOCK_SECS
+    tArrived = tTrue + BLOCK_SECS + INPUT_LATENCY
+    # blocks 10-15 held up until block 15 arrived
+    jitter = np.zeros(len(tTrue))
+    jitter[10:16] = tArrived[15] - tArrived[10:16]
+
+    tBlocks = _giveTimedBlocks(soundDeviceDevice, tTrue, jitter)
+
+    np.testing.assert_allclose(tBlocks, tTrue, rtol=0, atol=1e-6)
+
+
+def test_heldUpCallbacksThenSamplesMissing(soundDeviceDevice):
+    """Samples go missing when callbacks are held up for longer than the
+    stream's buffer: the count only moves on once they've caught up."""
+    device = soundDeviceDevice
+    nOff = device._blockTimeMaxErrorBlocks
+    _giveTimedBlocks(device, DEVICE_NOW + np.arange(10) * BLOCK_SECS)
+    # a block lost, then the next 4 come all at once
+    tAfter = DEVICE_NOW + 11 * BLOCK_SECS + np.arange(10) * BLOCK_SECS
+    tArrived = tAfter + BLOCK_SECS + INPUT_LATENCY
+    jitter = np.zeros(len(tAfter))
+    jitter[:4] = tArrived[3] - tArrived[:4]
+
+    tBlocks = _giveTimedBlocks(device, tAfter, jitter)
+
+    # the count moves on once 3 steady blocks are seen: blocks 3, 4 and 5
+    nSettled = 3 + nOff - 1
+    np.testing.assert_allclose(
+        tBlocks[:nSettled], tAfter[:nSettled] - BLOCK_SECS, rtol=0, atol=1e-6)
+    np.testing.assert_allclose(tBlocks[nSettled:], tAfter[nSettled:], rtol=0, atol=1e-6)
 
 
 def test_recordingWithWASAPITimestamps(tmp_path, soundDeviceDevice):
