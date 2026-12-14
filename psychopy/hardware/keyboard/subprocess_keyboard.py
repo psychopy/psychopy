@@ -380,13 +380,28 @@ class KeyboardDevice(BaseResponseDevice, aliases=["keyboard"]):
                 self._ids = [-1]  # no indexing possible so get the combo keyboard
             else:
                 allInds, allNames, allKBs = hid.get_keyboard_indices()
+                if isinstance(device, dict):
+                    if 'index' not in device:
+                        raise ValueError(
+                            "Keyboard device dict must contain an 'index' key"
+                        )
+                    device = device['index']
                 if device == -1 and os.environ.get("XDG_SESSION_TYPE") == "wayland":
                     # under XWayland, only the master keyboard receives key events
                     self._ids = [-1]
                 elif device == -1:
                     self._ids = allInds
-                elif type(device) in [list, tuple]:
-                    self._ids = device
+                elif isinstance(device, (list, tuple)):
+                    self._ids = []
+                    for dev in device:
+                        if isinstance(dev, dict):
+                            if 'index' not in dev:
+                                raise ValueError(
+                                    "Keyboard device dict must contain an 'index' key"
+                                )
+                            self._ids.append(dev['index'])
+                        else:
+                            self._ids.append(dev)
                 else:
                     self._ids = [device]
 
