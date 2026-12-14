@@ -40,6 +40,7 @@ dependencies = [
     "soundfile",
     "sounddevice",
     "psychtoolbox",
+    "psychtoolbox>=3.0.22.2; platform_system == \"Darwin\" and platform_machine == \"arm64\"",
     "imageio",
     "imageio-ffmpeg",
     # for iohub
