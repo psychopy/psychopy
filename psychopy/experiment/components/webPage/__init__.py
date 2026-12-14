@@ -33,7 +33,7 @@ defaultHTML = """<script>
 </form>"""
 
 
-class WebBrowserComponent(BaseVisualComponent):
+class WebPageComponent(BaseVisualComponent):
     """
     Show a web page, which participants can use with the mouse and keyboard. Pages can send data
     to the experiment with `psychopy.send(data)` in JavaScript, which is saved at the end of the
@@ -42,8 +42,8 @@ class WebBrowserComponent(BaseVisualComponent):
     categories = ['Stimuli', 'Responses']
     targets = ['PsychoPy']
     version = "2027.1.0"
-    iconFile = Path(__file__).parent / 'webbrowser.png'
-    iconSVG = Path(__file__).parent / 'WebBrowserComponent.svg'
+    iconFile = Path(__file__).parent / 'webpage.png'
+    iconSVG = Path(__file__).parent / 'WebPageComponent.svg'
     tooltip = _translate("Show an interactive web page")
     beta = True
 
@@ -80,7 +80,7 @@ class WebBrowserComponent(BaseVisualComponent):
         ori=0,
         disabled=False,
     ):
-        super(WebBrowserComponent, self).__init__(
+        super(WebPageComponent, self).__init__(
             exp,
             parentName,
             name=name,
@@ -97,8 +97,8 @@ class WebBrowserComponent(BaseVisualComponent):
             durationEstim=durationEstim,
             disabled=disabled,
         )
-        self.type = 'WebBrowser'
-        self.url = "https://www.psychopy.org/builder/components/webBrowser.html"
+        self.type = 'WebPage'
+        self.url = "https://www.psychopy.org/builder/components/webPage.html"
 
         # these are normally added but we don't want them for a web page
         del self.params['color']
@@ -376,7 +376,7 @@ class WebBrowserComponent(BaseVisualComponent):
         inits['source'] = inits[self.params['sourceType'].val]
         # create object
         code = (
-            "%(name)s = visual.WebBrowserStim(\n"
+            "%(name)s = visual.WebPageStim(\n"
             "    win,\n"
             "    name='%(name)s',\n"
             "    sourceType=%(sourceType)s,\n"

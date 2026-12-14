@@ -131,7 +131,7 @@ legacy = [
     "pygame",
 ]
 web = [
-    # Chromium, for web pages as stimuli (`visual.WebBrowserStim`). Releases
+    # Chromium, for web pages as stimuli (`visual.WebPageStim`). Releases
     # up to 6.11 need the same minor version of Qt as PyQt6, which the stimulus
     # checks, later ones (numbered by Chromium version) require a PyQt6 they
     # work with.

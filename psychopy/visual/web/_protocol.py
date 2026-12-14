@@ -5,7 +5,7 @@
 # Copyright (C) 2002-2018 Jonathan Peirce (C) 2019-2025 Open Science Tools Ltd.
 # Distributed under the terms of the GNU General Public License (GPL).
 
-"""Messages passed between `WebBrowserStim` and the web browser server process.
+"""Messages passed between `WebPageStim` and the web browser server process.
 
 Each message is a dict packed with msgpack, with an `'op'` key naming what it
 is and, for messages about one page, a `'view'` key with the page's ID.
@@ -21,7 +21,7 @@ Messages to the server:
 * `js` - run JavaScript (`id`, `code`), answered by `jsResult`.
 * `message` - send data to the page's `psychopy` message handlers (`data`).
 * `input` - mouse, wheel, key, text (`ime`) or focus input (`kind` and the
-  fields for that kind, see `WebBrowserStim`).
+  fields for that kind, see `WebPageStim`).
 * `release` - the stimulus has finished with a frame (`slot`, `gen`).
 * `gpuStatus` - whether shared slots on the GPU checked out (`gen`, `ok`,
   `reason`), see `_gpushare`.
@@ -120,7 +120,7 @@ HEADER = struct.Struct('<4sIIIIIII')
 HEADER_SIZE = 64  # the header, padded so frames start aligned
 HEADER_MAGIC = b'PWB1'
 
-# permissions a page can be given (`WebBrowserStim`'s `permissions`)
+# permissions a page can be given (`WebPageStim`'s `permissions`)
 PERMISSIONS = ('camera', 'microphone')
 
 # permissions a page needs for each feature it can ask for, by the name of the

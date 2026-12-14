@@ -27,12 +27,12 @@ from . import _geometry, _glext, _gpushare, _host, _protocol
 from ._shm import FrameRing
 from ._texture import StreamingTexture
 
-__all__ = ['WebBrowserStim']
+__all__ = ['WebPageStim']
 
 # page size when neither `size` nor `resolution` give one
 DEFAULT_RESOLUTION = (1024, 768)
 
-# ways `WebBrowserStim` can read its `source`
+# ways `WebPageStim` can read its `source`
 SOURCE_TYPES = ('auto', 'url', 'html', 'file', 'folder')
 
 # page shown when there is no `source`, as the server shows
@@ -145,12 +145,12 @@ def _fileUrl(path):
 
 
 def _resolveSource(source, sourceType='auto'):
-    """Work out what to load for a `WebBrowserStim` `source`.
+    """Work out what to load for a `WebPageStim` `source`.
 
     Parameters
     ----------
     source : str, path-like or None
-        The source, as given to `WebBrowserStim`.
+        The source, as given to `WebPageStim`.
     sourceType : str or None
         How to read `source`, one of `SOURCE_TYPES`, `None` for `'auto'`.
 
@@ -187,12 +187,12 @@ def _resolveSource(source, sourceType='auto'):
     return 'url', str(path)
 
 
-class WebBrowserStim(BaseVisualStim, ContainerMixin):
+class WebPageStim(BaseVisualStim, ContainerMixin):
     """A web page drawn as a stimulus, which participants can use with the
     mouse and keyboard.
 
     Pages are rendered with Chromium (Qt WebEngine) in a separate process,
-    started when the first `WebBrowserStim` is made, and copied into the window
+    started when the first `WebPageStim` is made, and copied into the window
     each time they change. Install it with ``pip install psychopy[web]``.
 
     When `interactive`, mouse input over the stimulus is passed to the page,
@@ -313,7 +313,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
     --------
     Show a questionnaire, and wait for it to send its answers::
 
-        page = visual.WebBrowserStim(win, source='https://example.org/form',
+        page = visual.WebPageStim(win, source='https://example.org/form',
                                      size=(1.6, 0.9), units='height')
         answers = None
         while answers is None:
@@ -359,7 +359,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         self._initParams = dir()
         self._initParams.remove('self')
 
-        super(WebBrowserStim, self).__init__(
+        super(WebPageStim, self).__init__(
             win, units=units, name=name, autoLog=False)
 
         sourceKind, sourceValue = _resolveSource(source, sourceType)
