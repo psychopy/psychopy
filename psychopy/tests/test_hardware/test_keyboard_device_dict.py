@@ -59,12 +59,26 @@ def test_keyboard_device_accepts_single_dict(patched_ptb_linux):
     """Passing a single getKeyboards() dict resolves its 'index' and registers its buffer."""
     fake_kbs, fake_buffers = patched_ptb_linux
 
-    dev = skb.KeyboardDevice(device=fake_kbs[0], backend='ptb', waitForStart=True)
+    dev = skb.KeyboardDevice(device=fake_kbs[0], backend='ptb', waitForStart=False)
 
     assert dev._ids == [3]
     assert list(dev._buffers.keys()) == [3]
+    assert dev._buffers[3].started is True
     assert dev._devs == {3: 'dev-3'}
     assert fake_buffers.requested == [(3, 10000)]
+    dev.stop()
+    assert dev._buffers[3].started is False
+
+
+def test_keyboard_device_accepts_plain_int_index(patched_ptb_linux):
+    """Passing a plain integer device index continues to work as before."""
+    _fake_kbs, fake_buffers = patched_ptb_linux
+
+    dev = skb.KeyboardDevice(device=5, backend='ptb', waitForStart=True)
+
+    assert dev._ids == [5]
+    assert list(dev._buffers.keys()) == [5]
+    assert fake_buffers.requested == [(5, 10000)]
 
 
 def test_keyboard_device_accepts_list_of_dicts_and_ints(patched_ptb_linux):
