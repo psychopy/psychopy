@@ -669,6 +669,7 @@ class KeyboardDevice(BaseResponseDevice, aliases=["keyboard"]):
                     code=message['keycode'],
                     tDown=message['time'] - logging.defaultClock.getLastResetTime()
                 )
+                response._tDownRaw = message['time']
                 response.rt = message['time'] - self.clock.getLastResetTime()
                 self._keysStillDown.append(response)
             else:
@@ -676,8 +677,15 @@ class KeyboardDevice(BaseResponseDevice, aliases=["keyboard"]):
                 for key in self._keysStillDown:
                     if key.code == message['keycode']:
                         response = key
+                        tDownRaw = getattr(
+                            key,
+                            '_tDownRaw',
+                            key.tDown + logging.defaultClock.getLastResetTime(),
+                        )
                         # calculate duration
-                        key.duration = message['time'] - key.tDown - logging.defaultClock.getLastResetTime()
+                        key.duration = message['time'] - tDownRaw
+                        # recompute rt relative to the current clock reset
+                        key.rt = tDownRaw - self.clock.getLastResetTime()
                         # remove key from stillDown
                         self._keysStillDown.remove(key)
                         # stop processing keys as we're done
@@ -697,6 +705,9 @@ class KeyboardDevice(BaseResponseDevice, aliases=["keyboard"]):
                         response = key
                         # calculate duration
                         key.duration = message.time - key.tDown
+                        # recompute rt relative to the current clock reset
+                        key.rt = key.tDown - (
+                            self.clock.getLastResetTime() - self._iohubKeyboard.clock.getLastResetTime())
                         # remove key from stillDown
                         self._keysStillDown.remove(key)
                         # stop processing keys as we're done
