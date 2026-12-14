@@ -92,7 +92,8 @@ class EyetrackerCalibrationRoutine(BaseStandaloneRoutine):
             label=_translate("Custom target"),
             hint=_translate(
                 "Image file, video file, or the name of a visual Component to use as a calibration target"
-            )
+            ),
+            direct=False
         )
         self.params['initialSize'] = Param(
             initialSize,
@@ -105,7 +106,8 @@ class EyetrackerCalibrationRoutine(BaseStandaloneRoutine):
             label=_translate("Size [w,h]"),
             hint=_translate(
                 "Base size of the target, it will shrink or grow according to your chosen animation"
-            )
+            ),
+            direct=False
         )
         # hide all custom params if not using custom
         for thisParam in (
