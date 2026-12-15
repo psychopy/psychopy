@@ -149,6 +149,34 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
     _maxOffFitReads = 5
     # reads needed before a read can be told to be off the fit
     _minFitReads = 10
+    # No drift is taken out until the reads fitted span this long (seconds of
+    # the stream). How late each read is goes up and down by a block in a
+    # sawtooth, over a few seconds, as the reads (every 100 ms or so) beat
+    # against the blocks (10 ms), so a few seconds of reads can't be told from
+    # a drift of hundreds of ppm (seen live: 274 ppm 6 s into a stream whose
+    # drift was 33). The fit's error doesn't allow for reads carrying over
+    # like that, which matters less the longer the span. On simulated streams
+    # read like that, drift taken out made times worse than none, by more than
+    # 0.1 ms at some point, in 19% of streams (up to 3.6 ms) without this, and
+    # 0.5% (1.2 ms) with it; drifts of 33 ppm weren't taken out before 30 s
+    # anyway, and those of 100 and 300 ppm only waited for this.
+    _minDriftFitSecs = 15.0
+    # While a client is recording, the drift taken out of the stream's times
+    # only catches up with a new measure of it this fast (a fraction, as the
+    # drift is), so that the recording's samples keep to one steady timeline
+    # (see `_updateDriftCorrection`). At 10 ppm, a 0.5 s recording is less
+    # than a quarter of a sample (48 kHz) out from that alone ...
+    _maxDriftSlew = 10e-6
+    # ... and the rate they go on at only follows the measure this fast (per
+    # second), so that a measure which is briefly far out (seen: 270 ppm for
+    # 0.4 s, 6 s into a stream) hardly changes it, where a long recording
+    # still takes up the drift within a minute or so. A recording which goes
+    # on through the first minutes of the stream catches up more slowly than
+    # times outside a recording do: up to 1.4 ms out after 60-90 s and 0.8 ms
+    # after 2-2.5 min, measured, against 0.4 and 0.2 ms. Faster limits (20
+    # ppm here) halve that, but then 5% of 0.5 s recordings were more than a
+    # sample out.
+    _maxDriftRateSlew = 2e-6
 
     def __init__(
             self,
@@ -1147,9 +1175,16 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         self._driftPooledSxx = self._driftPooledSxy = self._driftPooledSyy = 0.0
         self._driftNSegments = 1
         self._driftFirstMeans = None  # (x, y) means of the first stretch
+        self._driftFirstX = None  # position of the first read fitted (s)
+        self._driftLastX = None  # ... and of the last
         # ... and for this one
         self._startDriftSegment()
         self._offFitReads = []  # reads in a row which were off the fit, (x, y)
+        # drift taken out of the stream's times (s) as of a position in it (s),
+        # see `_updateDriftCorrection`
+        self._driftCorrectionPos = None
+        self._driftCorrection = 0.0
+        self._driftCorrectionRate = 0.0  # drift the times go on at from there
 
     def _startDriftSegment(self):
         """Start the fit of a new stretch of the stream, see
@@ -1160,6 +1195,9 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
 
     def _addDriftRead(self, x, y):
         """Add a read to the fit of the current stretch of the stream."""
+        if self._driftFirstX is None:
+            self._driftFirstX = x
+        self._driftLastX = x
         self._driftN += 1
         dx = x - self._driftMeanX
         dy = y - self._driftMeanY
@@ -1230,8 +1268,13 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
             # Psychtoolbox doesn't count, so the samples since were really
             # captured later than counting puts them, by as much as the reads
             # are off. The stream is fitted from there as a new stretch.
-            slope = (self._driftPooledSxy + self._driftSxy) / sxx
-            offFit = y - (self._driftMeanY + slope * (x - self._driftMeanX))
+            # Reads are tested against the drift being taken out rather than
+            # the fit's slope, which can be far out early on (see
+            # `_minDriftFitSecs`): a few seconds of reads beating against the
+            # blocks tilted it enough to put the next reads more than a block
+            # off, and the stream was split as if samples had gone missing
+            # (seen in 15% of simulated streams, up to 4 times in 12 s).
+            offFit = y - (self._driftMeanY + self._clockDrift * (x - self._driftMeanX))
             if abs(offFit) > self._blockSecs:
                 self._offFitReads.append((x, y))
                 if len(self._offFitReads) < self._maxOffFitReads:
@@ -1274,7 +1317,10 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
             return  # not believable, see `_maxClockDrift`
 
         driftVar = max(syy - drift * sxy, 0.0) / dof / sxx
-        drift = self._gateClockDrift(drift, driftVar)
+        if self._driftLastX - self._driftFirstX < self._minDriftFitSecs:
+            drift = 0.0  # too short a span to tell, see `_minDriftFitSecs`
+        else:
+            drift = self._gateClockDrift(drift, driftVar)
         self._clockDrift = drift
 
         # how much later this stretch's reads are than the first's, at the
@@ -1298,6 +1344,10 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         which go missing make the reads later than counting puts them all at
         once instead, which is taken out too.
 
+        How much drift is taken out at a position is kept by
+        `_updateDriftCorrection`, so that a new measure of it doesn't move the
+        times of a recording's samples all at once.
+
         Parameters
         ----------
         captureStartTime : float
@@ -1311,8 +1361,70 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         float
             Time the sample was captured.
         """
-        return captureStartTime + positionSecs * (1.0 + self._clockDrift) + \
-            self._streamTimeOffset
+        if self._driftCorrectionPos is None:
+            correction = positionSecs * self._clockDrift
+        else:
+            correction = self._driftCorrection + \
+                (positionSecs - self._driftCorrectionPos) * self._driftCorrectionRate
+
+        return captureStartTime + positionSecs + correction + self._streamTimeOffset
+
+    def _updateDriftCorrection(self, positionSecs, recording):
+        """Bring the drift taken out of the stream's times up to date with the
+        measure of it, as of a position in the stream, see `_getStreamTime`.
+
+        The drift taken out at a position is the position times the drift,
+        so each change in the measure of it (as reads come in, and especially
+        in the first minute or two, while it's uncertain) moves the time of
+        every sample from there on, by more the further into the stream it is:
+        1 ppm moves samples 100 s in by 0.1 ms. A recording which straddled
+        such a change came out the wrong length: up to 23 samples (0.5 ms) for
+        0.5 s recordings in the first minutes, with 62% of them off by more
+        than a sample, measured over 150 s of back to back recordings. So
+        while a client is recording, the times go on at a steady rate, which
+        only follows the measure at up to `_maxDriftRateSlew` (per second),
+        and only catch up with where the measure puts them at up to
+        `_maxDriftSlew`. Otherwise they catch up at once, so the times are as
+        good as the measure is whenever a recording starts.
+
+        Parameters
+        ----------
+        positionSecs : float
+            Position in the stream (s at the nominal sample rate) of the end of
+            the samples just read.
+        recording : bool
+            Whether a client is recording the samples just read.
+        """
+        target = positionSecs * self._clockDrift
+        if self._driftCorrectionPos is None or not recording:
+            correction = target
+            rate = self._clockDrift
+        else:
+            step = abs(positionSecs - self._driftCorrectionPos)
+            maxRateChange = self._maxDriftRateSlew * step
+            rate = self._driftCorrectionRate + min(
+                max(self._clockDrift - self._driftCorrectionRate, -maxRateChange),
+                maxRateChange)
+            correction = self._driftCorrection + \
+                (positionSecs - self._driftCorrectionPos) * rate
+            maxCatchUp = self._maxDriftSlew * step
+            correction += min(max(target - correction, -maxCatchUp), maxCatchUp)
+
+        self._driftCorrectionPos = positionSecs
+        self._driftCorrection = correction
+        self._driftCorrectionRate = rate
+
+    def _isClientRecording(self, absTime):
+        """Whether any client's recording takes in the sample captured at a
+        time (in this device's timebase), see `_updateDriftCorrection`."""
+        for client in self._clients:
+            tStart = getattr(client, '_tRecordingStartRequested', None)
+            tStop = getattr(client, '_tRecordingStopRequested', None)
+            if tStart is not None and tStart <= absTime and (
+                    tStop is None or absTime < tStop):
+                return True
+
+        return False
 
     def _isCapturing(self):
         """Whether the stream is running and delivering samples (`bool`).
@@ -1390,7 +1502,13 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         if sampleCount:
             self._measureClockDrift(
                 cStartTime, (absRecPosition + sampleCount) / self._sampleRateHz, tRead)
-        
+            # as of the end of these samples, which are being recorded if
+            # their first is
+            self._updateDriftCorrection(
+                (absRecPosition + sampleCount) / self._sampleRateHz,
+                recording=self._isClientRecording(
+                    self._getStreamTime(cStartTime, absRecPosition / self._sampleRateHz)))
+
         # detect and handle the microphone going to sleep
         if sampleCount:
             # if we got samples, the device is awake, so stop figuring out if it's asleep

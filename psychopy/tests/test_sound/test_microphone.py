@@ -1195,6 +1195,57 @@ def test_psychtoolboxSamplesGoingMissing():
     assert device._clockDrift == pytest.approx(drift, rel=0.2)
 
 
+def _readBeatingStream(secs, seed, drift=33e-6):
+    """Have a Psychtoolbox device read a stream as it really is read: 10 ms
+    blocks, read every 100.2-100.6 ms, so how late each read is goes up and
+    down by a block over a few seconds as the reads beat against the blocks
+    (matched to logged reads: the same spread, and how it carries over from
+    one read to the next). Gives the device, and the position of each read
+    with the drift taken out and the stretches fitted as of then."""
+    device, _ = _makeStreamingDevice("ptb")
+    device._blockSecs = 0.01
+    rng = np.random.default_rng(seed)
+    period = 0.1002 + rng.uniform(0, 0.0004)
+    t = DEVICE_NOW + rng.uniform(0.05, 0.15)
+    log = []
+    while t - DEVICE_NOW < secs:
+        # samples are read up to the last block which had arrived by then
+        delay = 0.002 + abs(rng.normal(0, 0.001))
+        endPos = np.floor((t - DEVICE_NOW - delay) / (0.01 * (1 + drift))) * 0.01
+        device._measureClockDrift(DEVICE_NOW, endPos, t)
+        log.append((endPos, device._clockDrift, device._driftNSegments))
+        t += period + rng.normal(0, 0.00015)
+
+    return device, np.array(log)
+
+
+@pytest.mark.parametrize("seed", [2, 19])
+def test_psychtoolboxDriftNotTakenFromReadsBeating(seed):
+    """A few seconds of reads beating against the blocks can't be told from a
+    drift of hundreds of ppm, which was taken out (seen live, 274 ppm 6 s into
+    a stream whose drift was 33), putting times further out than not taking
+    any out would."""
+    drift = 33e-6
+    device, log = _readBeatingStream(60.0, seed, drift)
+    pos, taken = log[:, 0], log[:, 1]
+
+    # no worse than not taking any drift out, by more than 0.1 ms (it was by
+    # 3 ms, 6 s in, for both seeds)
+    assert np.max(np.abs(pos * (taken - drift)) - np.abs(pos * drift)) < 0.0001
+
+
+@pytest.mark.parametrize("seed", [14, 61])
+def test_psychtoolboxReadsBeatingAreNotSamplesGoingMissing(seed):
+    """Reads off a fit whose slope was far out early on were taken to mean
+    samples went missing, which split the stream, and the stretches' sawtooth
+    of how late reads are was fitted as hundreds of ppm (split 3 and 4 times
+    in the first 12 s, after which times were 4 and 12 ms out)."""
+    device, log = _readBeatingStream(60.0, seed)
+
+    assert device._driftNSegments == 1
+    assert device._streamTimeOffset == 0.0
+
+
 def test_psychtoolboxDriftMeasuredAfreshForNewStream():
     """A stream started again counts from its new start, so its drift is
     measured from there."""
@@ -1205,6 +1256,75 @@ def test_psychtoolboxDriftMeasuredAfreshForNewStream():
 
     assert device._clockDrift == 0.0
     assert device._streamTimeOffset == 0.0
+
+
+# The drift taken out at a position is the position times the drift, so a
+# change in the measure of it moves every sample from there on, and a recording
+# straddling one came out the wrong length (up to 0.5 ms for 0.5 s recordings,
+# measured). While a client is recording, the times only catch up slowly.
+
+def _recordWhileDriftChanges(tChange, drift):
+    """Have a Psychtoolbox device stream blocks to a client recording from 6
+    to 7 s, with the measure of the drift going from none to `drift` from the
+    block at `tChange` on. Gives the device and how many samples the client
+    got."""
+    device, giveBlock = _makeStreamingDevice("ptb")
+    client = types.SimpleNamespace(
+        _tRecordingStartRequested=6.0, _tRecordingStopRequested=7.0,
+        _recordingBuffer=[], _nRecordedFrames=0)
+    device.bind(client)
+
+    def measure(captureStartTime, endPositionSecs, tRead):
+        device._clockDrift = drift if endPositionSecs > tChange + BLOCK_SECS else 0.0
+    device._measureClockDrift = measure
+
+    for k in range(40):
+        tBlock = DEVICE_NOW + k * BLOCK_SECS
+        giveBlock(_blockSamples(tBlock), tBlock)
+
+    return device, client._nRecordedFrames
+
+
+def test_psychtoolboxRecordingKeepsToOneTimeline():
+    """A change in the measure of the drift partway through a recording
+    doesn't move its samples' times, so it has the samples it asked for."""
+    # taken out at once, the change would move the blocks after it by 13 ms
+    device, nRecorded = _recordWhileDriftChanges(6.5, 2000e-6)
+
+    assert nRecorded == round(1.0 * SAMPLE_RATE)
+
+
+def test_psychtoolboxTimesCatchUpOutsideRecordings():
+    """Once nothing is recording, the times are put where the measure of the
+    drift puts them straight away."""
+    device, _ = _recordWhileDriftChanges(6.5, 2000e-6)
+    pos = DEVICE_NOW + 40 * BLOCK_SECS
+
+    # the last blocks came after the recording
+    assert device._getStreamTime(0.0, pos) == pytest.approx(pos * (1 + 2000e-6), abs=1e-9)
+
+
+def test_psychtoolboxLongRecordingTakesUpDrift():
+    """A recording which started before the drift was known takes it up as
+    it goes on, without the times moving by more than a little at a time."""
+    device, _ = _makeStreamingDevice("ptb")
+    device._updateDriftCorrection(1.0, recording=False)
+    drift = 40e-6
+    device._clockDrift = drift  # measured once the recording is going
+    positions = np.arange(1.0, 600.0, 0.1)
+    times = []
+    for pos in positions[1:]:
+        device._updateDriftCorrection(pos, recording=True)
+        times.append(device._getStreamTime(0.0, pos))
+    times = np.array(times)
+
+    # within a microsecond of the drift's 24 ms by the end
+    assert times[-1] == pytest.approx(positions[-1] * (1 + drift), abs=1e-6)
+    # no half second further off its nominal length than the drift and the
+    # catching up together make it, where taking the drift out at once would
+    # have moved the times by 0.04 ms in one go
+    halfSecond = times[5:] - times[:-5] - 0.5
+    assert np.max(np.abs(halfSecond)) < 0.5 * (drift + device._maxDriftSlew) + 1e-9
 
 
 # --- sounddevice stream latency ---
