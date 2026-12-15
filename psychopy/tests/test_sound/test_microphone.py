@@ -1329,18 +1329,21 @@ def test_psychtoolboxTimesCatchUpOutsideRecordings():
     assert device._getStreamTime(0.0, pos) == pytest.approx(pos * (1 + 2000e-6), abs=1e-9)
 
 
-def _correctWhileRecording(drift, tStart, tEnd):
+def _correctWhileRecording(drift, tStart, tEnd, startPos=None):
     """Have a Psychtoolbox device take out the drift as measured at each
     position (`drift`, a function of it), read every 0.1 s up to `tEnd`, with
-    a client recording from `tStart` on. Gives the positions and the drift
-    taken out at each."""
+    a client recording from `tStart` on (from `startPos` in the stream, if
+    given: before the stream, for a recording asked to start then). Gives the
+    positions and the drift taken out at each."""
     device, _ = _makeStreamingDevice("ptb")
     positions = np.arange(0.1, tEnd + 0.05, 0.1)
+    if startPos is None:
+        startPos = tStart
     corrections = []
     for pos in positions:
         device._clockDrift = drift(pos)
         device._updateDriftCorrection(
-            pos, recordingStart=(tStart, tStart) if pos > tStart else None)
+            pos, recordingStart=(tStart, startPos) if pos > tStart else None)
         corrections.append(device._getStreamTime(0.0, pos) - pos)
 
     return positions, np.array(corrections)
@@ -1357,6 +1360,33 @@ def test_psychtoolboxLongRecordingTakesUpDrift():
     assert behind[positions < 35.0].min() < -0.001  # 1.1 ms by then
 
     assert np.max(np.abs(behind[positions >= 60.0])) < 1e-6
+
+
+@pytest.mark.parametrize("startPos", [
+    -1e5,  # asked to start at 0, when the computer started (as `GetSecs` has it)
+    -50.0,  # bound since before the stream was started again
+])
+def test_psychtoolboxRecordingStartedBeforeStreamDoesntRunAway(startPos):
+    """A recording asked to start before the stream's samples began is taken
+    to start where the device first gave it samples, as a recording from the
+    start of the stream would. Taken to start when it was asked to, the
+    difference between the drift and the rate the times go on at was
+    multiplied by how long before that was, and the times ran away once the
+    drift was measured (by 200 ms a second, live)."""
+    drift = 33e-6
+
+    def measured(pos):
+        return drift if pos >= 55.0 else 0.0
+
+    positions, corrections = _correctWhileRecording(
+        measured, 0.3, 70.0, startPos=startPos)
+    _, fromStream = _correctWhileRecording(measured, 0.3, 70.0, startPos=0.3)
+
+    # as one from the start of the stream, to within what starting a read
+    # (0.1 s) earlier makes (they were 3 s out by the end, for a start time
+    # of 0)
+    np.testing.assert_allclose(corrections, fromStream, rtol=0, atol=1e-5)
+    assert np.max(np.abs(corrections)) < 0.003
 
 
 def test_psychtoolboxRecordingKeepsItsStart():

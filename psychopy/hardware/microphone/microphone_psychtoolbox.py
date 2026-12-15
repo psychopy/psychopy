@@ -1414,7 +1414,8 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
             If a client is recording the samples just read, when the most
             recently started of their recordings started, as `(time,
             positionSecs)`: the time it was asked to start at, which tells one
-            recording from another, and its position in the stream.
+            recording from another, and its position in the stream (which may
+            be before the samples just read, or before the stream started).
         """
         if self._driftCorrectionPos is None or recordingStart is None:
             correction = positionSecs * self._clockDrift
@@ -1424,7 +1425,17 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
             tStart, startPos = recordingStart
             if self._driftCorrectionAnchor is None or \
                     self._driftCorrectionAnchor[0] != tStart:
-                # a recording started: the correction there, as the times were
+                # A recording started: the correction there, as the times were.
+                # It's taken to have started no earlier than the samples seen
+                # since the last read, the first it can have been given. A
+                # recording asked to start before then (in the past, or before
+                # the stream was started again with the client still bound)
+                # would otherwise multiply any difference between the drift
+                # and the rate the times go on at by how long ago that was,
+                # and the limits would grow with it: with a start time of 0
+                # (when the computer started), the times ran away by 200 ms a
+                # second once the drift was measured.
+                startPos = max(startPos, self._driftCorrectionPos)
                 startCorrection = self._driftCorrection + \
                     (startPos - self._driftCorrectionPos) * self._driftCorrectionRate
                 self._driftCorrectionAnchor = (tStart, startPos, startCorrection)
