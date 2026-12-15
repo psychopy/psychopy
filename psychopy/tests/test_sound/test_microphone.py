@@ -1261,7 +1261,8 @@ def test_psychtoolboxDriftMeasuredAfreshForNewStream():
 # The drift taken out at a position is the position times the drift, so a
 # change in the measure of it moves every sample from there on, and a recording
 # straddling one came out the wrong length (up to 0.5 ms for 0.5 s recordings,
-# measured). While a client is recording, the times only catch up slowly.
+# measured). While a client is recording, it keeps the times it started with,
+# and only the rate they go on at follows the measure, slowly at first.
 
 def _recordWhileDriftChanges(tChange, drift):
     """Have a Psychtoolbox device stream blocks to a client recording from 6
@@ -1304,27 +1305,46 @@ def test_psychtoolboxTimesCatchUpOutsideRecordings():
     assert device._getStreamTime(0.0, pos) == pytest.approx(pos * (1 + 2000e-6), abs=1e-9)
 
 
-def test_psychtoolboxLongRecordingTakesUpDrift():
-    """A recording which started before the drift was known takes it up as
-    it goes on, without the times moving by more than a little at a time."""
+def _correctWhileRecording(drift, tStart, tEnd):
+    """Have a Psychtoolbox device take out the drift as measured at each
+    position (`drift`, a function of it), read every 0.1 s up to `tEnd`, with
+    a client recording from `tStart` on. Gives the positions and the drift
+    taken out at each."""
     device, _ = _makeStreamingDevice("ptb")
-    device._updateDriftCorrection(1.0, recording=False)
-    drift = 40e-6
-    device._clockDrift = drift  # measured once the recording is going
-    positions = np.arange(1.0, 600.0, 0.1)
-    times = []
-    for pos in positions[1:]:
-        device._updateDriftCorrection(pos, recording=True)
-        times.append(device._getStreamTime(0.0, pos))
-    times = np.array(times)
+    positions = np.arange(0.1, tEnd + 0.05, 0.1)
+    corrections = []
+    for pos in positions:
+        device._clockDrift = drift(pos)
+        device._updateDriftCorrection(
+            pos, recordingStart=(tStart, tStart) if pos > tStart else None)
+        corrections.append(device._getStreamTime(0.0, pos) - pos)
 
-    # within a microsecond of the drift's 24 ms by the end
-    assert times[-1] == pytest.approx(positions[-1] * (1 + drift), abs=1e-6)
-    # no half second further off its nominal length than the drift and the
-    # catching up together make it, where taking the drift out at once would
-    # have moved the times by 0.04 ms in one go
-    halfSecond = times[5:] - times[:-5] - 0.5
-    assert np.max(np.abs(halfSecond)) < 0.5 * (drift + device._maxDriftSlew) + 1e-9
+    return positions, np.array(corrections)
+
+
+def test_psychtoolboxLongRecordingTakesUpDrift():
+    """A recording from the start of the stream takes up the drift once it's
+    measured (35 s in, as it was live), where it was still 1.2 ms out a
+    minute later, and took minutes to catch up."""
+    drift = 33e-6
+    positions, corrections = _correctWhileRecording(
+        lambda pos: drift if pos >= 35.0 else 0.0, 0.5, 300.0)
+    behind = corrections - (positions - 0.5) * drift
+    assert behind[positions < 35.0].min() < -0.001  # 1.1 ms by then
+
+    assert np.max(np.abs(behind[positions >= 60.0])) < 1e-6
+
+
+def test_psychtoolboxRecordingKeepsItsStart():
+    """A recording keeps the times it started with, and goes on at the drift
+    measured since, rather than moving to where the drift puts them from the
+    start of the stream: that would change its length by the difference (here
+    by 1 ms, as much as it could catch up)."""
+    positions, corrections = _correctWhileRecording(
+        lambda pos: 30e-6 if pos < 101.0 else 40e-6, 100.0, 110.0)
+
+    # 3 ms at its start, and 40 ppm of its 10 s since
+    assert corrections[-1] == pytest.approx(0.003 + 10.0 * 40e-6, abs=1e-6)
 
 
 # --- sounddevice stream latency ---

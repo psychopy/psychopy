@@ -169,14 +169,16 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
     _maxDriftSlew = 10e-6
     # ... and the rate they go on at only follows the measure this fast (per
     # second), so that a measure which is briefly far out (seen: 270 ppm for
-    # 0.4 s, 6 s into a stream) hardly changes it, where a long recording
-    # still takes up the drift within a minute or so. A recording which goes
-    # on through the first minutes of the stream catches up more slowly than
-    # times outside a recording do: up to 1.4 ms out after 60-90 s and 0.8 ms
-    # after 2-2.5 min, measured, against 0.4 and 0.2 ms. Faster limits (20
-    # ppm here) halve that, but then 5% of 0.5 s recordings were more than a
-    # sample out.
+    # 0.4 s, 6 s into a stream) hardly changes it. Faster limits (20 ppm
+    # above) put 5% of 0.5 s recordings more than a sample out.
     _maxDriftRateSlew = 2e-6
+    # Both limits grow in step with how long the recording has been going,
+    # past this long (s), so that a long one still takes up a drift measured
+    # once it's going within a minute or so (one recording from the start of
+    # a stream was 3 ms out for minutes without it, on simulated streams, and
+    # 0.9 ms after 60-90 s and 0.5 ms after 90-120 s with it, as times
+    # outside a recording are), where short ones keep to the limits.
+    _driftSlewGrowSecs = 5.0
 
     def __init__(
             self,
@@ -1185,6 +1187,8 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         self._driftCorrectionPos = None
         self._driftCorrection = 0.0
         self._driftCorrectionRate = 0.0  # drift the times go on at from there
+        # (position, correction) at the start of the recording going on
+        self._driftCorrectionAnchor = None
 
     def _startDriftSegment(self):
         """Start the fit of a new stretch of the stream, see
@@ -1369,7 +1373,7 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
 
         return captureStartTime + positionSecs + correction + self._streamTimeOffset
 
-    def _updateDriftCorrection(self, positionSecs, recording):
+    def _updateDriftCorrection(self, positionSecs, recordingStart=None):
         """Bring the drift taken out of the stream's times up to date with the
         measure of it, as of a position in the stream, see `_getStreamTime`.
 
@@ -1380,51 +1384,82 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         1 ppm moves samples 100 s in by 0.1 ms. A recording which straddled
         such a change came out the wrong length: up to 23 samples (0.5 ms) for
         0.5 s recordings in the first minutes, with 62% of them off by more
-        than a sample, measured over 150 s of back to back recordings. So
-        while a client is recording, the times go on at a steady rate, which
-        only follows the measure at up to `_maxDriftRateSlew` (per second),
-        and only catch up with where the measure puts them at up to
-        `_maxDriftSlew`. Otherwise they catch up at once, so the times are as
-        good as the measure is whenever a recording starts.
+        than a sample, measured over 150 s of back to back recordings.
+
+        So while a client is recording, it keeps the times it started with:
+        from its start, they go on at the drift measured since, rather than
+        moving to where the drift puts them from the start of the stream,
+        which would change the recording's length by the difference. A change
+        in the measure only changes the rate they go on at from then on, which
+        follows it at up to `_maxDriftRateSlew` (per second), and the times
+        catch up with the new rate's at up to `_maxDriftSlew`, both limits
+        growing once the recording has gone on for `_driftSlewGrowSecs`.
+        Simulated, against moving to where the drift puts them at those limits
+        throughout: as many 0.5 s recordings were more than a sample out
+        (under 1 in 1000 once the drift had been measured), 16% of 5 s ones
+        against 55%,
+        and a recording from the start of the stream was 0.9 ms out after
+        60-90 s rather than 3 ms. A long recording which starts with the
+        times out by a little, early in the stream, stays that far out to its
+        end: up to 0.1 ms more, after 90-150 s, for 30 s recordings. Outside a
+        recording the times are put where the drift puts them at once, so
+        they're as good as the measure is whenever a recording starts.
 
         Parameters
         ----------
         positionSecs : float
             Position in the stream (s at the nominal sample rate) of the end of
             the samples just read.
-        recording : bool
-            Whether a client is recording the samples just read.
+        recordingStart : tuple or None
+            If a client is recording the samples just read, when the most
+            recently started of their recordings started, as `(time,
+            positionSecs)`: the time it was asked to start at, which tells one
+            recording from another, and its position in the stream.
         """
-        target = positionSecs * self._clockDrift
-        if self._driftCorrectionPos is None or not recording:
-            correction = target
+        if self._driftCorrectionPos is None or recordingStart is None:
+            correction = positionSecs * self._clockDrift
             rate = self._clockDrift
+            self._driftCorrectionAnchor = None
         else:
+            tStart, startPos = recordingStart
+            if self._driftCorrectionAnchor is None or \
+                    self._driftCorrectionAnchor[0] != tStart:
+                # a recording started: the correction there, as the times were
+                startCorrection = self._driftCorrection + \
+                    (startPos - self._driftCorrectionPos) * self._driftCorrectionRate
+                self._driftCorrectionAnchor = (tStart, startPos, startCorrection)
+            _, startPos, startCorrection = self._driftCorrectionAnchor
+            target = startCorrection + (positionSecs - startPos) * self._clockDrift
+
             step = abs(positionSecs - self._driftCorrectionPos)
-            maxRateChange = self._maxDriftRateSlew * step
+            grow = max(1.0, (positionSecs - startPos) / self._driftSlewGrowSecs)
+            maxRateChange = self._maxDriftRateSlew * grow * step
             rate = self._driftCorrectionRate + min(
                 max(self._clockDrift - self._driftCorrectionRate, -maxRateChange),
                 maxRateChange)
             correction = self._driftCorrection + \
                 (positionSecs - self._driftCorrectionPos) * rate
-            maxCatchUp = self._maxDriftSlew * step
+            maxCatchUp = self._maxDriftSlew * grow * step
             correction += min(max(target - correction, -maxCatchUp), maxCatchUp)
 
         self._driftCorrectionPos = positionSecs
         self._driftCorrection = correction
         self._driftCorrectionRate = rate
 
-    def _isClientRecording(self, absTime):
-        """Whether any client's recording takes in the sample captured at a
-        time (in this device's timebase), see `_updateDriftCorrection`."""
+    def _getClientRecordingStart(self, absTime):
+        """When the most recently started of the clients' recordings which
+        take in the sample captured at a time (in this device's timebase)
+        started, or `None` if none do, see `_updateDriftCorrection`."""
+        latest = None
         for client in self._clients:
             tStart = getattr(client, '_tRecordingStartRequested', None)
             tStop = getattr(client, '_tRecordingStopRequested', None)
             if tStart is not None and tStart <= absTime and (
                     tStop is None or absTime < tStop):
-                return True
+                if latest is None or tStart > latest:
+                    latest = tStart
 
-        return False
+        return latest
 
     def _isCapturing(self):
         """Whether the stream is running and delivering samples (`bool`).
@@ -1504,10 +1539,14 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
                 cStartTime, (absRecPosition + sampleCount) / self._sampleRateHz, tRead)
             # as of the end of these samples, which are being recorded if
             # their first is
+            firstPos = absRecPosition / self._sampleRateHz
+            tFirst = self._getStreamTime(cStartTime, firstPos)
+            tRecStart = self._getClientRecordingStart(tFirst)
             self._updateDriftCorrection(
                 (absRecPosition + sampleCount) / self._sampleRateHz,
-                recording=self._isClientRecording(
-                    self._getStreamTime(cStartTime, absRecPosition / self._sampleRateHz)))
+                recordingStart=(
+                    None if tRecStart is None
+                    else (tRecStart, firstPos - (tFirst - tRecStart))))
 
         # detect and handle the microphone going to sleep
         if sampleCount:
