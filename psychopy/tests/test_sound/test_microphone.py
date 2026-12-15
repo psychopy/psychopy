@@ -1288,14 +1288,14 @@ def test_psychtoolboxDriftMeasuredAfreshForNewStream():
 # measured). While a client is recording, it keeps the times it started with,
 # and only the rate they go on at follows the measure, slowly at first.
 
-def _recordWhileDriftChanges(tChange, drift):
-    """Have a Psychtoolbox device stream blocks to a client recording from 6
-    to 7 s, with the measure of the drift going from none to `drift` from the
-    block at `tChange` on. Gives the device and how many samples the client
-    got."""
+def _recordWhileDriftChanges(tChange, drift, tStart=6.0, tStop=7.0):
+    """Have a Psychtoolbox device stream blocks to a client recording from
+    `tStart` to `tStop` (6 to 7 s), with the measure of the drift going from
+    none to `drift` from the block after `tChange` on. Gives the device and
+    how many samples the client got."""
     device, giveBlock = _makeStreamingDevice("ptb")
     client = types.SimpleNamespace(
-        _tRecordingStartRequested=6.0, _tRecordingStopRequested=7.0,
+        _tRecordingStartRequested=tStart, _tRecordingStopRequested=tStop,
         _recordingBuffer=[], _nRecordedFrames=0)
     device.bind(client)
 
@@ -1327,6 +1327,22 @@ def test_psychtoolboxTimesCatchUpOutsideRecordings():
 
     # the last blocks came after the recording
     assert device._getStreamTime(0.0, pos) == pytest.approx(pos * (1 + 2000e-6), abs=1e-9)
+
+
+@pytest.mark.parametrize("drift, tStart, tStop", [
+    (2000e-6, 6.005, 7.0),  # moved 12 ms later: starts in the samples before
+    (-2000e-6, 5.5, 5.995),  # moved 12 ms earlier: stops in the samples read
+])
+def test_psychtoolboxTimesNotMovedAtARecordingsEdge(drift, tStart, tStop):
+    """The times aren't put where the drift puts them at a read whose first
+    sample is outside a recording as the times are, but inside it as they'd
+    be put. Moving them took the samples between from the recording (timed
+    and left out before it started, as they were), or gave it the ones after
+    its stop: 9 and 7 samples here, up to 5 live."""
+    # the block from 6 s is the first read with the drift measured
+    device, nRecorded = _recordWhileDriftChanges(5.95, drift, tStart, tStop)
+
+    assert nRecorded == round((tStop - tStart) * SAMPLE_RATE)
 
 
 def _correctWhileRecording(drift, tStart, tEnd, startPos=None):

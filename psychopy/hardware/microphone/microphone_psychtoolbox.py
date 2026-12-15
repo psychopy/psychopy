@@ -1457,6 +1457,50 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         self._driftCorrection = correction
         self._driftCorrectionRate = rate
 
+    def _getRecordingStart(self, captureStartTime, positionSecs):
+        """Whether the samples read from a position in the stream are being
+        recorded, for `_updateDriftCorrection`: they are if their first is,
+        whether as the times are or as they'd be put where the drift puts them
+        (as they are when nothing is recording).
+
+        Putting the times where the drift puts them moves them all at once,
+        from the first sample read. As the times were, a recording might not
+        have started yet at that sample (or might have stopped), where as
+        they'd be put it already had (or hadn't yet). Then the recording's
+        samples from before it, timed and left out as the times were, belong
+        to it as they'd be put (or the samples read after its stop do), and it
+        came out shorter (or longer) by as much as the times moved: by up to 5
+        samples (0.1 ms), once in 287 recordings live, and up to 7 at 100 ppm,
+        simulated. So the times are only moved where both have the samples
+        outside any recording: a recording which starts or stops there keeps
+        to the times it has, and they're moved at a later read.
+
+        Parameters
+        ----------
+        captureStartTime : float
+            Time the stream started capturing, as Psychtoolbox gives it.
+        positionSecs : float
+            Position in the stream of the first sample read (s at the nominal
+            sample rate).
+
+        Returns
+        -------
+        tuple or None
+            `(time, positionSecs)` for the recording, as `recordingStart` for
+            `_updateDriftCorrection`, or `None` if it isn't being recorded.
+        """
+        tFirst = self._getStreamTime(captureStartTime, positionSecs)
+        tStart = self._getClientRecordingStart(tFirst)
+        if tStart is None and self._driftCorrectionPos is not None:
+            # as the times would be put
+            tFirst = captureStartTime + positionSecs * (1 + self._clockDrift) + \
+                self._streamTimeOffset
+            tStart = self._getClientRecordingStart(tFirst)
+        if tStart is None:
+            return None
+
+        return tStart, positionSecs - (tFirst - tStart)
+
     def _getClientRecordingStart(self, absTime):
         """When the most recently started of the clients' recordings which
         take in the sample captured at a time (in this device's timebase)
@@ -1548,16 +1592,11 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         if sampleCount:
             self._measureClockDrift(
                 cStartTime, (absRecPosition + sampleCount) / self._sampleRateHz, tRead)
-            # as of the end of these samples, which are being recorded if
-            # their first is
-            firstPos = absRecPosition / self._sampleRateHz
-            tFirst = self._getStreamTime(cStartTime, firstPos)
-            tRecStart = self._getClientRecordingStart(tFirst)
+            # as of the end of these samples
             self._updateDriftCorrection(
                 (absRecPosition + sampleCount) / self._sampleRateHz,
-                recordingStart=(
-                    None if tRecStart is None
-                    else (tRecStart, firstPos - (tFirst - tRecStart))))
+                recordingStart=self._getRecordingStart(
+                    cStartTime, absRecPosition / self._sampleRateHz))
 
         # detect and handle the microphone going to sleep
         if sampleCount:
