@@ -51,14 +51,19 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         JACK and PulseAudio haven't been measured.
 
     """
-    # Block times are worked out by counting samples, from when the stream's
-    # timestamps put the first of them (see `_getBlockStartTime`). That is
-    # kept to the timestamps by averaging them over this long (s): longer
-    # averages out more of their jitter, shorter follows the drift between the
-    # sound card's clock and the host's more closely.
-    _blockTimeAveragingSecs = 1.0
+    # Block times are worked out by counting samples, at the rate and from the
+    # start that a fit to the stream's timestamps against the count gives (see
+    # `_getBlockStartTime`). The fit weights blocks less the longer ago they
+    # were, by exp(-age / this) (s): longer averages out more of the
+    # timestamps' jitter, shorter follows the drift between the sound card's
+    # clock and the host's more closely as it changes. (A drift creeping by
+    # 10 ppm over 5 min put times up to 0.07 ms out at 30 s, 0.11 ms at 60 s.)
+    _blockTimeFitSecs = 30.0
+    # Drift estimates larger than this (as a fraction) are taken to be wrong:
+    # sound cards' clocks are good to within 100 ppm or so.
+    _maxClockDrift = 1e-3
     # Blocks timestamped this far (s) from where counting puts them are left
-    # out of the average: their callbacks were held up, or samples have gone
+    # out of the fit: their callbacks were held up, or samples have gone
     # missing ...
     _blockTimeMaxError = 0.005
     # ... which is when this many in a row are off by the same amount (to
@@ -265,8 +270,15 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         `_getBlockStartTime`."""
         self._tFirstCountedSample = None  # capture time of the first sample counted
         self._nCountedSamples = 0  # samples counted since then
-        self._nCountedBlocks = 0  # blocks counted since then
         self._blockErrorsOff = []  # how far off the last blocks in a row were
+        # Fit of how late the blocks' timestamps are (against counting from
+        # the first at the nominal rate) to their positions in the count (s),
+        # weighting blocks less the longer ago they were: the weights' total,
+        # weighted means, and weighted sums of products of deviations from them
+        self._blockFitWeight = 0.0
+        self._blockFitMeanX = self._blockFitMeanY = 0.0
+        self._blockFitSxx = self._blockFitSxy = self._blockFitSyy = 0.0
+        self._blockClockDrift = 0.0  # drift taken out, from the fit's slope
 
     def _moveBlockClock(self, step, frames):
         """Move the sample count on by `step` (s), for samples which went
@@ -291,6 +303,59 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
                 self._blockErrorsOff[-1] * 1000, step * 1000))
         self._tFirstCountedSample += step
         self._blockErrorsOff = []
+
+    def _getCountedBlockTime(self, positionSecs):
+        """Get the time counting puts a sample at, from its position in the
+        count (s at the nominal sample rate), see `_getBlockStartTime`."""
+        lateness = self._blockFitMeanY + \
+            self._blockClockDrift * (positionSecs - self._blockFitMeanX)
+
+        return self._tFirstCountedSample + positionSecs + lateness
+
+    def _fitBlockTime(self, positionSecs, estimate, frames):
+        """Take a block's timestamp into the fit the count is kept to, see
+        `_getBlockStartTime`.
+
+        Parameters
+        ----------
+        positionSecs : float
+            Position of the block's first sample in the count (s at the
+            nominal sample rate).
+        estimate : float
+            Time the stream's timestamps put the block's first sample at.
+        frames : int
+            Number of samples in the block.
+        """
+        x = positionSecs
+        y = estimate - self._tFirstCountedSample - positionSecs
+        # older blocks weigh less, by as much as this block's length ages them
+        decay = np.exp(-frames / self._sampleRateHz / self._blockTimeFitSecs)
+        self._blockFitWeight = self._blockFitWeight * decay + 1.0
+        self._blockFitSxx *= decay
+        self._blockFitSxy *= decay
+        self._blockFitSyy *= decay
+        dx = x - self._blockFitMeanX
+        dy = y - self._blockFitMeanY
+        self._blockFitMeanX += dx / self._blockFitWeight
+        self._blockFitMeanY += dy / self._blockFitWeight
+        self._blockFitSxx += dx * (x - self._blockFitMeanX)
+        self._blockFitSxy += dx * (y - self._blockFitMeanY)
+        self._blockFitSyy += dy * (y - self._blockFitMeanY)
+
+        # The slope is the drift. Until there are enough blocks to tell it
+        # from the timestamps' jitter, it's mostly that, so none of it is
+        # taken out until it's three times its standard error, and all of it
+        # once it's well clear of that (as Psychtoolbox's drift is).
+        drift = 0.0
+        if self._blockFitWeight > 2.0 and self._blockFitSxx > 0:
+            drift = self._blockFitSxy / self._blockFitSxx
+            if abs(drift) > self._maxClockDrift:
+                drift = 0.0  # not believable
+            elif drift:
+                residual = max(self._blockFitSyy - drift * self._blockFitSxy, 0.0)
+                driftVar = residual / (self._blockFitWeight - 2.0) / self._blockFitSxx
+                drift *= max(0.0, 1.0 - 9.0 * driftVar / drift ** 2)
+        self._blockClockDrift = drift
 
     def _estimateBlockStartTime(self, timedat, frames):
         """Estimate the time the first sample of a block was captured from the
@@ -337,12 +402,21 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         good to about a millisecond: they're taken from when the callback was
         called, which varies from block to block (0.6 ms SD, measured with
         WASAPI). The samples themselves come at a steady rate, so blocks are
-        timed by counting samples from when the first one was captured instead.
-        That time is averaged over the blocks' timestamps, over about
-        `_blockTimeAveragingSecs`, which also keeps the count to the host's
-        clock as the sound card's drifts from it (by 39 ppm, or 2.3 ms a
-        minute, as measured). Block times come out within 0.04 ms SD of the
-        sample clock, once the first second has been averaged over.
+        timed by counting samples instead, from when the first one was
+        captured, and at a rate which keeps the count to the host's clock as
+        the sound card's drifts from it (by 33-39 ppm, or 2-2.3 ms a minute,
+        as measured). Both come from a fit to the timestamps against the count
+        (`_fitBlockTime`), weighting blocks less the longer ago they were (see
+        `_blockTimeFitSecs`), and the rate only once it's clear of its error.
+
+        A recording's length is how far apart the times of its first and last
+        samples are, so this keeps them steady: averaging the timestamps over
+        a second instead (and counting at the nominal rate) moved block times
+        by 30 us SD over half a second, which put 47% of 0.5 s recordings more
+        than a sample out, live. Replaying that stream's timestamps, it's 0.9%
+        once the first 20 s have been fitted (0.3% from 30 s on, for simulated
+        streams, and 14% of 5 s recordings, against 70%), and block times are
+        within 0.009 ms SD of the sample clock, against 0.033 ms.
 
         When samples go missing, with or without an input overflow to say so,
         blocks keep arriving steadily off from where the count puts them, and
@@ -381,23 +455,16 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         # blocks after it come all at once, so this one's timestamp is no
         # better a guess of when it was captured than the count's.
 
+        positionSecs = self._nCountedSamples / self._sampleRateHz
         if self._tFirstCountedSample is None:
             # start counting from this block
             self._tFirstCountedSample = estimate
-            self._nCountedSamples = 0
-            self._nCountedBlocks = 1
+            self._fitBlockTime(positionSecs, estimate, frames)
         else:
-            counted = self._tFirstCountedSample + self._nCountedSamples / self._sampleRateHz
+            counted = self._getCountedBlockTime(positionSecs)
             if abs(estimate - counted) <= self._blockTimeMaxError:
                 self._blockErrorsOff = []
-                # Average the first sample's time over the blocks so far, then
-                # over the last `_blockTimeAveragingSecs` or so, weighting
-                # recent blocks more, to follow drift.
-                self._nCountedBlocks += 1
-                weight = max(
-                    1.0 / self._nCountedBlocks,
-                    frames / self._sampleRateHz / self._blockTimeAveragingSecs)
-                self._tFirstCountedSample += weight * (estimate - counted)
+                self._fitBlockTime(positionSecs, estimate, frames)
             else:
                 # A callback which was held up is left out. Several in a row
                 # off by the same amount means samples have gone missing.
@@ -407,8 +474,7 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
                         max(errors) - min(errors) <= self._blockTimeMaxError):
                     self._moveBlockClock(float(np.median(errors)), frames)
 
-        blockStartTime = \
-            self._tFirstCountedSample + self._nCountedSamples / self._sampleRateHz
+        blockStartTime = self._getCountedBlockTime(positionSecs)
         self._nCountedSamples += frames
 
         return blockStartTime

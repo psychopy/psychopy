@@ -402,8 +402,8 @@ def test_blockStartWithoutCallbackTime(soundDeviceDevice):
 
 
 # Each block's own timestamp is only as good as the time its callback was
-# called, which varies, so blocks are timed by counting samples instead, kept
-# to the timestamps by averaging them over about a second.
+# called, which varies, so blocks are timed by counting samples instead, at
+# the rate and from the start a fit to the timestamps gives.
 
 BLOCK_SECS = BLOCK / SAMPLE_RATE
 
@@ -458,6 +458,30 @@ def test_blockTimesFollowDrift(soundDeviceDevice):
 
     # counting alone would be 4 ms out by the end
     assert abs(tBlocks[-1] - tTrue[-1]) < 0.0005
+
+
+def test_blockTimesKeepSteadyThroughJitter(soundDeviceDevice):
+    """A recording's length is how far the times counting puts its first and
+    last samples at are apart, so those times should go on as steadily as the
+    samples do. Kept to the timestamps by averaging them over a second, they
+    moved with the timestamps' jitter (by 30 us SD over half a second, live,
+    which put half of 0.5 s recordings more than a sample out); now the count
+    goes on at the rate a fit to the timestamps gives, which follows the
+    drift, from a start averaged over much longer."""
+    drift = 100e-6
+    tTrue = DEVICE_NOW + np.arange(900) * BLOCK_SECS * (1 + drift)
+    # callbacks late by up to 2 ms (0.6 ms SD, as measured)
+    jitter = np.random.default_rng(0).uniform(0, 0.002, len(tTrue))
+
+    tBlocks = _giveTimedBlocks(soundDeviceDevice, tTrue, jitter)
+
+    # from 30 s on, no half second is further than 0.1 ms from the drift's
+    # (it was up to 0.32 ms) ...
+    halfSecond = tBlocks[305:] - tBlocks[300:-5] - 5 * BLOCK_SECS * (1 + drift)
+    assert np.max(np.abs(halfSecond)) < 0.0001
+    # ... and the blocks are within 0.2 ms of when they were captured, as the
+    # timestamps have them on average (it was up to 0.38 ms)
+    assert np.max(np.abs(tBlocks - tTrue - 0.001)[300:]) < 0.0002
 
 
 def test_heldUpCallbackLeftOut(soundDeviceDevice):
