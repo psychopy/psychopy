@@ -178,7 +178,7 @@ class HaarCascadeObjectRecognizer(BaseObjectRecognizer):
         x, y, w, h = rect
 
         # make coordinate origin the center of the image
-        imgWidth, imgHeight = imageShape[:2]  # height+width not depth
+        imgHeight, imgWidth = imageShape[:2]  # height+width not depth
 
         x = x - imgWidth // 2
         y = (y - imgHeight // 2)
@@ -291,7 +291,7 @@ def image2array(im):
 
 
 def makeImageAuto(inarray):
-    """Combines float_uint8 and image2array operations ie. scales a numeric
+    """Combines float_uint8 and array2image operations ie. scales a numeric
     array from -1:1 to 0:255 and converts to PIL image format.
     """
-    return image2array(float_uint8(inarray))
+    return array2image(float_uint8(inarray))
