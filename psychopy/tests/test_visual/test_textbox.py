@@ -1842,6 +1842,25 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         self.textbox.draw()
         assert self.textbox._shapedCache[1] is not shapedFirst
 
+    def test_glyph_values_kept(self):
+        # the values each glyph's quad is made from are kept from one layout
+        # to the next (see `_glyphQuadValues`), so text laid out again (with
+        # glyphs it's had and glyphs it hasn't, and in another font) is laid
+        # out as it is in a textbox laying it out for the first time
+        args = dict(units='pix', size=(120, 120), letterHeight=14,
+                    lineBreaking=self.textbox._lineBreaking)
+        kept = TextBox2(self.win, "abc", font="Noto Sans", **args)
+        kept._layout()
+        for text, font in [("cab", "Noto Sans"), ("abc xyz", "Noto Sans"),
+                           ("xyz ABC", "DejaVu Serif"), ("abc", "Noto Sans")]:
+            kept.font = font
+            kept.text = text
+            kept._layout()
+            fresh = TextBox2(self.win, text, font=font, **args)
+            fresh._layout()
+            assert np.array_equal(kept._texcoords, fresh._texcoords), text
+            assert np.array_equal(kept.vertices, fresh.vertices), text
+
     def test_fontFeatures_shapes_again(self):
         # font features are shaped with, so text is laid out (and shaped)
         # again when they change, even when they're changed in place
@@ -2634,6 +2653,30 @@ def test_styling_color_space(text, colorSpace, color):
         text, syntax=syntax, colorSpace=colorSpace).getVisibleTextAndStyling()
     assert got == "a"
     assert np.allclose(styles['color'][0], color, atol=0.01)
+
+
+@pytest.mark.parametrize('text, pieces', [
+    # the default line breaking breaks after spaces (the spaces going with
+    # the word before them), or a '-' (not one followed by a space), and a
+    # '\n' ends a piece
+    ("", []),
+    ("a", ["a"]),
+    ("ab cd", ["ab ", "cd"]),
+    ("ab   cd ", ["ab   ", "cd "]),
+    ("well-known", ["well-", "known"]),
+    ("a- b", ["a- ", "b"]),
+    ("a -b", ["a ", "-", "b"]),
+    ("a\n\nb\n", ["a\n", "\n", "b\n"]),
+    ("a \nb", ["a \n", "b"]),
+    ("-", ["-"]),
+])
+def test_breakable_segments(text, pieces):
+    from psychopy.visual.textbox2.textbox2 import _breakableSegments
+    spans = _breakableSegments(text, 'default')
+    assert [text[start:end] for start, end in spans] == pieces
+    # (one after another, covering the text)
+    assert [start for start, _ in spans] == [0, *[end for _, end in spans]][
+        :len(spans)]
 
 
 def test_font_manager():

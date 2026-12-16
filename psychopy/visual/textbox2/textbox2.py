@@ -204,6 +204,12 @@ def _overlongBreak(segment, charWidths, glyphWidths, lineMax, hyphenWidth=0):
     return keep
 
 
+# a piece of text the default line breaking can break a line after: up to a
+# '\n', a space or a '-' which isn't followed by a space or a '\n' (so spaces
+# go with the word before them), or the end of the text
+_DEFAULT_SEGMENT = re.compile(r'[^\n]*?(?:\n|[ -](?=[^ \n])|\Z)')
+
+
 def _breakableSegments(text, lineBreaking):
     """Split text into the pieces a line can be broken between, by each line
     breaking option (see the `lineBreaking` argument of `TextBox2`).
@@ -235,15 +241,8 @@ def _breakableSegments(text, lineBreaking):
     if lineBreaking != 'default':
         raise ValueError("Unknown lineBreaking option ({}) is"
             "specified.".format(lineBreaking))
-    segments = []
-    start = 0
-    for i, char in enumerate(text):
-        after = text[i + 1] if i + 1 < len(text) else None
-        if after is None or char == '\n' or (
-                char in ' -' and after not in ' \n'):
-            segments.append((start, i + 1))
-            start = i + 1
-    return segments
+    return [match.span() for match in _DEFAULT_SEGMENT.finditer(text)
+            if match.end() > match.start()]
 
 
 END_OF_THIS_LINE = 983349843
@@ -1522,7 +1521,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # letter it's on)
         glyphWidths = [0.0] * n
         spacedWidths = [0.0] * n
-        spacedArray = np.zeros(n)  # (the same, for the caret, see below)
+        # (the same, as arrays, for the caret and quads, see below)
+        glyphArray = np.zeros(n)
+        spacedArray = np.zeros(n)
 
         def measure(start, end):
             advances = np.array(shaped.advances[start:end])
@@ -1535,6 +1536,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             spaced[still] = 0.0
             glyphWidths[start:end] = widths.tolist()
             spacedWidths[start:end] = spaced.tolist()
+            glyphArray[start:end] = widths
             spacedArray[start:end] = spaced
 
         measure(0, n)
@@ -1772,11 +1774,19 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     readRtl, widths * (nInCluster - k) / nInCluster,
                     widths * k / nInCluster)
 
-            # (by the character before it, which is k = i - first of its
-            # cluster, or after it, k + 1, on its line)
-            k = np.arange(n) - firstOf
-            caretXDown[:n] = after(k)
-            caretX[1:] = after(k + 1)
+            if nInCluster.max() == 1:
+                # (each character a cluster of its own, as in most text, so
+                # the caret goes on one side of it or the other: the same as
+                # below, without the fractions)
+                before = np.where(readRtl, widths, 0.0)
+                caretXDown[:n] = lefts + before
+                caretX[1:] = lefts + (widths - before)
+            else:
+                # (by the character before it, which is k = i - first of its
+                # cluster, or after it, k + 1, on its line)
+                k = np.arange(n) - firstOf
+                caretXDown[:n] = after(k)
+                caretX[1:] = after(k + 1)
             caretLines[1:] = lineNs
         # except at the start of a line, where the caret goes at the end of
         # the line it's read from (beside its first character as it's read,
@@ -1805,46 +1815,39 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 dotIndex = font.face.get_char_index(u"·")
                 mainIndices = [dotIndex if text[i] == ' ' else index
                                for i, index in zip(mainChars, mainIndices)]
-            # values of each glyph used (a few, however long the text is)
-            indices, which = np.unique(mainIndices, return_inverse=True)
-            glyphValues = np.empty((len(indices), 4))
-            glyphTexcoords = np.empty((len(indices), 8))
-            glyphBlank = np.zeros(len(indices), dtype=bool)
-            for k, index in enumerate(indices):
-                glyph = font.glyphByIndex(int(index))
-                ul, vl, ur, vr = glyph.texcoords
-                glyphValues[k] = (glyph.offset[0], glyph.offset[1],
-                                  glyph.size[1],
-                                  glyph.size[0] * alphaCorrection / 2)
-                glyphTexcoords[k] = (ul, vl, ul, vr, ur, vr, ur, vl)
-                glyphBlank[k] = not (glyph.size[0] > 0 and glyph.size[1] > 0)
-            offsetX, offsetY, height, halfWidth = glyphValues[which].T
+            # values of each glyph drawn (see `_glyphQuadValues`)
+            table = self._glyphQuadValues(
+                font, np.array(mainIndices), alphaCorrection)
+            offsetX, offsetY, height, halfWidth = table[:, :4].T
             chars = np.array(mainChars)
             bold = fakeBold[chars]
             italic = fakeItalic[chars]
-            blank = glyphBlank[which]
-            if blank.any():
+            blank = np.flatnonzero(table[:, 12])
+            if len(blank):
                 # a glyph which shows nothing (e.g. a space's) has a quad as
                 # wide as how far it's seen to go (no wider if bold, nor
                 # slanted), at the height of a '·', showing its own empty
                 # part of the font's texture
-                charWidths = np.asarray(glyphWidths)[chars]
-                offsetX = np.where(blank, 0.0, offsetX)
-                offsetY = np.where(blank, dot.offset[1], offsetY)
-                height = np.where(blank, dot.size[1], height)
-                halfWidth = np.where(blank, charWidths / 2, halfWidth)
-                bold = np.where(blank, 0.0, bold)
-                italic = np.where(blank, 0.0, italic)
+                offsetX[blank] = 0.0
+                offsetY[blank] = dot.offset[1]
+                height[blank] = dot.size[1]
+                halfWidth[blank] = glyphArray[chars[blank]] / 2
+                bold[blank] = 0.0
+                italic[blank] = 0.0
             yTop = np.array(mainY) + offsetY
             yBot = yTop - height
             xMid = np.array(mainX) + offsetX + halfWidth + bold / 2
-            charVertices[chars] = np.column_stack((
-                xMid - halfWidth - bold / 2, yTop,  # top left
-                xMid - halfWidth - italic - bold / 2, yBot,  # bottom left
-                xMid + halfWidth - italic + bold / 2, yBot,  # bottom right
-                xMid + halfWidth + bold / 2, yTop,  # top right
-            ))
-            charTexcoords[chars] = glyphTexcoords[which]
+            quads = np.empty((len(chars), 8))
+            quads[:, 0] = xMid - halfWidth - bold / 2  # top left
+            quads[:, 1] = yTop
+            quads[:, 2] = xMid - halfWidth - italic - bold / 2  # bottom left
+            quads[:, 3] = yBot
+            quads[:, 4] = xMid + halfWidth - italic + bold / 2  # bottom right
+            quads[:, 5] = yBot
+            quads[:, 6] = xMid + halfWidth + bold / 2  # top right
+            quads[:, 7] = yTop
+            charVertices[chars] = quads
+            charTexcoords[chars] = table[:, 4:12]
         if blankChars:
             # (a quad with no width, at the height of a '·', see above)
             x = np.array(blankX)
@@ -1863,6 +1866,57 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             _lineBottoms, _lineWidths, penY=penY,
             alphaCorrection=alphaCorrection, fit=(fitWidth, fitHeight),
             caretX=caretX, caretLines=caretLines, caretXDown=caretXDown)
+
+    def _glyphQuadValues(self, font, indices, alphaCorrection):
+        """Values the quad of each of some glyphs is made from, kept from one
+        layout to the next for the font (a glyph doesn't change once it's
+        fetched), by glyph index, so they're looked up for all glyphs at once.
+
+        Parameters
+        ----------
+        font : GLFont
+            The font.
+        indices : np.ndarray
+            Index of each glyph (in the font, see `GLFont.glyphByIndex`).
+        alphaCorrection : float
+            Correction to glyph widths (see `_layoutShaped`).
+
+        Returns
+        -------
+        np.ndarray
+            A row for each glyph: its offset (x, y), height and half width,
+            its texture coordinates (at each corner of its quad, top left,
+            bottom left, bottom right then top right, as `_texcoords`) and
+            whether it shows nothing (1, or 0 if it shows something).
+        """
+        cache = self.__dict__.get('_glyphQuadCache')
+        if cache is None or cache[0] is not font:
+            # (the row of each glyph index's values, or -1 if there are none
+            # yet, and the values)
+            cache = self._glyphQuadCache = [
+                font, np.full(256, -1, dtype=int), np.empty((0, 13))]
+        _, rowOf, values = cache
+        if indices.max() >= len(rowOf):
+            grown = np.full(max(indices.max() + 1, 2 * len(rowOf)), -1,
+                            dtype=int)
+            grown[:len(rowOf)] = rowOf
+            rowOf = cache[1] = grown
+        rows = rowOf[indices]
+        if rows.min() < 0:
+            new = np.unique(indices[rows < 0])
+            added = []
+            for index in new.tolist():
+                glyph = font.glyphByIndex(index)
+                ul, vl, ur, vr = glyph.texcoords
+                added.append((
+                    glyph.offset[0], glyph.offset[1], glyph.size[1],
+                    glyph.size[0] * alphaCorrection / 2,
+                    ul, vl, ul, vr, ur, vr, ur, vl,
+                    not (glyph.size[0] > 0 and glyph.size[1] > 0)))
+            rowOf[new] = np.arange(len(values), len(values) + len(new))
+            values = cache[2] = np.concatenate([values, added])
+            rows = rowOf[indices]
+        return values[rows]
 
     def _finishLayout(self, layoutKey, nChars, charVertices, charTexcoords,
                       lineNs, customColors, _lineBottoms, _lineWidths,

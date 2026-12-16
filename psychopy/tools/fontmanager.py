@@ -421,6 +421,7 @@ class GLFont:
         # glyphs by their index in the font, as text shaping gives them (see
         # `glyphByIndex`), kept apart from `glyphs` as those are by character
         self._glyphsByIndex = {}
+        self._glyphsForChars = {}  # (see `glyphForChar`)
         self._indexFace = None  # face glyphs are rendered by index in
         self._hbFont = None  # (see `hbFont`)
         self.info = FontInfo(filename, self.face)
@@ -660,7 +661,11 @@ class GLFont:
             The glyph (the font's glyph for a missing character, index 0, if
             it has none).
         """
-        return self.glyphByIndex(self.face.get_char_index(char))
+        glyph = self._glyphsForChars.get(char)
+        if glyph is None:
+            glyph = self._glyphsForChars[char] = self.glyphByIndex(
+                self.face.get_char_index(char))
+        return glyph
 
     @property
     def hbFont(self):
