@@ -29,6 +29,7 @@ except ModuleNotFoundError as err:
 		"`psychopy.liaison` requires the package `websockets`, this can be installed via command line:\n"
 		"`pip install websockets`."
 	)
+	raise err
 
 
 class LiaisonJSONEncoder(json.JSONEncoder):
@@ -122,11 +123,10 @@ class WebSocketServer:
 		# actualize logging level
 		if isinstance(loggingLevel, str):
 			loggingLevel = getattr(logging, loggingLevel.upper())
-		# if given a log file, add it
-		logFile = logging.LogFile(
-			file, level=logging.DEBUG
+		# if given a log file, add it (LogFile registers itself with logger)
+		return logging.LogFile(
+			file, level=loggingLevel, logger=self.logger
 		)
-		self._logger.addTarget(logFile)
 
 	def registerObject(self, targetObject, referenceName):
 		"""
