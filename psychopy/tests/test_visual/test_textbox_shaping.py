@@ -12,6 +12,7 @@ from psychopy.visual.textbox2.shaping import (
 
 # a few characters, by name, so the tests read either way round
 ALEF, BEH, TEH, YEH, LAM = 'ا', 'ب', 'ت', 'ي', 'ل'
+HEH = '\u0647'
 FATHA, KASRA, SHADDA = 'َ', 'ِ', 'ّ'
 HE_ALEF, HE_BET, HE_GIMEL, HE_DALET, HE_HE, HE_VAV = (
     'א', 'ב', 'ג', 'ד', 'ה', 'ו')
@@ -348,6 +349,10 @@ def test_shaped_isolate(hbFont):
     BEH + FATHA + YEH + KASRA + TEH + SHADDA,
     LAM + ALEF + BEH + SHADDA + FATHA + TEH,
     HE_ALEF + 'ָ' + HE_BET + 'ּ' + HE_GIMEL,  # (with niqqud)
+    # (one glyph to each character, in either direction)
+    BEH + YEH + TEH + ' ' + BEH + TEH,
+    HE_ALEF + HE_BET + HE_GIMEL,
+    'AVAV office',
 ])
 def test_shaped_matches_plain_shaping(hbFont, text):
     # glyphs of a word are drawn just where HarfBuzz shaping the word on its
@@ -376,3 +381,71 @@ def test_shaped_matches_plain_shaping(hbFont, text):
     assert [g[0] for g in drawn] == [g[0] for g in expected]
     assert [v for g in drawn for v in g[1:]] == pytest.approx(
         [v for g in expected for v in g[1:]])
+
+
+def _glyphsOf(shaped, start, end):
+    """Glyph indices of characters `start` to `end` (excluded), in order."""
+    return [glyph.index for i in range(start, end)
+            for glyph in shaped.glyphs[i]]
+
+
+def _plainAdvance(hbFont, text, features):
+    """How far HarfBuzz shaping `text` on its own, left to right, takes the
+    pen."""
+    buf = hb.Buffer()
+    buf.add_str(text)
+    buf.guess_segment_properties()
+    buf.direction = 'ltr'
+    hb.shape(hbFont, buf, features)
+    return sum(pos.x_advance for pos in buf.glyph_positions) / 64
+
+
+def test_shaped_features_by_direction(hbFont):
+    # features switched off for runs read left to right (e.g. kerning and
+    # ligatures in Latin text) are still used in runs read right to left in
+    # the same text (e.g. Arabic ligatures, which it needs), and the other
+    # way round
+    allah = ALEF + LAM + LAM + HEH
+    _requireGlyphs(hbFont, 'AV' + allah)
+    text = 'AVAV ' + allah
+    latin, arabic = (0, 4), (5, 9)
+    usual = ShapedText(hbFont, text)
+    assert usual.levels == [0] * 5 + [1] * 4
+    unkerned = _plainAdvance(hbFont, 'AVAV', {'kern': False})
+    if sum(usual.advances[slice(*latin)]) == pytest.approx(unkerned):
+        pytest.skip("font doesn't kern 'AV'")
+    if len(_glyphsOf(usual, *arabic)) == 4:
+        pytest.skip("font has no ligature for Allah")
+
+    shaped = ShapedText(hbFont, text, ltrFeatures={'kern': False, 'liga': False})
+    # Latin isn't kerned
+    assert sum(shaped.advances[slice(*latin)]) == pytest.approx(unkerned)
+    # Arabic is shaped as usual (the ligature, with its one glyph)
+    assert _glyphsOf(shaped, *arabic) == _glyphsOf(usual, *arabic)
+    assert shaped.advances[slice(*arabic)] == usual.advances[slice(*arabic)]
+    # as it still is when shaped again (as a word broken across lines is)
+    shaped.reshape(*arabic)
+    assert _glyphsOf(shaped, *arabic) == _glyphsOf(usual, *arabic)
+
+    shaped = ShapedText(hbFont, text, rtlFeatures={'kern': False, 'liga': False})
+    # the ligature is split
+    assert len(_glyphsOf(shaped, *arabic)) == 4
+    # Latin is shaped as usual (kerned)
+    assert shaped.advances[slice(*latin)] == usual.advances[slice(*latin)]
+
+
+def test_shaped_features_numbers_in_arabic(hbFont):
+    # numbers in right-to-left text are read left to right, so are shaped
+    # with the features for that
+    _requireGlyphs(hbFont, BEH + '1')
+    text = BEH + ' 11 ' + BEH
+    number = (2, 4)
+    kerned = _plainAdvance(hbFont, '11', {})
+    unkerned = _plainAdvance(hbFont, '11', {'kern': False})
+    if kerned == pytest.approx(unkerned):
+        pytest.skip("font doesn't kern '11'")
+    shaped = ShapedText(hbFont, text, baseDir='R', ltrFeatures={'kern': False})
+    assert shaped.levels == [1, 1, 2, 2, 1, 1]
+    assert sum(shaped.advances[slice(*number)]) == pytest.approx(unkerned)
+    shaped = ShapedText(hbFont, text, baseDir='R', rtlFeatures={'kern': False})
+    assert sum(shaped.advances[slice(*number)]) == pytest.approx(kerned)

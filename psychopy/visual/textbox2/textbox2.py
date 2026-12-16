@@ -16,6 +16,7 @@ some more added:
 
 """
 from ast import literal_eval
+from itertools import accumulate
 
 import ctypes
 import numpy as np
@@ -1880,8 +1881,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self._shapedCache = (shapedKey, shaped.copy())
 
         # fake bold and italic of each character
-        fakeItalic = [0.0] * n
-        fakeBold = [0.0] * n
+        fakeItalic = np.zeros(n)
+        fakeBold = np.zeros(n)
         styled = not (boldItalics is None and italics is None and bolds is None)
         for i in range(n if styled else 0):
             if boldItalics is not None and boldItalics[i]:
@@ -1892,6 +1893,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     fakeItalic[i] = 0.1 * font.size
                 if bolds is not None and bolds[i]:
                     fakeBold[i] = 0.3 * font.size
+        halfBold = fakeBold / 2
 
         # how far along the line each character is seen to go (its cluster's
         # glyphs, given for its first character) and takes the next along
@@ -1900,17 +1902,20 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # letter it's on)
         glyphWidths = [0.0] * n
         spacedWidths = [0.0] * n
+        spacedArray = np.zeros(n)  # (the same, for the caret, see below)
 
         def measure(start, end):
-            advances = shaped.advances
-            for i in range(start, end):
-                advance = advances[i]
-                if advance:
-                    width = glyphWidths[i] = advance + fakeBold[i] / 2
-                    spaced = width + tracking
-                    spacedWidths[i] = spaced if spaced > 0 else 0
-                else:
-                    glyphWidths[i] = spacedWidths[i] = 0.0
+            advances = np.array(shaped.advances[start:end])
+            widths = advances + halfBold[start:end]
+            spaced = widths + tracking
+            spaced[~(spaced > 0)] = 0.0
+            # (none for clusters which don't move the pen along)
+            still = advances == 0
+            widths[still] = 0.0
+            spaced[still] = 0.0
+            glyphWidths[start:end] = widths.tolist()
+            spacedWidths[start:end] = spaced.tolist()
+            spacedArray[start:end] = spaced
 
         measure(0, n)
 
@@ -2026,18 +2031,20 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 hyphenX = pen
                 pen = pen + hyphenWidth
             seenEnd = start + len(text[start:end].rstrip())
-            inkLeft, inkRight = np.inf, -np.inf
             firsts = shaped.visualClusters(start, end)
-            clusterX = []
-            for first in firsts:
-                clusterX.append(pen)
-                if first < seenEnd:
-                    if pen < inkLeft:
-                        inkLeft = pen
-                    charEnd = pen + glyphWidths[first]
-                    if charEnd > inkRight:
-                        inkRight = charEnd
-                pen = pen + spacedWidths[first]
+            # (each cluster starts where the one before it takes the pen)
+            clusterX = list(accumulate(
+                [spacedWidths[first] for first in firsts], initial=pen))
+            pen = clusterX.pop()
+            inkLefts = [x for x, first in zip(clusterX, firsts)
+                        if first < seenEnd]
+            if inkLefts:
+                inkLeft = min(inkLefts)
+                inkRight = max([x + glyphWidths[first]
+                                for x, first in zip(clusterX, firsts)
+                                if first < seenEnd])
+            else:
+                inkLeft, inkRight = np.inf, -np.inf
             if broken and hyphen is not None and not rtl:
                 hyphenX = pen
             if hyphenX is not None:
@@ -2125,6 +2132,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         caretX = np.zeros(n + 1)
         caretXDown = np.zeros(n + 1)
         caretLines = np.zeros(n + 1, dtype=int)
+        # whether each character is read right to left
+        charRtl = (np.asarray(shaped.levels, dtype=int) % 2).astype(bool)
         if n:
             # the left of each character's cluster, how many characters it
             # has and how wide it is, and whether it's read right to left
@@ -2133,8 +2142,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             lefts[clusterFirsts] = np.concatenate(clusterLefts)
             lefts = lefts[firstOf]
             nInCluster = np.asarray(shaped.clusterEnds) - firstOf
-            widths = np.asarray(spacedWidths, dtype=float)[firstOf]
-            readRtl = (np.asarray(shaped.levels) % 2).astype(bool)[firstOf]
+            widths = spacedArray[firstOf]
+            readRtl = charRtl[firstOf]
 
             def after(k):
                 """Where the caret goes after `k` of the characters of each
@@ -2184,8 +2193,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 glyphTexcoords[k] = (ul, vl, ul, vr, ur, vr, ur, vl)
             offsetX, offsetY, height, halfWidth = glyphValues[which].T
             chars = np.array(mainChars)
-            bold = np.array(fakeBold)[chars]
-            italic = np.array(fakeItalic)[chars]
+            bold = fakeBold[chars]
+            italic = fakeItalic[chars]
             yTop = np.array(mainY) + offsetY
             yBot = yTop - height
             xMid = np.array(mainX) + offsetX + halfWidth + bold / 2
@@ -2206,7 +2215,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             charTexcoords[blankChars] = dotTexcoords
 
         # (for moving the caret along lines, see `_moveCaretAcross`)
-        self._charRtl = [bool(level % 2) for level in shaped.levels]
+        self._charRtl = charRtl.tolist()
         self._lineRtl = lineRtl
 
         self._finishLayout(

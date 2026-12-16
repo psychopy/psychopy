@@ -34,6 +34,7 @@ Positions are in pixels at the size of the HarfBuzz font given (see
 
 import unicodedata
 from collections import namedtuple
+from itertools import repeat
 
 import uharfbuzz as hb
 from bidi import algorithm as _bidi
@@ -70,6 +71,9 @@ _ISOLATE_CHARS = '\u2066\u2067\u2068\u2069'
 _NEUTRAL = '\ufffc'
 
 ShapedGlyph = namedtuple('ShapedGlyph', ['index', 'xAdvance', 'xOffset', 'yOffset'])
+# (makes a ShapedGlyph from a tuple of its values, skipping the Python
+# `__new__` of the named tuple, for speed)
+_newTuple = tuple.__new__
 ShapedGlyph.__doc__ = """A glyph given by shaping text, in pixels.
 
 Attributes
@@ -87,10 +91,11 @@ xOffset, yOffset : float
 def _paragraphs(text):
     """Start and end (excluding the '\\n') of each paragraph of the text."""
     start = 0
-    for i, char in enumerate(text):
-        if char == '\n':
-            yield start, i
-            start = i + 1
+    end = text.find('\n')
+    while end >= 0:
+        yield start, end
+        start = end + 1
+        end = text.find('\n', start)
     yield start, len(text)
 
 
@@ -405,8 +410,16 @@ class ShapedText:
     language : str or None
         BCP 47 language tag (e.g. 'ar', 'fa', 'ur'), which some fonts draw some
         characters differently for. If None, HarfBuzz guesses it.
-    features : dict or None
-        OpenType features to switch on or off (e.g. ``{'liga': False}``).
+    ltrFeatures : dict or None
+        OpenType features to switch on or off (e.g. ``{'liga': False}``) in
+        runs read left to right (those at an even level, including numbers
+        in right-to-left text). E.g. ``{'kern': False, 'liga': False}`` lays
+        out Latin text as one glyph after another, while Arabic in the same
+        text is still joined and has its ligatures (which it needs to be
+        read). Features not given are as HarfBuzz has them by default.
+    rtlFeatures : dict or None
+        OpenType features to switch on or off in runs read right to left
+        (those at an odd level).
 
     Attributes
     ----------
@@ -427,22 +440,31 @@ class ShapedText:
     """
 
     def __init__(self, hbFont, text, baseDir=None, language=None,
-                 features=None):
+                 ltrFeatures=None, rtlFeatures=None):
         self.hbFont = hbFont
         self.text = text
         self.language = language
-        self.features = features or {}
+        self.ltrFeatures = dict(ltrFeatures or {})
+        self.rtlFeatures = dict(rtlFeatures or {})
         self.levels, self.baseLevels = bidiLevels(text, baseDir=baseDir)
         n = len(text)
         self.clusterStart = list(range(n))
         self.advances = [0.0] * n
         self.glyphs = [[] for _ in range(n)]
         self._clusterEnds = None  # (see `clusterEnds`)
+        levels = self.levels
         for start, end in _paragraphs(text):
+            if start == end:
+                continue
+            if levels[start:end].count(levels[start]) == end - start:
+                # (a paragraph all at one level, e.g. all left to right, is
+                # one run)
+                self._shape(start, end)
+                continue
             # each run of characters at the same level
             runStart = start
             for i in range(start + 1, end + 1):
-                if i == end or self.levels[i] != self.levels[runStart]:
+                if i == end or levels[i] != levels[runStart]:
                     self._shape(runStart, i)
                     runStart = i
 
@@ -477,14 +499,38 @@ class ShapedText:
         buf = hb.Buffer()
         buf.add_str(self.text[start:end])
         buf.guess_segment_properties()
-        buf.direction = 'rtl' if self.levels[start] % 2 else 'ltr'
+        rtl = self.levels[start] % 2
+        buf.direction = 'rtl' if rtl else 'ltr'
         if self.language is not None:
             buf.language = self.language
         # each character its own cluster (diacritics included), other than
         # those drawn together, with clusters in order along the run
         buf.cluster_level = hb.BufferClusterLevel.MONOTONE_CHARACTERS
-        hb.shape(self.hbFont, buf, self.features)
+        hb.shape(self.hbFont, buf,
+                 self.rtlFeatures if rtl else self.ltrFeatures)
         self._clusterEnds = None  # (clusters change)
+        infos = buf.glyph_infos or []
+        positions = buf.glyph_positions or []
+        clusters = [info.cluster for info in infos]
+        size = end - start
+        if len(clusters) == size and (
+                clusters == list(range(size - 1, -1, -1)) if rtl
+                else clusters == list(range(size))):
+            # each character drawn with one glyph of its own (most text), so
+            # each is a cluster, and the glyphs are in order (backwards, if
+            # read right to left, as they come left to right)
+            if rtl:
+                infos = infos[::-1]
+                positions = positions[::-1]
+            advances = [pos.x_advance / _HB_UNITS for pos in positions]
+            self.clusterStart[start:end] = range(start, end)
+            self.advances[start:end] = advances
+            self.glyphs[start:end] = [
+                [glyph] for glyph in map(_newTuple, repeat(ShapedGlyph), zip(
+                    [info.codepoint for info in infos], advances,
+                    [pos.x_offset / _HB_UNITS for pos in positions],
+                    [pos.y_offset / _HB_UNITS for pos in positions]))]
+            return
         # clear what was there (e.g. when shaped again, see `reshape`)
         for i in range(start, end):
             self.clusterStart[i] = i
@@ -492,7 +538,7 @@ class ShapedText:
             self.glyphs[i] = []
         # glyphs come left to right, those of a cluster together
         clusters = []
-        for info, pos in zip(buf.glyph_infos or [], buf.glyph_positions or []):
+        for info, pos in zip(infos, positions):
             first = start + info.cluster
             self.glyphs[first].append(ShapedGlyph(
                 info.codepoint,
@@ -588,6 +634,20 @@ class ShapedText:
         list[int]
             Index of the first character of each cluster, left to right.
         """
+        if end is None:
+            end = len(self.text)
+        if start < end:
+            baseLevel = self.baseLevels[start]
+            if self.levels[start:end].count(baseLevel) == end - start:
+                # (all at the paragraph level, so in order, or backwards if
+                # read right to left, see `reorderLine`: the characters of a
+                # cluster are together, so each cluster is where its
+                # characters' run of the same `clusterStart` is)
+                starts = self.clusterStart[start:end]
+                if baseLevel % 2:
+                    starts.reverse()
+                return [first for first, before in zip(starts, [-1] + starts)
+                        if first != before]
         clusters = []
         seen = set()
         for i in self.visualOrder(start, end):
