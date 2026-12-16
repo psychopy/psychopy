@@ -129,7 +129,7 @@ def rescaleColor(rgb, convertTo='signed', clip=False):
 
     Notes
     -----
-    The `convertTo` argument also accepts strings 'opengl' and 'psychopy'
+    The `convertTo` argument also accepts strings 'psychopy' and 'opengl'
     as substitutes for 'signed' and 'unsigned', respectively. This might be more
     explicit in some contexts.
 
@@ -146,6 +146,8 @@ def rescaleColor(rgb, convertTo='signed', clip=False):
     # shows the direction of which values are being rescaled to make code more
     # readable.
 
+    rgb = numpy.asarray(rgb)
+
     if convertTo == 'signed' or convertTo == 'psychopy':
         rgb_out = rgb * 2 - 1   # from OpenGL to PsychoPy format
     elif convertTo == 'unsigned' or convertTo == 'opengl':
@@ -155,7 +157,8 @@ def rescaleColor(rgb, convertTo='signed', clip=False):
                          "'signed' or 'unsigned'.")
 
     if clip:
-        rgb_out = numpy.clip(rgb_out, -1 if convertTo == 'signed' else 0, 1)
+        rgb_out = numpy.clip(
+            rgb_out, -1 if convertTo in ('signed', 'psychopy') else 0, 1)
 
     return rgb_out
 
