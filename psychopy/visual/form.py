@@ -274,7 +274,6 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
             Parameters
             ----------
             items : List of dicts
-            headers : List of column headers for each item
             """
             def isPresent(d, field):
                 # check if the field is there and not empty on this row
@@ -448,8 +447,6 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
         ----------
         item : dict
             The dict entry for a single item
-        question : TextStim
-            The question text object
 
         Returns
         -------
@@ -482,8 +479,6 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
         ----------
         item : dict
             The dict entry for a single item
-        pos : tuple
-            position of response object
 
         Returns
         -------
@@ -611,8 +606,6 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
         ----------
         item : dict
             The dict entry for a single item
-        pos : tuple
-            position of response object
 
         Returns
         -------
@@ -837,13 +830,7 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
         [decoration.draw() for decoration in self._externalDecorations]
 
     def _drawCtrls(self):
-        """Draw elements on form within border range.
-
-        Parameters
-        ----------
-        items : List
-            List of TextStim or Slider item from survey
-        """
+        """Draw elements on form within border range."""
         for idx, item in enumerate(self.items):
             for element in [item['itemCtrl'], item['responseCtrl']]:
                 if element is None:  # e.g. because this has no resp obj

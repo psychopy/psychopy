@@ -240,19 +240,15 @@ class ElementArrayStim(MinimalStim, TextureMixin, ColorMixin):
                 self.__dict__['xys'][:, 0] = xxx - (fsz[0] / 2)
                 self.__dict__['xys'][:, 1] = yyy - (fsz[1] / 2)
             elif self.fieldShape == 'circle':
-                # take twice as many elements as we need (and cull the ones
-                # outside the circle)
-                # initialise a random array of X,Y
-                xys = rand(self.nElements * 2, 2) * fsz - (fsz / 2)
-                # gone outside the square
-                xys[:, 0] = ((xys[:, 0] + (fsz[0] / 2)) % fsz[0]) - (fsz[0] / 2)
-                xys[:, 1] = ((xys[:, 1] + (fsz[1] / 2)) % fsz[1]) - (fsz[1] / 2)
-                # use a circular envelope and flips dot to opposite edge
-                # if they fall beyond radius.
-                # NB always circular - uses fieldSize in X only
-                normxy = xys / (fsz / 2.0)
-                dotDist = numpy.sqrt((normxy[:, 0]**2.0 + normxy[:, 1]**2.0))
-                self.__dict__['xys'] = xys[dotDist < 1.0, :][0:self.nElements]
+                # Sample uniformly over the unit disk (r = sqrt(U)) and scale
+                # to the elliptical field defined by fieldSize so exactly
+                # nElements positions are always generated.
+                r = numpy.sqrt(rand(self.nElements))
+                theta = rand(self.nElements) * (2.0 * numpy.pi)
+                self.__dict__['xys'] = numpy.column_stack((
+                    r * numpy.cos(theta),
+                    r * numpy.sin(theta),
+                )) * (numpy.asarray(fsz, dtype=float) / 2.0)
         else:
             self.__dict__['xys'] = self._makeNx2(value, ['Nx2'])
         # to keep a record if we are to alter things later.
