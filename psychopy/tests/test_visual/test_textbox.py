@@ -1325,18 +1325,24 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         # (and with either line breaking)
         args = dict(font="Noto Sans", units='pix', size=(101, 300), padding=0,
                     letterHeight=13, lineBreaking=self.textbox._lineBreaking)
+        # (the line before it, and the start of the word, which starts the
+        # line after it)
         cases = [
-            ("go antidisestablishmentarianism", "antidisestablish"),
-            ("first line\ngo antidisestablishmentarianism", "antidisestablish"),
-            ("anti-disestablishmentarianism", "disestablishmen"),
+            ("go antidisestablishmentarianism", "go ", "antidisestablish"),
+            ("first line\ngo antidisestablishmentarianism", "go ",
+             "antidisestablish"),
+            ("anti-disestablishmentarianism", "anti-", "disestablishm"),
         ]
-        for text, lineStart in cases:
+        for text, before, wordStart in cases:
             textbox = TextBox2(self.win, text, **args)
             textbox._layout()
             lines = []
             for n in textbox._lineLenChars:
                 lines.append(text[sum(map(len, lines)):][:n])
-            assert lineStart in lines, (text, lines)
+            assert before in lines, (text, lines)
+            assert lines[lines.index(before) + 1].startswith(wordStart), \
+                (text, lines)
+            assert len(lines) > lines.index(before) + 2, (text, lines)
         # a word after a new line is broken as a word of its own, even where
         # not one character and a hyphen fit ("i" does, "a" and "-" don't),
         # rather than leaving a line with just a hyphen on it
@@ -1378,11 +1384,14 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
 
     def test_line_fits_to_edge(self):
         # text reaching the end of a line exactly fits on it, and spaces after
-        # it aren't seen, so need no room ("a very long word" is 100 px wide,
-        # and with the space after it 103)
+        # it aren't seen, so need no room (the box is as wide as "a very long
+        # word", without the space after it)
         text = "a very long word and more"
         args = dict(font="Noto Sans", units='pix', padding=0, letterHeight=13)
-        textbox = TextBox2(self.win, text, size=(100, 200),
+        words = TextBox2(self.win, "a very long word", size=(None, None),
+                         lineBreaking=self.textbox._lineBreaking, **args)
+        textbox = TextBox2(self.win, text,
+                           size=(words.contentBox._size.pix[0], 200),
                            lineBreaking=self.textbox._lineBreaking, **args)
         textbox._layout()
         assert textbox._lineLenChars[0] == len("a very long word "), \
@@ -1475,13 +1484,20 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         firstLine = textbox._lineLenChars[0]
         assert sum(textbox._lineLenChars) == len(text)
         glyphs = textbox.verticesPix.reshape(-1, 4, 2)
-        # caret at the end goes after the last letter (right edge)
+        # caret at the end goes after the last letter (its right edge, to
+        # within its side bearing, as the caret goes where the next letter
+        # would start)
         textbox.caret.index = len(text)
-        assert textbox.caret.vertices[0][0] == pytest.approx(glyphs[len(text) - 1][2][0])
-        # at the start of the second line, before its first letter (left edge)
+        assert textbox.caret.vertices[0][0] == pytest.approx(
+            glyphs[len(text) - 1][2][0], abs=1.5)
+        # at the start of the second line, before its first letter (its left
+        # edge, likewise)
         textbox.caret.index = firstLine
         assert textbox.caret.row == 1
-        assert textbox.caret.vertices[0][0] == pytest.approx(glyphs[firstLine][1][0])
+        assert textbox.caret.vertices[0][0] == pytest.approx(
+            glyphs[firstLine][1][0], abs=1.5)
+        # (not a letter out, as letters here are wider than that)
+        assert np.ptp(glyphs[firstLine, :, 0]) > 3
         # and typing there puts the letter there
         textbox.addCharAtCaret("X")
         assert textbox.text == text[:firstLine] + "X" + text[firstLine:]
@@ -1574,8 +1590,10 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         # one before them: squeezed more than any is wide, each starts where
         # the line does (so its glyph is drawn where it would be first on it)
         everything = list(range(len(text)))
-        font = TextBox2(self.win, text, **args).glFont
-        penX = np.cumsum([0] + [font[c].advance[0] for c in text[:-1]])
+        # (where each character starts, by the advances shaping gives)
+        shaped = TextBox2(self.win, text, **args)
+        shaped._layout()
+        penX = np.cumsum([0] + shaped._shapedCache[1].advances[:-1])
         squeezed = glyphsX(self.textbox._lineBreaking, -10, (1000, 100),
                            chars=everything)
         assert squeezed == pytest.approx(
@@ -1762,21 +1780,31 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
 
     def test_language_style_after_text(self):
         # setting the language style lays out the text already there again
-        # (seen by which way the letters go)
+        # (seen by which end of the line the paragraph starts at: its first
+        # word, read left to right, is on the left of the word read right to
+        # left after it in a paragraph read left to right, and on its right
+        # in one read right to left)
         self.textbox.fontMGR.addGoogleFont("Noto Sans Arabic")
         self.textbox.font = "Noto Sans Arabic"
-        self.textbox.text = "بت"
+        self.textbox.text = "ab بت"
 
         def firstOnLeft():
             self.textbox.draw()
             quads = np.asarray(self.textbox._vertices.pix).reshape(-1, 4, 2)
-            return quads[0, :, 0].mean() < quads[1, :, 0].mean()
+            return quads[0, :, 0].mean() < quads[3, :, 0].mean()
 
         assert firstOnLeft()
         self.textbox.languageStyle = 'Arabic'
         assert not firstOnLeft()
         self.textbox.languageStyle = 'LTR'
         assert firstOnLeft()
+        # (and with features given which are the same whichever way the
+        # paragraphs are read)
+        self.textbox.fontFeatures = {
+            'kern': True, 'liga': True, 'clig': True, 'calt': True}
+        assert firstOnLeft()
+        self.textbox.languageStyle = 'RTL'
+        assert not firstOnLeft()
 
     def test_rtl_long_word_broken(self):
         # a word too long for a line is broken across lines, not between a
@@ -1892,6 +1920,73 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         assert textbox._placeholder.fontFeatures == {'kern': True}
         textbox.fontFeatures = {'liga': True}
         assert textbox._placeholder.fontFeatures == {'liga': True}
+
+    def _layOutLTR(self, text, font="Noto Sans", **attrs):
+        """Lay out some text left to right, in pix, returning the corners
+        (pix) of each quad (n, 4, 2)."""
+        self.textbox.fontMGR.addGoogleFont(font)
+        self.textbox.font = font
+        self.textbox.units = 'pix'
+        self.textbox.size = (120, 120)
+        self.textbox.letterHeight = 20
+        for name, value in attrs.items():
+            setattr(self.textbox, name, value)
+        self.textbox.text = text
+        self.textbox.draw()
+        return np.asarray(self.textbox._vertices.pix).reshape(-1, 4, 2)
+
+    def test_ltr_ligatures_asked_for(self):
+        # text laid out left to right has no ligatures unless they're asked
+        # for (here Noto Sans' ffi): then the glyph drawn for several
+        # characters is the first's quad, the others' have no width, and the
+        # caret goes part way across it
+        text = "office"
+        quads = self._layOutLTR(text)
+        assert np.all(np.ptp(quads[:len(text), :, 0], axis=1) > 0)
+        quads = self._layOutLTR(text, fontFeatures={'liga': True})
+        widths = np.ptp(quads[:len(text), :, 0], axis=1)
+        assert list(widths > 0) == [True, True, False, False, True, True]
+        xs = self._caretXs()
+        assert np.all(np.diff(xs) > 0)
+        # (from the left of the ligature to its right, to within its side
+        # bearings)
+        assert xs[1] == pytest.approx(quads[1, :, 0].min(), abs=1.5)
+        assert xs[4] == pytest.approx(quads[1, :, 0].max(), abs=1.5)
+
+    def test_ltr_kerning_asked_for(self):
+        # text laid out left to right isn't kerned unless it's asked for
+        text = "AVAV"
+
+        def width(quads):
+            return quads[:len(text), :, 0].max() - quads[:len(text), :, 0].min()
+
+        plain = width(self._layOutLTR(text))
+        kerned = width(self._layOutLTR(text, fontFeatures={'kern': True}))
+        assert kerned < plain - 1
+
+    def test_ltr_right_to_left_within(self):
+        # text read right to left within a paragraph read left to right is
+        # drawn right to left, where it is in the paragraph
+        text = "ab بتث cd"
+        quads = self._layOutLTR(text, font="Noto Sans Arabic")
+        a, b, c = text.index('ب'), text.index('ت'), text.index('ث')
+        assert quads[a, :, 0].min() > quads[b, :, 0].min() > quads[c, :, 0].min()
+        assert quads[1, :, 0].max() < quads[c, :, 0].min()
+        assert quads[a, :, 0].max() < quads[text.index('c'), :, 0].min()
+        # (and the caret goes along it as it's read, after each letter on
+        # its left)
+        xs = self._caretXs()
+        assert xs[b] > xs[c] > xs[c + 1]
+        assert xs[b] == pytest.approx(quads[a, :, 0].min(), abs=1.5)
+
+    def test_text_ending_in_new_line(self):
+        # text ending with a new line ends with an empty line, which the caret
+        # goes on at the end of the text (with either line breaking)
+        self._layOutLTR("abc\n")
+        assert len(self.textbox._lineBottomsRel) == 2
+        self.textbox.caret.index = 4
+        assert self.textbox.caret.row == 1
+        assert self.textbox.caret.vertices[0, 1] < self.textbox._vertices.pix[:, 1].min()
 
     def _caretXs(self):
         """Where the caret is drawn (x, pix) at each index of the text."""
@@ -2275,7 +2370,8 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
 
     def test_getCharAtPos(self):
         # the character under a point (in the textbox's units, or those
-        # given), wherever the textbox is
+        # given), wherever the textbox is (a space too, which has a quad as
+        # wide as it, though it shows nothing)
         text = "MOW HAWK"
         self.textbox.font = "Noto Sans"
         self.textbox.text = text
@@ -2283,9 +2379,10 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         self.textbox.pos = (0.1, -0.1)
         self.textbox.ori = 30
         self.textbox.draw()
+        space = text.index(' ')
+        quads = np.asarray(self.textbox._vertices.pix).reshape(-1, 4, 2)
+        assert np.linalg.norm(quads[space, 2] - quads[space, 1]) > 2
         for i, char in enumerate(text):
-            if char == ' ':
-                continue
             pix = self._across(i, 0.5)
             assert self.textbox.getCharAtPos(pix, units='pix') == i
             height = layout.Position(pix, units='pix', win=self.win).height

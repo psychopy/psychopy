@@ -205,8 +205,8 @@ def _overlongBreak(segment, charWidths, glyphWidths, lineMax, hyphenWidth=0):
 
 
 def _breakableSegments(text, lineBreaking):
-    """Split text into the pieces a line can be broken between (as each line
-    breaking option does for text laid out left to right).
+    """Split text into the pieces a line can be broken between, by each line
+    breaking option (see the `lineBreaking` argument of `TextBox2`).
 
     Parameters
     ----------
@@ -1006,11 +1006,16 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     @property
     def languageStyle(self):
         """
-        How is text laid out? Left to right (LTR), or right to left (RTL or
-        Arabic, which are the same). Text laid out right to left is shaped (see
-        `_layoutShaped`), so Arabic letters join and diacritics are put where
-        the font puts them, and text read left to right within it (e.g.
-        numbers) is drawn left to right.
+        Which way paragraphs are read: left to right (LTR), or right to left
+        (RTL or Arabic, which are the same), so which end of a line they start
+        at and which side the text is aligned to by default.
+
+        Whichever it is, all text is shaped (see `_layoutShaped`): Arabic
+        letters join and diacritics are put where the font puts them, and
+        text read the other way within a paragraph is drawn that way (e.g.
+        numbers within Arabic, or Hebrew within English). Text read left to
+        right has no kerning or ligatures when this is 'LTR', unless they're
+        asked for (see `fontFeatures`).
         """
         if hasattr(self, "_languageStyle"):
             return self._languageStyle
@@ -1090,7 +1095,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             text read right to left.
         """
         given = self.fontFeatures or {}
-        if self._isShaped:
+        if self._rtlParagraphs:
             ltrFeatures = dict(given)
         else:
             ltrFeatures = {**_LTR_FEATURES_OFF, **given}
@@ -1141,9 +1146,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 max(self._stylingObj.raw2visible(rawIndex), 0), len(self._text))
 
     @property
-    def _isShaped(self):
-        """Whether the text is shaped (see `_layoutShaped`), as it's laid out
-        right to left (`bool`)."""
+    def _rtlParagraphs(self):
+        """Whether paragraphs are read right to left (`bool`, see
+        `languageStyle`)."""
         return str(self.languageStyle).lower() in ('rtl', 'arabic')
 
     @property
@@ -1253,14 +1258,12 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         return min(max(self.caret.index, 0), len(self._text))
 
     def _insertIndex(self, chars):
-        """Index to put `chars` at: the caret's or, in text which is shaped,
-        where the caret is drawn is also another place in the text (where
-        text read left to right meets text read right to left), the one
-        where they go beside the caret, which is beside text read the same
-        way as them (by the first character of them read either way)."""
+        """Index to put `chars` at: the caret's or, where the caret is drawn
+        is also another place in the text (where text read left to right
+        meets text read right to left), the one where they go beside the
+        caret, which is beside text read the same way as them (by the first
+        character of them read either way)."""
         index = self._caretIndex()
-        if not self._isShaped:
-            return index
         self._ensureLayout()
         if self.__dict__.get('_caretLayoutX') is None:
             return index
@@ -1414,509 +1417,36 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # nothing asked of it meanwhile should lay it out again)
         self._layingOut = True
         try:
-            self._layoutText()
+            self._layoutShaped(self._getLayoutKey())
         finally:
             self._layingOut = False
 
-    def _layoutText(self):
-        """Lay the text out (see `_layout`)."""
-        # values this layout depends on, stored once it's done
-        layoutKey = self._getLayoutKey()
-        # text laid out right to left is shaped
-        if self._isShaped:
-            self._layoutShaped(layoutKey)
-            return
-
-        font = self.glFont
-
-        # the vertices are initially pix (natural for freetype)
-        # then we convert them to the requested units for self._vertices
-        # then they are converted back during rendering using standard BaseStim
-        visible_text = self._text
-        self._charIndices = np.zeros((len(visible_text)), dtype=int)
-        self._glIndices = np.zeros((len(visible_text) * 4), dtype=int)
-        self._renderChars = []
-        # the corners (x, y of each, flattened), texture coords (likewise) and
-        # line of each character, which are gathered in lists and made into
-        # arrays once they're all laid out (setting array slices for each
-        # character took most of the time), and characters with their own color
-        charVertices = []
-        charTexcoords = []
-        lineNs = []
-        customColors = []
-        # styles of each character (or None if there are none of a style)
-        styles = self._styles
-        italics = styles['italic'] if 'italic' in styles else None
-        bolds = styles['bold'] if 'bold' in styles else None
-        boldItalics = styles['bolditalic'] if 'bolditalic' in styles else None
-        colors = styles['color'] if 'color' in styles else None
-        # space added after every character (taken away if negative), the
-        # same whatever its width (see `letterSpacing`)
-        tracking = (self.letterSpacing - 1) * font.size / 2
-
-        def spacedWidth(advance):
-            """How far along the line a character of this advance takes the
-            next one (not back past where it starts)."""
-            return max(0, advance + tracking)
-
-        # the following are used internally for layout
-        _lineBottoms = []
-        self._lineLenChars = []  #
-        _lineWidths = []  # width in stim units of each line
-
-        # a textbox which fits the width of its text only wraps at new lines
-        fitWidth, fitHeight = self.__dict__.get('_sizeFits', (False, False))
-        lineMax = np.inf if fitWidth else self.contentBox._size.pix[0]
-        current = [0, 0 - font.ascender]
-        fakeItalic = 0.0
-        fakeBold = 0.0
-        # for some reason glyphs too wide when using alpha channel only
-        if font.atlas.format == 'alpha':
-            alphaCorrection = 1 / 3.0
-        else:
-            alphaCorrection = 1
-
-        if self._lineBreaking == 'default':
-
-            wordLen = 0
-            charsThisLine = 0
-            lineN = 0
-            # values from the glyph for each character, got the first time the
-            # character comes up (glyphs don't change once they're fetched)
-            glyphValues = {}
-            # where along its line each character starts
-            penX = []
-            # how wide each character is, without letterSpacing (which is
-            # spacing between characters)
-            glyphWidths = []
-            # how far each character takes the next along, with letterSpacing
-            spacedWidths = []
-            # room needed for the hyphen after a broken word (its glyph, as
-            # nothing follows it)
-            hyphenWidth = font["-"].advance[0] if self.hyphenate else 0
-
-            for i, charcode in enumerate(self._text):
-                # handle formatting codes
-                fakeItalic = 0.0
-                fakeBold = 0.0
-                if italics is not None and italics[i]:
-                    fakeItalic = 0.1 * font.size
-                if bolds is not None and bolds[i]:
-                    fakeBold = 0.3 * font.size
-                if boldItalics is not None and boldItalics[i]:
-                    fakeItalic = 0.1 * font.size
-                    fakeBold = 0.3 * font.size
-
-                # handle newline
-                printable = charcode != '\n'
-
-                values = glyphValues.get(charcode)
-                if values is None:
-                    if printable:
-                        glyph = font[charcode]
-                        if showWhiteSpace and charcode == " ":
-                            glyph = font[u"·"]
-                        elif charcode == " ":
-                            # glyph size of space is smaller than actual size, so use size of dot instead
-                            glyph.size = font[u"·"].size
-                    else:
-                        glyph = font[u"·"]
-                    u0, v0, u1, v1 = glyph.texcoords
-                    values = glyphValues[charcode] = (
-                        glyph.offset[0],
-                        glyph.offset[1],
-                        glyph.size[1],
-                        glyph.size[0] * alphaCorrection / 2,  # half width
-                        (u0, v0, u0, v1, u1, v1, u1, v0),
-                        glyph.advance[0],
-                        glyph.advance[1],
-                    )
-                offsetX, offsetY, height, halfWidth, texcoords, advanceX, advanceY = values
-
-                # Get top and bottom coords
-                yTop = current[1] + offsetY
-                yBot = yTop - height
-                # handle printable characters
-                if printable:
-                    # Get x mid point
-                    xMid = current[0] + offsetX + halfWidth + fakeBold / 2
-                    # Get left and right corners from midpoint
-                    xBotL = xMid - halfWidth - fakeItalic - fakeBold / 2
-                    xBotR = xMid + halfWidth - fakeItalic + fakeBold / 2
-                    xTopL = xMid - halfWidth - fakeBold / 2
-                    xTopR = xMid + halfWidth + fakeBold / 2
-                else:
-                    x = current[0] + offsetX
-                    xBotL = x
-                    xTopL = x
-                    xBotR = x
-                    xTopR = x
-
-                charVertices.extend((xTopL, yTop, xBotL, yBot,
-                                     xBotR, yBot, xTopR, yTop))
-                charTexcoords.extend(texcoords)
-                # handle character color (others get the default color)
-                if colors is not None and colors[i] is not None:
-                    customColors.append((i, colors[i]))  # set custom color
-                lineNs.append(lineN)
-                penX.append(current[0])
-                glyphWidths.append(advanceX + fakeBold / 2)
-                spacedWidths.append(spacedWidth(advanceX + fakeBold / 2))
-                current[0] = current[0] + spacedWidths[i]
-                current[1] = current[1] + advanceY
-
-                # are we wrapping the line?
-                if charcode == "\n":
-                    # check if we have stored the top/bottom of the previous line yet
-                    if lineN + 1 > len(_lineBottoms):
-                        _lineBottoms.append(current[1])
-                    current[0] = 0
-                    current[1] -= font.height
-                    lineN += 1
-                    charsThisLine += 1
-                    self._lineLenChars.append(charsThisLine)
-                    charsThisLine = 0
-                    # (the next word starts on the new line)
-                    wordLen = 0
-                elif charcode == " ":
-                    wordLen = 0
-                    charsThisLine += 1
-                elif printable:
-                    # (a "-" too: it's seen, so needs room on the line as the
-                    # rest of the word it ends does, as with uax14)
-                    wordLen += 1
-                    charsThisLine += 1
-
-                # end line with auto-wrap on space (but not after the first
-                # character of a word alone on its line: it stays, as there's
-                # nothing to move or break, and the word goes on, or the next
-                # one goes to the next line, as after any other word), again
-                # while what's moved to the next line doesn't fit there either
-                # (where the character is seen to end being past lineMax:
-                # text reaching it fits, as does letterSpacing after it, and
-                # spaces aren't seen, so can go past it)
-                while (penX[i] + glyphWidths[i] > lineMax and wordLen > 0
-                        and not charsThisLine == wordLen == 1):
-                    wordStart = i - wordLen + 1
-                    if charsThisLine == wordLen:
-                        # if the word is all there is on this line, moving it
-                        # wouldn't help, so it's broken: as much of it as fits
-                        # with the hyphen after it stays, or its first
-                        # character if none does (so each line has some of it)
-                        keep = wordStart + 1
-                        for j in range(i, wordStart, -1):
-                            if penX[j] + hyphenWidth <= lineMax:
-                                keep = j
-                                break
-                        # the rest goes to the next line
-                        nMoved = i - keep + 1
-                        lineBreakPt = penX[keep]
-                        # add hyphen (drawn, but not part of the text)
-                        if self.hyphenate:
-                            self._renderChars.append({
-                                "line": lineN,
-                                "current": (lineBreakPt, current[1]),
-                                "glyph": font["-"]
-                            })
-                    else:
-                        # move the current word to next line, starting from
-                        # the start of the line as text on any line does (its
-                        # first glyph keeps the space it has to the left)
-                        nMoved = wordLen
-                        lineBreakPt = penX[wordStart]
-                    # shift the chars moving left by lineBreakPt (as float32
-                    # values, as they were when these were float32 arrays)
-                    start, end = (i - nMoved + 1) * 8, (i + 1) * 8
-                    word = np.array(
-                        charVertices[start:end], dtype=np.float32
-                    ).reshape((-1, 2))
-                    word[:, 0] -= lineBreakPt
-                    word[:, 1] -= font.height
-                    charVertices[start:end] = word.ravel().tolist()
-                    # update line values (pen positions added up from the
-                    # start of the line, as for text starting it, rather than
-                    # less lineBreakPt, so that where text reaches is the same
-                    # to the last bit, for telling whether it fits)
-                    penEnd = 0
-                    for j in range(i - nMoved + 1, i + 1):
-                        lineNs[j] += 1
-                        penX[j] = penEnd
-                        penEnd = penEnd + spacedWidths[j]
-                    self._lineLenChars.append(charsThisLine - nMoved)
-                    # (the line ended may have had no character added after
-                    # wrapping to it, so its top/bottom isn't stored yet)
-                    if lineN + 1 > len(_lineBottoms):
-                        _lineBottoms.append(current[1])
-                    lineN += 1
-                    # and set current to correct location
-                    current[0] = penEnd
-                    current[1] -= font.height
-                    # (what's moved is the start of the word on the next line)
-                    wordLen = nMoved
-                    charsThisLine = nMoved
-
-                # a "-" ends the word it's in (once it's on a line it fits
-                # on): what follows it starts a new one, which can go on the
-                # next line
-                if charcode == "-":
-                    wordLen = 0
-
-                # have we stored the top/bottom of this line yet
-                if lineN + 1 > len(_lineBottoms):
-                    _lineBottoms.append(current[1])
-
-            # add length of this (unfinished) line
-            self._lineLenChars.append(charsThisLine)
-
-            # where each line's text is seen to end, for aligning it: after
-            # its last character other than spaces (and not letterSpacing
-            # after it, as no character follows), or its hyphen if a word's
-            # broken there (from where characters ended up, once moved)
-            lineEnds = [0] * len(self._lineLenChars)
-            for j, charcode in enumerate(self._text):
-                if not charcode.isspace():
-                    lineEnds[lineNs[j]] = penX[j] + glyphWidths[j]
-            for rend in self._renderChars:
-                lineEnds[rend['line']] = (
-                    rend['current'][0] + rend['glyph'].advance[0])
-            _lineWidths.extend(lineEnds)
-
-        elif self._lineBreaking == 'uax14':
-
-            # get a list of line-breakable points according to UAX#14
-            breakable_points = list(get_breakable_points(self._text))
-            text_seg = list(break_units(self._text, breakable_points))
-
-            lineN = 0
-            charwidth_list = []
-            # widths of characters without letterSpacing, which is spacing
-            # between them (so not seen after the last of a line)
-            glyphwidth_list = []
-            y_advance_list = []
-            vertices_list = []
-            texcoords_list = []
-            # values from the glyph for each character, got the first time the
-            # character comes up (glyphs don't change once they're fetched)
-            glyphValues = {}
-            # keep track of simple char index
-            i = 0
-            # calculate width of each character
-            for this_seg in range(len(text_seg)):
-                for charcode in text_seg[this_seg]:
-                    # handle formatting codes
-                    fakeItalic = 0.0
-                    fakeBold = 0.0
-                    if italics is not None and italics[i]:
-                        fakeItalic = 0.1 * font.size
-                    if bolds is not None and bolds[i]:
-                        fakeBold = 0.3 * font.size
-                    if boldItalics is not None and boldItalics[i]:
-                        fakeItalic = 0.1 * font.size
-                        fakeBold = 0.3 * font.size
-
-                    # handle newline
-                    printable = charcode != '\n'
-
-                    values = glyphValues.get(charcode)
-                    if values is None:
-                        if printable:
-                            if showWhiteSpace and charcode == " ":
-                                glyph = font[u"·"]
-                            else:
-                                glyph = font[charcode]
-                        else:
-                            glyph = font[u"·"]
-                        u0, v0, u1, v1 = glyph.texcoords
-                        values = glyphValues[charcode] = (
-                            glyph.offset[0],
-                            glyph.offset[1],
-                            glyph.size[1],
-                            glyph.size[0] * alphaCorrection,  # width
-                            (u0, v0, u0, v1, u1, v1, u1, v0),
-                            glyph.advance[0],
-                            glyph.advance[1],
-                        )
-                    offsetX, offsetY, height, width, texcoords, advanceX, advanceY = values
-
-                    yTop = offsetY
-                    yBot = yTop - height
-                    # handle printable characters
-                    if printable:
-                        xBotL = offsetX - fakeItalic - fakeBold / 2
-                        xTopL = offsetX - fakeBold / 2
-                        xBotR = xBotL + width + fakeBold
-                        xTopR = xTopL + width + fakeBold
-                    else:
-                        x = offsetX
-                        xBotL = x
-                        xTopL = x
-                        xBotR = x
-                        xTopR = x
-
-                    # calculate width (spaced out by letterSpacing, as with the
-                    # default line breaking)
-                    w = spacedWidth(advanceX + fakeBold / 2)
-
-                    # keep vertices, texcoords, width and y_advance of this character
-                    vertices_list.append([[xTopL, yTop], [xBotL, yBot],
-                                          [xBotR, yBot], [xTopR, yTop]])
-                    texcoords_list.append(texcoords)
-                    charwidth_list.append(w)
-                    glyphwidth_list.append(advanceX + fakeBold / 2)
-                    y_advance_list.append(advanceY)
-                    i += 1
-
-            # concatenate segments to build line
-            lines = []
-            # room needed for the hyphen after a broken word (its glyph, as
-            # nothing follows it)
-            hyphenWidth = font["-"].advance[0] if self.hyphenate else 0
-            # whether each line ends part way through a word
-            wordBroken = []
-            # index (in the text) of the first character of text_seg[0]
-            segStart = 0
-            while text_seg:
-                # a segment too wide for a line on its own is broken part way
-                # through, the rest of it starting the next line
-                seg = text_seg[0]
-                segSlice = slice(segStart, segStart + len(seg))
-                k = _overlongBreak(seg, charwidth_list[segSlice],
-                                   glyphwidth_list[segSlice], lineMax,
-                                   hyphenWidth)
-                if k is not None:
-                    lines.append(seg[:k])
-                    wordBroken.append(True)
-                    text_seg[0] = seg[k:]
-                    segStart += k
-                    continue
-                line_width = 0
-                segEnd = segStart  # index (in the text) after text_seg[i]
-                for i in range(len(text_seg)):
-                    seg = text_seg[i]
-                    segEnd += len(seg)
-                    endsLine = seg[-1] == '\n'
-                    # how far this segment's characters are seen to go on the
-                    # line: spaces and a \n ending it aren't seen, so need no
-                    # room, nor does letterSpacing after a character (added
-                    # up a character at a time, as where they're drawn is, so
-                    # that it's the same to the last bit)
-                    inkEnd = 0
-                    penEnd = line_width
-                    seenEnd = segEnd - (len(seg) - len(seg.rstrip()))
-                    for c in range(segEnd - len(seg), segEnd):
-                        if c < seenEnd:
-                            inkEnd = max(inkEnd, penEnd + glyphwidth_list[c])
-                        penEnd = penEnd + charwidth_list[c]
-                    # break if that's past lineMax (the segment going on the
-                    # next line, even one ending in \n), text reaching it
-                    # fitting, as with the default line breaking
-                    if lineMax < inkEnd:
-                        break
-                    # concatenate next segment
-                    line_width = penEnd
-                    # if this segment ends in \n, break line after it
-                    if endsLine:
-                        i += 1  # increment index to include \n to current line
-                        break
-                else:
-                    # if for sentence finished without break, all segments 
-                    # should be concatenated.
-                    i = len(text_seg)
-                p = max(1, i)
-                # concatenate segments and remove from segment list
-                line = "".join(text_seg[:p])
-                lines.append(line)
-                wordBroken.append(False)
-                segStart += len(line)
-                del text_seg[:p]
-
-            # build lines
-            i = 0 # index of the current character
-            if lines:
-                for line, broken in zip(lines, wordBroken):
-                    # where the line's text is seen to end, for aligning it:
-                    # after its last character other than spaces (and not
-                    # letterSpacing after it, as no character follows)
-                    lineEnd = 0
-                    for c in line:
-                        theseVertices = vertices_list[i]
-                        #update vertices
-                        for j in range(4):
-                            theseVertices[j][0] += current[0]
-                            theseVertices[j][1] += current[1]
-                        texcoords = texcoords_list[i]
-
-                        for corner in theseVertices:
-                            charVertices.extend(corner)
-                        charTexcoords.extend(texcoords)
-                        # handle character color (others get the default color)
-                        if colors is not None and colors[i] is not None:
-                            customColors.append((i, colors[i]))  # set custom color
-                        lineNs.append(lineN)
-
-                        if not c.isspace():
-                            lineEnd = current[0] + glyphwidth_list[i]
-                        current[0] = current[0] + charwidth_list[i]
-                        current[1] = current[1] + y_advance_list[i]
-
-                        # have we stored the top/bottom of this line yet
-                        if lineN + 1 > len(_lineBottoms):
-                            _lineBottoms.append(current[1])
-
-                        # next chacactor
-                        i += 1
-
-                    # a word broken part way through is hyphenated with a
-                    # character which is drawn but isn't part of the text
-                    if broken and self.hyphenate:
-                        self._renderChars.append({
-                            "line": lineN,
-                            "current": (current[0], current[1]),
-                            "glyph": font["-"]
-                        })
-                        # (which is seen at the end of the line)
-                        lineEnd = current[0] + font["-"].advance[0]
-
-                    # prepare for next line
-                    current[0] = 0
-                    current[1] -= font.height
-
-                    self._lineLenChars.append(len(line))
-                    _lineWidths.append(lineEnd)
-
-                    # need not increase lineN when the last line doesn't end with '\n'
-                    if lineN < len(lines)-1 or line[-1] == '\n' :
-                        lineN += 1
-        else:
-            raise ValueError("Unknown lineBreaking option ({}) is"
-                "specified.".format(self._lineBreaking))
-
-        self._finishLayout(
-            layoutKey, len(visible_text), charVertices, charTexcoords,
-            lineNs, customColors, _lineBottoms, _lineWidths,
-            penY=current[1], alphaCorrection=alphaCorrection,
-            fit=(fitWidth, fitHeight))
-
     def _layoutShaped(self, layoutKey):
-        """Lay out text which is read right to left (see `languageStyle`), by
-        shaping it (see `shaping.ShapedText`).
+        """Lay the text out (see `_layout`) by shaping it (see
+        `shaping.ShapedText`), each paragraph read the way `languageStyle`
+        says.
 
         Shaping gives the glyphs to draw for the text and where to draw them:
         Arabic letters joined (each in the form for where it is in its word,
         or as a ligature, e.g. lam-alef), diacritics where the font puts them
-        on the letter they're on, and brackets mirrored. Lines are broken in
-        the order the text is typed in, then each is put in the order it's
-        drawn in, so a paragraph starts on the right of its first line, and
-        text read left to right within it (e.g. numbers) is drawn left to right.
+        on the letter they're on, brackets mirrored, and any kerning and
+        ligatures asked for (see `fontFeatures`). Lines are broken in the
+        order the text is typed in, then each is put in the order it's drawn
+        in, so a paragraph read right to left starts on the right of its first
+        line, and text read the other way within a paragraph (e.g. numbers in
+        Arabic, or Hebrew in English) is drawn that way.
 
-        As for text laid out left to right, the first ``len(text)`` quads are
-        those of the characters of the text, so each character's is found by
-        its index. A character's quad is the main glyph of its cluster (see
-        `ShapedText`), the one which moves the pen along, if it's the first
-        character of it, or nothing (no width) if not (e.g. the alef of
-        lam-alef, or a '\\n'). Any other glyphs of a cluster (e.g. a letter's
-        dots, in fonts which draw them on their own) are drawn as render-only
-        characters (see `_renderChars`).
+        The first ``len(text)`` quads are those of the characters of the
+        text, so each character's is found by its index. A character's quad
+        is the main glyph of its cluster (see `ShapedText`), the one which
+        moves the pen along, if it's the first character of it, or nothing
+        (no width) if not (e.g. the alef of lam-alef, or a '\\n'). A
+        character drawn with a glyph which shows nothing but moves the pen
+        along (e.g. a space) has a quad as wide as that, so it's found where
+        it is (see `getCharAtPos`). Any other glyphs of a cluster (e.g. a
+        letter's dots, in fonts which draw them on their own) are drawn as
+        render-only characters (see `_renderChars`), as is the hyphen after a
+        word broken across lines.
 
         Parameters
         ----------
@@ -1949,23 +1479,23 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         hyphen = font.glyphForChar("-") if self.hyphenate else None
         hyphenWidth = hyphen.advance[0] if hyphen is not None else 0
         # characters with no glyph of their own (e.g. '\n') have a quad with no
-        # width, at the height of a '·' (as a '\n' has in text laid out left to
-        # right) and showing nothing of it
+        # width, at the height of a '·' and showing nothing of it
         dot = font.glyphForChar(u"·")
         u0, v0, u1, v1 = dot.texcoords
         dotTexcoords = (u0, v0, u0, v1, u1, v1, u1, v0)
 
-        # shape the text, each paragraph read right to left (or take it as it
-        # was shaped last time, if it's laid out again in the same font, e.g.
-        # as the textbox has changed size: a copy, as words broken across
-        # lines are shaped again, see below)
+        # shape the text, each paragraph read the way `languageStyle` says (or
+        # take it as it was shaped last time, if it's laid out again in the
+        # same font, e.g. as the textbox has changed size: a copy, as words
+        # broken across lines are shaped again, see below)
+        baseDir = 'R' if self._rtlParagraphs else 'L'
         ltrFeatures, rtlFeatures = self._shapingFeatures()
-        shapedKey = (font, font.size, text, 'R', ltrFeatures, rtlFeatures)
+        shapedKey = (font, font.size, text, baseDir, ltrFeatures, rtlFeatures)
         cached = self.__dict__.get('_shapedCache')
         if cached is not None and cached[0] == shapedKey:
             shaped = cached[1].copy()
         else:
-            shaped = ShapedText(font.hbFont, text, baseDir='R',
+            shaped = ShapedText(font.hbFont, text, baseDir=baseDir,
                                 ltrFeatures=ltrFeatures,
                                 rtlFeatures=rtlFeatures)
             self._shapedCache = (shapedKey, shaped.copy())
@@ -2101,8 +1631,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             if lineN:
                 baseline -= font.height
             self._lineLenChars.append(end - start)
-            # (as for text laid out left to right, there are no lines if
-            # there's no text, though there's an empty line after a '\n')
+            # (there are no lines if there's no text, though there's an empty
+            # line after a '\n')
             if n:
                 _lineBottoms.append(baseline)
             lineNs[start:end] = [lineN] * (end - start)
@@ -2114,7 +1644,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             # spaces (and '\n') ending it
             rtl = start < n and shaped.baseLevels[start] % 2
             lineRtl.append(bool(rtl) if start < n else bool(
-                shaped.baseLevels[n - 1] % 2 if n else True))
+                shaped.baseLevels[n - 1] % 2 if n else baseDir == 'R'))
             pen = 0.0
             hyphenX = None
             if broken and hyphen is not None and rtl:
@@ -2270,10 +1800,16 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         charVertices = np.zeros((n, 8))
         charTexcoords = np.zeros((n, 8))
         if mainChars:
+            if showWhiteSpace:
+                # (debugging: spaces drawn as '·')
+                dotIndex = font.face.get_char_index(u"·")
+                mainIndices = [dotIndex if text[i] == ' ' else index
+                               for i, index in zip(mainChars, mainIndices)]
             # values of each glyph used (a few, however long the text is)
             indices, which = np.unique(mainIndices, return_inverse=True)
             glyphValues = np.empty((len(indices), 4))
             glyphTexcoords = np.empty((len(indices), 8))
+            glyphBlank = np.zeros(len(indices), dtype=bool)
             for k, index in enumerate(indices):
                 glyph = font.glyphByIndex(int(index))
                 ul, vl, ur, vr = glyph.texcoords
@@ -2281,10 +1817,24 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                                   glyph.size[1],
                                   glyph.size[0] * alphaCorrection / 2)
                 glyphTexcoords[k] = (ul, vl, ul, vr, ur, vr, ur, vl)
+                glyphBlank[k] = not (glyph.size[0] > 0 and glyph.size[1] > 0)
             offsetX, offsetY, height, halfWidth = glyphValues[which].T
             chars = np.array(mainChars)
             bold = fakeBold[chars]
             italic = fakeItalic[chars]
+            blank = glyphBlank[which]
+            if blank.any():
+                # a glyph which shows nothing (e.g. a space's) has a quad as
+                # wide as how far it's seen to go (no wider if bold, nor
+                # slanted), at the height of a '·', showing its own empty
+                # part of the font's texture
+                charWidths = np.asarray(glyphWidths)[chars]
+                offsetX = np.where(blank, 0.0, offsetX)
+                offsetY = np.where(blank, dot.offset[1], offsetY)
+                height = np.where(blank, dot.size[1], height)
+                halfWidth = np.where(blank, charWidths / 2, halfWidth)
+                bold = np.where(blank, 0.0, bold)
+                italic = np.where(blank, 0.0, italic)
             yTop = np.array(mainY) + offsetY
             yBot = yTop - height
             xMid = np.array(mainX) + offsetX + halfWidth + bold / 2
@@ -2316,12 +1866,12 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
     def _finishLayout(self, layoutKey, nChars, charVertices, charTexcoords,
                       lineNs, customColors, _lineBottoms, _lineWidths,
-                      penY, alphaCorrection, fit, caretX=None,
-                      caretLines=None, caretXDown=None):
+                      penY, alphaCorrection, fit, caretX, caretLines,
+                      caretXDown):
         """Finish laying the text out from where each character has been
         placed: make the arrays drawn from, add render-only characters, fit
         the textbox to the text (if it does), align the text in the content
-        box and store the vertices and lines (see `_layoutText`).
+        box and store the vertices and lines (see `_layoutShaped`).
 
         Parameters
         ----------
@@ -2348,19 +1898,18 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             Baseline the last character was placed on (where the text is
             taken to end if there are no lines).
         alphaCorrection : float
-            Correction to glyph widths (see `_layoutText`).
+            Correction to glyph widths (see `_layoutShaped`).
         fit : tuple[bool, bool]
             Whether the textbox fits the width and height of its text.
-        caretX : list[float] or None
+        caretX : list[float]
             Where the caret goes along its line at each index in the text
-            (``len(text) + 1`` of them), laid out as the characters are, or
-            None for it to go by the characters' quads (see `Caret.vertices`).
-        caretLines : list[int] or None
-            Line the caret is on at each index (with `caretX`).
-        caretXDown : list[float] or None
+            (``len(text) + 1`` of them), laid out as the characters are (see
+            `Caret.vertices`).
+        caretLines : list[int]
+            Line the caret is on at each index.
+        caretXDown : list[float]
             Where the caret goes at each index if it's put beside the
-            character after it (see `Caret.upstream`), with `caretX`, if not
-            the same.
+            character after it (see `Caret.upstream`).
         """
         rgb = self._glyphColor
         font = self.glFont
@@ -2438,25 +1987,19 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # apply orientation
         self.vertices = (vertices * self.contentBox._size.pix).dot(self._rotationMatrix) / self.contentBox._size.pix
 
-        # where the caret goes at each index in text which is shaped (as a
-        # character may have no quad of its own, e.g. the second of a
-        # ligature, and the caret goes after the character before it on the
-        # side that's read last, which isn't always beside the character after
-        # it): along its line, aligned, in the text's own frame (see
-        # `_toTextFrame`), beside the character before each index and then
-        # beside the one after it (see `Caret.upstream`), and the line it's on
-        if caretX is None:
-            self._caretLayoutX = None
-            self._caretLines = None
-        else:
-            if caretXDown is None:
-                caretXDown = caretX
-            caretX = np.array([caretX, caretXDown], dtype=float)
-            caretLines = np.asarray(caretLines, dtype=int)
-            if lineAdjustX is not None:
-                caretX = caretX + lineAdjustX[caretLines]
-            self._caretLayoutX = caretX
-            self._caretLines = caretLines
+        # where the caret goes at each index (as a character may have no quad
+        # of its own, e.g. the second of a ligature, and the caret goes after
+        # the character before it on the side that's read last, which isn't
+        # always beside the character after it): along its line, aligned, in
+        # the text's own frame (see `_toTextFrame`), beside the character
+        # before each index and then beside the one after it (see
+        # `Caret.upstream`), and the line it's on
+        caretX = np.array([caretX, caretXDown], dtype=float)
+        caretLines = np.asarray(caretLines, dtype=int)
+        if lineAdjustX is not None:
+            caretX = caretX + lineAdjustX[caretLines]
+        self._caretLayoutX = caretX
+        self._caretLines = caretLines
 
         # store lines relative to the content box, so they move with it (see
         # `_lineBottoms` and `_lineWidths`)
@@ -3056,25 +2599,17 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     def _onCursorKeys(self, key):
         """Called by the window when cursor/del/backspace... are received"""
         # (up and down go to the place nearest the caret on the next line, and
-        # in text which is shaped, left and right move the caret the way they
-        # point, whichever way the text it's in is read)
+        # left and right move the caret the way they point, whichever way the
+        # text it's in is read)
         self._ensureLayout()
-        shaped = (self._isShaped
-                  and self.__dict__.get('_caretLayoutX') is not None)
         if key == 'MOTION_UP':
             self._moveCaretToLine(-1)
         elif key == 'MOTION_DOWN':
             self._moveCaretToLine(1)
         elif key == 'MOTION_RIGHT':
-            if shaped:
-                self._moveCaretAcross(1)
-            else:
-                self.caret.char += 1
+            self._moveCaretAcross(1)
         elif key == 'MOTION_LEFT':
-            if shaped:
-                self._moveCaretAcross(-1)
-            else:
-                self.caret.char -= 1
+            self._moveCaretAcross(-1)
         elif key == 'MOTION_BACKSPACE':
             self.deleteCaretLeft()
         elif key == 'MOTION_DELETE':
@@ -3084,15 +2619,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         elif key == 'MOTION_PREVIOUS_WORD':
             pass
         elif key == 'MOTION_BEGINNING_OF_LINE':
-            if shaped:
-                self._moveCaretToEndOfLine(start=True)
-            else:
-                self.caret.char = 0
+            self._moveCaretToEndOfLine(start=True)
         elif key == 'MOTION_END_OF_LINE':
-            if shaped:
-                self._moveCaretToEndOfLine(start=False)
-            else:
-                self.caret.char = END_OF_THIS_LINE
+            self._moveCaretToEndOfLine(start=False)
         elif key == 'MOTION_NEXT_PAGE':
             pass
         elif key == 'MOTION_PREVIOUS_PAGE':
@@ -3105,9 +2634,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             print("Received unhandled cursor motion type: ", key)
 
     def _caretPlaces(self, line):
-        """Places the caret can be on a line of text which is shaped: a list
-        of (x, index, upstream), where x is along the line as it's laid out
-        (see `_caretLayoutX` and `Caret.upstream`)."""
+        """Places the caret can be on a line of text: a list of (x, index,
+        upstream), where x is along the line as it's laid out (see
+        `_caretLayoutX` and `Caret.upstream`)."""
         xs = self._caretLayoutX
         places = []
         for i in np.flatnonzero(self._caretLines == line):
@@ -3116,9 +2645,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         return places
 
     def _charBeside(self, index, upstream):
-        """Index of the character the caret is drawn beside in text which is
-        shaped, at `index` and beside the character before it if `upstream`,
-        else the one after (or None if there isn't one)."""
+        """Index of the character the caret is drawn beside, at `index` and
+        beside the character before it if `upstream`, else the one after (or
+        None if there isn't one)."""
         # (at the start of a line, it's at the end of the line it's read from,
         # beside nothing, as the character before is on the line before, see
         # `_layoutShaped`, as it is after the end of the text, put beside
@@ -3163,10 +2692,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self.caret.upstream = upstream
 
     def _moveCaretAcross(self, direction):
-        """Move the caret in text which is shaped to the next place it can
-        be on screen, to the left (`direction` -1) or right (1), whichever
-        way the text there is read, or on to the next line as it's read, at
-        the end of a line.
+        """Move the caret to the next place it can be on screen, to the left
+        (`direction` -1) or right (1), whichever way the text there is read,
+        or on to the next line as it's read, at the end of a line.
         """
         self._ensureLayout()
         if self.__dict__.get('_caretLayoutX') is None:
@@ -3199,9 +2727,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             places, max(xs) if along < 0 else min(xs), -along)
 
     def _moveCaretToEndOfLine(self, start):
-        """Move the caret in text which is shaped to an end of its line as
-        it's read, on screen: the `start` (its right, if it's read right to
-        left), else the end, whatever's beside it there."""
+        """Move the caret to an end of its line as it's read, on screen: the
+        `start` (its right, if it's read right to left), else the end,
+        whatever's beside it there."""
         self._ensureLayout()
         if self.__dict__.get('_caretLayoutX') is None:
             return
@@ -3288,32 +2816,14 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         `_toTextFrame`) and `upstream` as `Caret.upstream`."""
         self._ensureLayout()
         n = len(self._text)
-        if self.__dict__.get('_caretLayoutX') is not None:
-            # (text which is shaped says where, see `_layoutShaped`)
-            xs = self._caretLayoutX
-            return [
-                (int(self._caretLines[i]), xs[side, i], i, side == 0)
-                for i in range(n + 1) for side in (0, 1)]
-        # text laid out left to right: before each character (the left of its
-        # quad, as `Caret.vertices`), and after the end of the text
-        places = []
-        if n:
-            quads = self._toTextFrame(
-                self._vertices.pix[:n * 4]).reshape(n, 4, 2)
-            for i in range(n):
-                places.append((int(self._lineNs[i]), quads[i, 1, 0], i, True))
-        if n and self._text[-1] != '\n':
-            places.append((int(self._lineNs[-1]), quads[-1, 2, 0], n, True))
-        else:
-            # (at the start of an empty line, where the caret's drawn)
-            caret = self.caret
-            was = caret.index, caret.upstream
-            caret.index = n
-            x = caret._foot()[0]
-            caret.index, caret.upstream = was
-            line = max(len(self._lineBottomsRel) - 1, 0)
-            places.append((line, x, n, True))
-        return places
+        if self.__dict__.get('_caretLayoutX') is None:
+            # (no text yet, so where the caret is drawn, see `Caret._foot`)
+            return [(0, self.caret._foot()[0], 0, True)]
+        # (as the layout says, see `_layoutShaped`)
+        xs = self._caretLayoutX
+        return [
+            (int(self._caretLines[i]), xs[side, i], i, side == 0)
+            for i in range(n + 1) for side in (0, 1)]
 
     def _caretPlaceAt(self, pix):
         """The place the caret can be which is nearest to a point on screen
@@ -3666,8 +3176,7 @@ class Caret(ColorMixin):
     @property
     def upstream(self):
         """Whether the caret is drawn beside the character before its index
-        (True, as it is once it's moved there) or the one after it, in text
-        which is shaped (see `TextBox2.languageStyle`).
+        (True, as it is once it's moved there) or the one after it.
 
         These are the same place, other than where text read left to right
         meets text read right to left, where the place between two characters
@@ -3794,20 +3303,8 @@ class Caret(ColorMixin):
                 x = 0.0
             return x, bottom
         bottom = textbox._lineBottomsRel[self.row]
-        if textbox._caretLayoutX is not None:
-            # where the layout says the caret goes (text which is shaped)
-            x = textbox._caretLayoutX[0 if self.upstream else 1, ii]
-        elif self.index >= len(textbox._lineNs):
-            if len(textbox._lineBottomsRel) - 1 > textbox._lineNs[-1]:
-                # (at the start of an empty line after the text)
-                x = textbox._lineWidthsRel[len(textbox._lineBottomsRel) - 1]
-            else:
-                # after the last character (the right of its quad)
-                x = textbox._toTextFrame(
-                    textbox._vertices.pix[(ii - 1) * 4 + 2])[0, 0]
-        else:
-            # before the character at the index (the left of its quad)
-            x = textbox._toTextFrame(textbox._vertices.pix[ii * 4 + 1])[0, 0]
+        # (where the layout says the caret goes, see `_layoutShaped`)
+        x = textbox._caretLayoutX[0 if self.upstream else 1, ii]
         return x, bottom
 
     @property
@@ -3842,10 +3339,9 @@ class Styling:
             - "raw": No formatting, text is presented as-is.
     languageStyle : str
         One of...
-            - "LTR": Text reads left-to-right (e.g. as in English)
-            - "RTL": Text reads right-to-left (e.g. as in Hebrew)
-            - "arabic": Text is arabic (same as RTL: either is shaped, see
-              `TextBox2._layoutShaped`)
+            - "LTR": Paragraphs read left-to-right (e.g. as in English)
+            - "RTL": Paragraphs read right-to-left (e.g. as in Hebrew)
+            - "arabic": Same as RTL (see `TextBox2.languageStyle`)
         Text is styled in the order it's typed in, whichever it is.
     colorSpace : str or None
         Color space of colors in the markup which aren't given one (e.g.
