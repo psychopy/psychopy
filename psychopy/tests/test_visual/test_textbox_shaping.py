@@ -298,6 +298,25 @@ def test_reshape(hbFont):
     assert shaped.glyphs[2] == ShapedText(hbFont, TEH).glyphs[0]
 
 
+
+def test_copy_reshaped(hbFont):
+    # a copy can be shaped again in part, leaving the text it's a copy of as
+    # it was (as `TextBox2` keeps shaped text to lay out again)
+    _requireGlyphs(hbFont, LAM + ALEF + BEH)
+    text = BEH + LAM + ALEF
+    shaped = ShapedText(hbFont, text, baseDir='R')
+    assert shaped.clusterEnds == [1, 3, 3]
+    copy = shaped.copy()
+    copy.reshape(1, 2)
+    copy.reshape(2, 3)
+    assert copy.clusterStart == [0, 1, 2]
+    assert copy.clusterEnds == [1, 2, 3]
+    fresh = ShapedText(hbFont, text, baseDir='R')
+    assert shaped.clusterStart == fresh.clusterStart == [0, 1, 1]
+    assert shaped.clusterEnds == [1, 3, 3]
+    assert shaped.glyphs == fresh.glyphs != copy.glyphs
+    assert shaped.advances == fresh.advances
+
 def test_clusterEnds_follow_reshape(hbFont):
     # where clusters end is worked out once, and again when shaping again
     # changes the clusters (here, lam and alef shaped apart aren't a ligature)

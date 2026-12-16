@@ -1865,8 +1865,17 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         u0, v0, u1, v1 = dot.texcoords
         dotTexcoords = (u0, v0, u0, v1, u1, v1, u1, v0)
 
-        # shape the text, each paragraph read right to left
-        shaped = ShapedText(font.hbFont, text, baseDir='R')
+        # shape the text, each paragraph read right to left (or take it as it
+        # was shaped last time, if it's laid out again in the same font, e.g.
+        # as the textbox has changed size: a copy, as words broken across
+        # lines are shaped again, see below)
+        shapedKey = (font, font.size, text, 'R')
+        cached = self.__dict__.get('_shapedCache')
+        if cached is not None and cached[0] == shapedKey:
+            shaped = cached[1].copy()
+        else:
+            shaped = ShapedText(font.hbFont, text, baseDir='R')
+            self._shapedCache = (shapedKey, shaped.copy())
 
         # fake bold and italic of each character
         fakeItalic = [0.0] * n

@@ -1793,6 +1793,27 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         # (each broken line is hyphenated)
         assert len(self.textbox._renderChars) >= len(lineLens) - 1
 
+    def test_rtl_relayout_same_text(self):
+        # text laid out again (e.g. at another size) isn't shaped again, but
+        # it's laid out as it was, even after words were broken across lines
+        # (which shapes their parts again) at another size
+        text = "كتب " + "مُسْتَشْفَيَاتُهُمْ" * 2
+        wide = self._layOutArabic(text, size=(1, 1)).copy()
+        shapedFirst = self.textbox._shapedCache[1]
+        self.textbox.size = (0.25, 1)
+        self.textbox.draw()
+        assert self.textbox._shapedCache[1] is shapedFirst
+        assert len(self.textbox._lineLenChars) > 2  # (a word broken)
+        self.textbox.size = (1, 1)
+        self.textbox.draw()
+        assert self.textbox._shapedCache[1] is shapedFirst
+        again = np.asarray(self.textbox._vertices.pix).reshape(-1, 4, 2)
+        assert np.array_equal(again, wide)
+        # (and shaped again for other text)
+        self.textbox.text = text + " "
+        self.textbox.draw()
+        assert self.textbox._shapedCache[1] is not shapedFirst
+
     def _caretXs(self):
         """Where the caret is drawn (x, pix) at each index of the text."""
         xs = []

@@ -449,6 +449,25 @@ class ShapedText:
     def __len__(self):
         return len(self.text)
 
+    def copy(self):
+        """A copy of the shaped text, which can be shaped again in part (see
+        `reshape`) leaving this as it is.
+
+        Returns
+        -------
+        ShapedText
+            The copy (sharing what shaping again doesn't change: the levels,
+            and the glyphs of each cluster, which are replaced rather than
+            changed).
+        """
+        other = ShapedText.__new__(ShapedText)
+        other.__dict__.update(self.__dict__)
+        other.clusterStart = list(self.clusterStart)
+        other.advances = list(self.advances)
+        other.glyphs = list(self.glyphs)
+
+        return other
+
     def _shape(self, start, end):
         """Shape characters `start` to `end` (excluded), all at the same level,
         as text on their own (so what's either side of them doesn't change
