@@ -537,8 +537,8 @@ class BaseColorMixin:
         """Usually you can use 'stim.attribute = value' syntax instead,
         but use this method if you need to suppress the log message
         """
-        if newContrast is not None:
-            self.contrast = newContrast
+        if newContrast is None:
+            return
         if operation in ['', '=']:
             self.contrast = newContrast
         elif operation in ['+']:
@@ -767,7 +767,7 @@ class BorderColorMixin(BaseColorMixin, LegacyBorderColorMixin):
         self.updateColors()
 
     def setLineColor(self, color, colorSpace=None, operation='', log=None):
-        self.setBorderColor(color, colorSpace=None, operation='', log=None)
+        self.setBorderColor(color, colorSpace=colorSpace, operation=operation, log=log)
 
     @attributeSetter
     def borderWidth(self, value):
@@ -777,10 +777,14 @@ class BorderColorMixin(BaseColorMixin, LegacyBorderColorMixin):
     def setBorderWidth(self, newWidth, operation='', log=None):
         setAttribute(self, 'borderWidth', newWidth, log, operation)
 
-    @attributeSetter
+    @property
+    def lineWidth(self):
+        """Alternative way of setting `borderWidth`."""
+        return self.borderWidth
+
+    @lineWidth.setter
     def lineWidth(self, value):
-        self.__dict__['borderWidth'] = value
-        return self.__dict__['borderWidth']
+        self.borderWidth = value
 
     def setLineWidth(self, newWidth, operation='', log=None):
         setAttribute(self, 'lineWidth', newWidth, log, operation)
