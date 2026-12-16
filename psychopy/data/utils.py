@@ -211,24 +211,34 @@ def dictFromString(val):
         val = str(val)
     # strip spaces
     val = val.strip()
-    # make sure we have curly braces
-    if not val.startswith("{") and val.endswith("}"):
-        val = f"{{{val}}}"
-    # try to evaluate with ast (works for simple values)
-    try:
-        iterable = ast.literal_eval(val)
-        assert isinstance(iterable, dict)
-        return iterable
-    except (ValueError, SyntaxError, AssertionError):
-        pass  # e.g. "yes, no" won't work. We'll go on and try another way
+    # try to evaluate with ast across candidate outer brace wrappings
+    candidates = [val]
+    if not val.startswith("{"):
+        candidates.append(f"{{{val}}}")
+        if val.endswith("}"):
+            candidates.append(f"{{{val}")
+    elif not val.endswith("}") or val.count("{") > val.count("}"):
+        candidates.append(f"{val}}}")
+    for candidate in candidates:
+        try:
+            iterable = ast.literal_eval(candidate)
+            if isinstance(iterable, dict):
+                return iterable
+        except (ValueError, SyntaxError, TypeError):
+            pass  # e.g. "yes, no" won't work. We'll go on and try another way
     # try manually if ast fails
+    inner = val
+    if inner.startswith("{"):
+        inner = inner[1:]
+    if inner.endswith("}") and inner.count("}") > inner.count("{"):
+        inner = inner[:-1]
     parsed = {}
-    for item in val[1:-1].split(","):
+    for item in inner.split(","):
         if ":" in item:
-            key, val = item.split(":", maxsplit=1)
-            parsed[key.strip()] = val.strip()
+            key, itemVal = item.split(":", maxsplit=1)
+            parsed[key.strip()] = itemVal.strip()
 
-    return parsed 
+    return parsed
 
 
 def listFromString(val, excludeEmpties=False):
