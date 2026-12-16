@@ -1611,7 +1611,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # their quads are made from once all lines are placed
         mainChars, mainIndices, mainX, mainY = [], [], [], []
         blankChars, blankX, blankY = [], [], []
-        lineNs = [0] * n
+        lineNs = np.zeros(n, dtype=int)
         customColors = []
         if colors is not None:
             customColors = [
@@ -1637,7 +1637,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             # line after a '\n')
             if n:
                 _lineBottoms.append(baseline)
-            lineNs[start:end] = [lineN] * (end - start)
+            lineNs[start:end] = lineN
             # where each cluster starts along the line, left to right (and the
             # hyphen, if a word is broken at the end of the line, which is
             # drawn at the end of the line as it's read: the left of a line
@@ -1940,7 +1940,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             of the text, y up.
         charTexcoords : list[float] or np.ndarray
             Texture coordinates of each corner (likewise).
-        lineNs : list[int]
+        lineNs : list[int] or np.ndarray
             Line each character is on.
         customColors : list[tuple]
             (index, rgba) of each character with a color of its own.
@@ -1973,14 +1973,19 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         nVerts = nChars * 4
         vertices = np.array(
             charVertices, dtype=np.float32).reshape((nVerts, 2))
-        self._texcoords = np.array(
+        # (arrays given are taken as they are, not copied)
+        self._texcoords = np.asarray(
             charTexcoords, dtype=np.double).reshape((nVerts, 2))
-        charColors = np.empty((nChars, 4), dtype=np.double)
-        charColors[:] = rgb
-        for i, color in customColors:
-            charColors[i] = color
-        self._colors = np.repeat(charColors, 4, axis=0)
-        self._lineNs = np.array(lineNs, dtype=int)
+        if customColors:
+            charColors = np.empty((nChars, 4), dtype=np.double)
+            charColors[:] = rgb
+            for i, color in customColors:
+                charColors[i] = color
+            self._colors = np.repeat(charColors, 4, axis=0)
+        else:
+            self._colors = np.empty((nVerts, 4), dtype=np.double)
+            self._colors[:] = rgb
+        self._lineNs = np.asarray(lineNs, dtype=int)
 
         # Add render-only characters, after all of the text's, so that the
         # text's characters keep their indices (e.g. for the caret)
