@@ -11,6 +11,7 @@ __all__ = [
     "SoundDeviceMicrophoneDevice",
 ]
 
+import math
 import sys
 import time
 from ._base import BaseMicrophoneDevice, MicrophoneResponse
@@ -71,6 +72,26 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
     # Held up callbacks catch up instead, each arriving closer to where the
     # count puts it.
     _blockTimeMaxErrorBlocks = 3
+
+    # The stream's timestamps are taken to be on `_getTime()`'s clock once a
+    # callback's time is within this much (s) of it, and are converted to it
+    # otherwise (see `_getStreamClockOffset`). A clock of the stream's own
+    # starts at 0 when the stream does, so is as far off as the host has been
+    # up; a held up callback is late by a few ms.
+    _sameClockTolerance = 1.0
+    # A stream with a clock of its own has its timestamps converted by the
+    # offset between that clock and `_getTime()`'s, averaged over this long
+    # (s): it drifts (by -70 to +91 ppm, measured), and it jitters (1.4-1.9 ms
+    # SD) ...
+    _streamClockFitSecs = 2.0
+    # ... and callbacks putting it this much (s) further off were held up, so
+    # are left out.
+    _streamClockMaxError = 0.02
+    # whether the stream's timestamps are on `_getTime()`'s clock, and if not,
+    # how far behind it they are (s); found from its callbacks, see `open()`
+    _streamClockSame = False
+    _streamClockOffset = None
+    _streamClockCount = 0
 
     def __init__(
             self,
@@ -181,6 +202,7 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
                 self._device)
         
         logging.info(devInfoText)
+        self._warnAboutTiming()
 
         # error if specified device is not suitable for capture
         if not self._device.isCapture:
@@ -233,6 +255,27 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         self._opening = self._closing = False
 
         self.open()
+
+    def _warnAboutTiming(self):
+        """Warn if the device's host API is known to time blocks badly.
+
+        PortAudio's PulseAudio host API delivers blocks in bursts and
+        timestamps them on a clock of its own, which drifts and jitters (see
+        `_getStreamClockOffset`). Converted to the host's clock, they're still
+        5-6 ms SD from where counting samples puts them, so the count is moved
+        on for samples gone missing which weren't (146 times a second,
+        measured), and recordings start and stop a few ms from when they were
+        asked to. The same microphone through ALSA was timed to within 0.04 ms.
+        """
+        if self._device.hostAPIName != 'PulseAudio':
+            return
+
+        logging.warning(
+            "Microphone device #{} ({}) uses PortAudio's PulseAudio host API, which "
+            "timestamps audio poorly: recordings are likely to start and stop several "
+            "milliseconds from when asked to. For accurate timing, use an ALSA device "
+            "instead (e.g. 'pipewire' or 'default', which still go through the sound "
+            "server).".format(self._device.deviceIndex, self._device.deviceName))
 
     def __hash__(self):
         # hash based on device index and name (which should be unique identifiers 
@@ -357,10 +400,86 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
                 drift *= max(0.0, 1.0 - 9.0 * driftVar / drift ** 2)
         self._blockClockDrift = drift
 
+    def _resetStreamClock(self):
+        """Find out the stream's clock again from its next callback, see
+        `_getStreamClockOffset`."""
+        self._streamClockSame = False
+        self._streamClockOffset = None
+        self._streamClockCount = 0
+
+    def _getStreamClockOffset(self, streamTime, hostTime, frames):
+        """Get how far the stream's clock is behind `_getTime()`'s, from a
+        callback's time on each.
+
+        PortAudio's timestamps are on the host's monotonic clock, as
+        `_getTime()` is, with most host APIs (ALSA, measured). PortAudio's
+        PulseAudio host API has a clock of its own instead, which starts at 0
+        when the stream does, drifts from the host's (by -70 to +91 ppm) and
+        jitters (1.4-1.9 ms SD), as measured against the host's clock read
+        alongside it. Asking the stream for its time when it's opened won't
+        do to find out which a stream has: with ALSA hw devices, asking before
+        its first callback had it fail from then on. So it's found from the
+        callbacks instead, which give the stream's time: if one comes within
+        `_sameClockTolerance` of `_getTime()`, the clocks are the same, and
+        the timestamps are left as they are from then on. Otherwise, how far
+        behind the stream's clock is gets averaged over the callbacks, over
+        `_streamClockFitSecs`, leaving out those held up (as their offset is
+        more than `_streamClockMaxError` over the average). One less than the
+        average by as much means it was taken from held up callbacks, so it's
+        started again from there.
+
+        Parameters
+        ----------
+        streamTime : float
+            Time the callback was called, on the stream's clock.
+        hostTime : float
+            Time from `_getTime()`, read in the callback.
+        frames : int
+            Number of samples in the block.
+
+        Returns
+        -------
+        float
+            How far the stream's clock is behind `_getTime()`'s (s), to add to
+            its timestamps.
+        """
+        if self._streamClockSame:
+            return 0.0
+
+        offset = hostTime - streamTime
+        if abs(offset) < self._sameClockTolerance:
+            if self._streamClockOffset is not None:
+                logging.debug(
+                    "Microphone stream timestamps are on the host's clock after all")
+            self._streamClockSame = True
+            self._streamClockOffset = None
+            return 0.0
+
+        if self._streamClockOffset is None or \
+                offset < self._streamClockOffset - self._streamClockMaxError:
+            if self._streamClockOffset is None:
+                logging.info(
+                    "Microphone stream timestamps are on a clock of their own, {:.3f} s "
+                    "off from the host's, so are converted to it".format(offset))
+            self._streamClockOffset = offset
+            self._streamClockCount = 1
+        elif offset <= self._streamClockOffset + self._streamClockMaxError:
+            # an average of all the callbacks so far, until there's been
+            # `_streamClockFitSecs` of them
+            self._streamClockCount += 1
+            weight = max(
+                1.0 - math.exp(-frames / self._sampleRateHz / self._streamClockFitSecs),
+                1.0 / self._streamClockCount)
+            self._streamClockOffset += weight * (offset - self._streamClockOffset)
+
+        return self._streamClockOffset
+
     def _estimateBlockStartTime(self, timedat, frames):
         """Estimate the time the first sample of a block was captured from the
         stream's timestamps for it, in the same timebase as `_getTime()`.
 
+        The timestamps are on the stream's clock, which may not be
+        `_getTime()`'s, so are converted to it (see `_getStreamClockOffset`).
         PortAudio gives this as `inputBufferAdcTime`, but some host APIs don't
         report it properly: WASAPI gives a time after the callback was even
         called (measured at `currentTime` + one block, which put samples about
@@ -384,10 +503,17 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
             Time the first sample in the block was captured.
         """
         blockDuration = frames / self._sampleRateHz
-        # PortAudio's clock is the same as `_getTime()`'s, but fall back on the latter in case the
-        # host API doesn't give the time either
-        now = timedat.currentTime or self._getTime()
-        adcTime = timedat.inputBufferAdcTime
+        hostNow = self._getTime()
+        if timedat.currentTime:
+            offset = self._getStreamClockOffset(timedat.currentTime, hostNow, frames)
+            now = timedat.currentTime + offset
+            adcTime = timedat.inputBufferAdcTime + offset if timedat.inputBufferAdcTime else 0.0
+        else:
+            # A host API which doesn't give the time of the callback says
+            # nothing of which clock the capture time is on, so that's no use
+            # either.
+            now = hostNow
+            adcTime = 0.0
         # trust the reported time if the block could have been captured by then
         if 0 < adcTime <= now - blockDuration:
             return adcTime
@@ -591,8 +717,10 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
             ) from e
         if self._inputLatency is None:
             self._inputLatency = float(self._stream.latency)
-        # a new stream's samples are counted from its first block
+        # a new stream's samples are counted from its first block, and its
+        # clock found out from its first callbacks
         self._resetBlockClock()
+        self._resetStreamClock()
 
         self._stream.start()
 
@@ -685,15 +813,19 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
             "`Camera` object) which requested the recording.")
 
     def _getTime(self):
-        """Get current time from the same timebase as the stream.
-        
+        """Get current time in the timebase blocks are timestamped in.
+
+        That's the host's monotonic clock, which PortAudio's timestamps are on
+        with most host APIs; those with a clock of their own have theirs
+        converted to it (see `_getStreamClockOffset`).
+
         Returns
         -------
         float
-            Current time in seconds from the same timebase as the stream.
-        
+            Current time in seconds.
+
         """
-        return time.monotonic()  # sounddevice uses monotonic timebase for its callbacks
+        return time.monotonic()
     
     def record(self, when=None, waitForStart=0, stopTime=None):
         """Start recording from the microphone. This method is an alias for `start()`.
@@ -809,6 +941,14 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
                 'DefaultSampleRate': dev['default_samplerate']
             }
             devices.append(devDict)
+
+        # On Linux, PortAudio's PulseAudio host API comes last, so isn't
+        # chosen by default: its timestamps put blocks several ms out (see
+        # `_warnAboutTiming`), where ALSA's put them within 0.04 ms, those of
+        # devices which go through the sound server ('default', 'pipewire')
+        # included (measured with PipeWire).
+        if sys.platform.startswith('linux'):
+            devices.sort(key=lambda dev: dev['HostAudioAPIName'] == 'PulseAudio')
 
         return devices
 

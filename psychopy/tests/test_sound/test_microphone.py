@@ -4,6 +4,7 @@ These run without a microphone: `Microphone` only works out when a recording
 should start, in its device's timebase, and leaves it to the device to start
 recording then. So the device is stood in for, and the clocks are frozen.
 """
+import sys
 import threading
 import time
 import types
@@ -399,6 +400,106 @@ def test_blockStartWithoutCallbackTime(soundDeviceDevice):
     tStart = soundDeviceDevice._estimateBlockStartTime(_timeInfo(0.0, 0.0), BLOCK)
 
     assert tStart == pytest.approx(DEVICE_NOW - INPUT_LATENCY - BLOCK / SAMPLE_RATE)
+
+
+def test_blockStartIgnoresCaptureTimeWithoutCallbackTime(soundDeviceDevice):
+    """Without the time of the callback, there's no telling which clock a
+    capture time is on, so it isn't used."""
+    tStart = soundDeviceDevice._estimateBlockStartTime(_timeInfo(0.0, 0.3), BLOCK)
+
+    assert tStart == pytest.approx(DEVICE_NOW - INPUT_LATENCY - BLOCK / SAMPLE_RATE)
+
+
+# PortAudio's PulseAudio host API timestamps blocks on a clock of its own,
+# which starts at 0 with the stream, drifts from the host's, and jitters.
+
+STREAM_CLOCK_BEHIND = 1792.3  # s, as far as the host had been up (measured)
+
+
+def _giveStreamClockBlocks(device, tHost, tStream):
+    """Give a device blocks whose callbacks were called at the times `tHost`
+    on its clock and `tStream` on the stream's, each captured a block and the
+    input latency before that, and get the times the device puts them at."""
+    tBlocks = []
+    for host, stream in zip(tHost, tStream):
+        device._getTime = lambda: host
+        tBlocks.append(device._estimateBlockStartTime(
+            _timeInfo(stream, stream - BLOCK_SECS - INPUT_LATENCY), BLOCK))
+
+    return np.array(tBlocks)
+
+
+def test_blockStartOnTheStreamsOwnClock(soundDeviceDevice):
+    """Timestamps on a clock of the stream's own are converted to the
+    device's."""
+    tHost = DEVICE_NOW + np.arange(20) * BLOCK_SECS
+
+    tBlocks = _giveStreamClockBlocks(soundDeviceDevice, tHost, tHost - STREAM_CLOCK_BEHIND)
+
+    np.testing.assert_allclose(
+        tBlocks, tHost - BLOCK_SECS - INPUT_LATENCY, rtol=0, atol=1e-9)
+
+
+def test_blockStartFollowsTheStreamClockDrifting(soundDeviceDevice):
+    """The stream's clock drifts from the device's, so how far off it is
+    goes on being followed, where it jitters around that."""
+    drift = 91e-6  # as measured
+    tHost = DEVICE_NOW + np.arange(3000) * BLOCK_SECS  # 5 min
+    jitter = np.random.default_rng(0).normal(0, 0.0019, len(tHost))
+    tStream = tHost - STREAM_CLOCK_BEHIND - drift * (tHost - DEVICE_NOW) + jitter
+
+    tBlocks = _giveStreamClockBlocks(soundDeviceDevice, tHost, tStream)
+
+    # off by the jitter, not by the 27 ms the clock drifted, give or take what
+    # averaging over 20 blocks leaves of the jitter (real callbacks come much
+    # more often) and lags behind the drift (0.2 ms)
+    error = (tBlocks - (tHost - BLOCK_SECS - INPUT_LATENCY) - jitter)[100:]
+    assert abs(np.mean(error)) < 0.0003
+    assert np.std(error) < 0.0005
+    assert np.max(np.abs(error)) < 0.002
+
+
+def test_streamClockOffsetLeavesOutHeldUpCallbacks(soundDeviceDevice):
+    """A callback held up reads the device's clock late, which isn't the
+    stream's clock being further off, whether it's the first or a later one."""
+    tHost = DEVICE_NOW + np.arange(40) * BLOCK_SECS
+    tStream = tHost - STREAM_CLOCK_BEHIND
+    heldUp = np.zeros(len(tHost))
+    heldUp[[0, 20]] = 0.150
+
+    tBlocks = _giveStreamClockBlocks(soundDeviceDevice, tHost + heldUp, tStream)
+
+    np.testing.assert_allclose(
+        tBlocks[1:], tHost[1:] - BLOCK_SECS - INPUT_LATENCY, rtol=0, atol=1e-9)
+
+
+def test_sameClockFoundAfterHeldUpCallback(soundDeviceDevice):
+    """A stream whose first callback was held up for longer than
+    `_sameClockTolerance` is found to be on the device's clock from the next,
+    and its timestamps are used as they are from then on."""
+    device = soundDeviceDevice
+    tHost = DEVICE_NOW + np.arange(10) * BLOCK_SECS
+    heldUp = np.zeros(len(tHost))
+    heldUp[0] = device._sameClockTolerance + 0.5
+
+    tBlocks = _giveStreamClockBlocks(device, tHost + heldUp, tHost)
+
+    assert device._streamClockSame
+    np.testing.assert_allclose(
+        tBlocks[1:], tHost[1:] - BLOCK_SECS - INPUT_LATENCY, rtol=0, atol=1e-9)
+
+
+def test_streamClockFoundAgainWhenReopened(soundDeviceDevice):
+    """Each stream's clock is found out from its own callbacks."""
+    device = soundDeviceDevice
+    tHost = DEVICE_NOW + np.arange(5) * BLOCK_SECS
+    _giveStreamClockBlocks(device, tHost, tHost)
+    device._resetStreamClock()
+
+    tBlocks = _giveStreamClockBlocks(device, tHost, tHost - STREAM_CLOCK_BEHIND)
+
+    np.testing.assert_allclose(
+        tBlocks, tHost - BLOCK_SECS - INPUT_LATENCY, rtol=0, atol=1e-9)
 
 
 # Each block's own timestamp is only as good as the time its callback was
@@ -1520,3 +1621,69 @@ def test_psychtoolboxAcceptsStreamLatency():
 
     assert 'streamLatency' in inspect.signature(
         PsychtoolboxMicrophoneDevice.__init__).parameters
+
+
+# --- Choosing a sounddevice microphone on Linux ---
+#
+# PortAudio's PulseAudio host API timestamps blocks several ms out, where its
+# ALSA host API (sound server devices included) is good to 0.04 ms, so
+# PulseAudio devices are ranked last and opening one warns about it.
+
+def _fakeSoundDevice(devices):
+    """Stands in for `sounddevice`, listing `devices` as (name, host API)."""
+    hostAPIs = sorted({api for _, api in devices}, key=lambda api: api != 'ALSA')
+
+    return types.SimpleNamespace(
+        query_hostapis=lambda: [{'name': api} for api in hostAPIs],
+        query_devices=lambda: [
+            {'index': i, 'name': name, 'hostapi': hostAPIs.index(api),
+             'max_input_channels': 2, 'max_output_channels': 0,
+             'default_low_input_latency': 0.01, 'default_high_input_latency': 0.1,
+             'default_low_output_latency': 0.01, 'default_high_output_latency': 0.1,
+             'default_samplerate': 48000.0}
+            for i, (name, api) in enumerate(devices)])
+
+
+@pytest.mark.parametrize("platform, expected", [
+    ("linux", ["hw:1,0", "default", "Default Source", "alsa_input.analog"]),
+    ("darwin", ["Default Source", "hw:1,0", "alsa_input.analog", "default"]),
+])
+def test_pulseAudioMicrophonesRankedLastOnLinux(monkeypatch, platform, expected):
+    """On Linux, ALSA devices come before PulseAudio ones (so are chosen by
+    default), in the order they're listed in otherwise."""
+    from psychopy.hardware.microphone.microphone_soundevice import \
+        SoundDeviceMicrophoneDevice
+
+    monkeypatch.setattr("sys.platform", platform)
+    monkeypatch.setitem(sys.modules, "sounddevice", _fakeSoundDevice([
+        ("Default Source", "PulseAudio"),
+        ("hw:1,0", "ALSA"),
+        ("alsa_input.analog", "PulseAudio"),
+        ("default", "ALSA"),
+    ]))
+
+    names = [dev['DeviceName'] for dev in SoundDeviceMicrophoneDevice.queryDevices()]
+
+    assert names == expected
+
+
+@pytest.mark.parametrize("hostAPIName, warns", [
+    ("PulseAudio", True),
+    ("ALSA", False),
+    ("Windows WASAPI", False),
+])
+def test_pulseAudioMicrophoneWarnsAboutTiming(monkeypatch, hostAPIName, warns):
+    """Opening a PulseAudio device warns that its timing is likely off."""
+    import psychopy.hardware.microphone.microphone_soundevice as sdModule
+
+    warnings = []
+    monkeypatch.setattr(sdModule.logging, "warning", warnings.append)
+    device = sdModule.SoundDeviceMicrophoneDevice.__new__(sdModule.SoundDeviceMicrophoneDevice)
+    device._device = types.SimpleNamespace(
+        deviceIndex=13, deviceName="Default Source", hostAPIName=hostAPIName)
+
+    device._warnAboutTiming()
+
+    assert len(warnings) == int(warns)
+    if warns:
+        assert "PulseAudio" in warnings[0] and "ALSA" in warnings[0]
