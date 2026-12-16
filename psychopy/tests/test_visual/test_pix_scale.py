@@ -562,19 +562,23 @@ def test_cursorToRay(scaledWin):
         scaledWin.setDefaultView()
 
 
+def _atlasBitmap(font, glyph):
+    """The texels of a glyph in its font's texture."""
+    u0, v0, u1, v1 = glyph.texcoords
+    width, height = font.atlas.width, font.atlas.height
+    return font.atlas.data[round(v0 * height):round(v1 * height),
+                           round(u0 * width):round(u1 * width)]
+
+
 @pytest.mark.parametrize('rasterScale', [1., 2.])
 def test_glFont_glyphByIndex(rasterScale):
     # glyphs got by their index in the font (as text shaping gives them) are
-    # the same glyphs as those got by character, but rendered unhinted, and
-    # are kept apart from those got by character
-    import freetype as ft
+    # the same glyphs as those got by character, rendered the same way (so
+    # shaped text looks as other text does), but are kept apart from them
     from psychopy.tools.fontmanager import GLFont
 
-    path = _fontPath()
-    size = 30
-    font = GLFont(path, size, rasterScale=rasterScale)
-    face = ft.Face(str(path))
-    for char in 'Ag.':
+    font = GLFont(_fontPath(), 30, rasterScale=rasterScale)
+    for char in 'Ag.-\u00b7':
         index = font.hbFont.get_nominal_glyph(ord(char))
         glyph = font.glyphByIndex(index)
         # fetched once, then kept
@@ -584,16 +588,45 @@ def test_glFont_glyphByIndex(rasterScale):
         # in the texture
         u0, v0, u1, v1 = glyph.texcoords
         assert 0 <= u0 < u1 <= 1 and 0 <= v0 < v1 <= 1, char
-        # the same size and place as the hinted glyph, give or take hinting
-        # to whole pixels (and LCD padding, as in test_glFont_rasterScale)
-        drawnSize = lambda g: (g.size[0] / 3., g.size[1])
-        assert np.allclose(
-            drawnSize(glyph), drawnSize(font[char]), atol=1.5), char
-        assert np.allclose(glyph.offset, font[char].offset, atol=1), char
-        # unhinted, so its advance is as designed
-        face.load_char(char, ft.FT_LOAD_NO_SCALE)
-        design = face.glyph.advance.x / face.units_per_EM * size
-        assert glyph.advance[0] == pytest.approx(design, abs=1 / 64), char
+        # rendered as the glyph got by character is
+        byChar = font[char]
+        assert glyph.size == byChar.size, char
+        assert glyph.offset == byChar.offset, char
+        assert glyph.advance == byChar.advance, char
+        assert np.array_equal(
+            _atlasBitmap(font, glyph), _atlasBitmap(font, byChar)), char
+        # and got by character for shaped text by its index
+        assert font.glyphForChar(char) is glyph
+
+
+def test_glFont_glyphByIndex_light_hinting():
+    # glyphs got by index are hinted lightly: fitted to the pixel grid
+    # vertically, so a flat top or bottom (here, of an 'H') is sharp, but
+    # not horizontally, so they're as wide as designed and where shaping
+    # puts them (e.g. a mark over a letter) is right
+    import freetype as ft
+    from psychopy.tools.fontmanager import GLFont
+
+    path = _fontPath()
+    size = 30
+    font = GLFont(path, size)
+    face = ft.Face(str(path))
+    face.set_char_size(int(size * 64))
+    face.load_char('H', ft.FT_LOAD_RENDER | ft.FT_LOAD_NO_HINTING |
+                   ft.FT_LOAD_TARGET_LCD)
+    unhinted = np.array(face.glyph.bitmap.buffer, dtype=float).reshape(
+        face.glyph.bitmap.rows, face.glyph.bitmap.pitch)
+    unhintedWidth = face.glyph.bitmap.width
+    glyph = font.glyphForChar('H')
+    bitmap = _atlasBitmap(font, glyph).astype(float)
+    # as wide as unhinted, in the same place
+    assert glyph.size[0] == unhintedWidth
+    assert glyph.offset[0] == face.glyph.bitmap_left
+    # its stems are solid in its top row (an unhinted 'H' at this size has
+    # its top edge part way through a pixel, so its top row is partly
+    # covered)
+    assert unhinted[0].max() < 255
+    assert bitmap[0].max() == 255
 
 
 def test_glFont_hbFont():
