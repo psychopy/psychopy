@@ -146,7 +146,11 @@ class KeyboardButtonBox(BaseButtonGroup):
         )
 
     def resetTimer(self, clock=logging.defaultClock):
-        self.clock.reset(clock.getTime())
+        if clock is None:
+            self.clock.reset()
+        else:
+            self.clock._timeAtLastReset = clock._timeAtLastReset
+            self.clock._epochTimeAtLastReset = clock._epochTimeAtLastReset
 
     @staticmethod
     def getAvailableDevices():
@@ -203,7 +207,7 @@ class ButtonBox:
             # if given a button group, use it
             self.device = device
         # if given a string, get via DeviceManager
-        if isinstance(device, str):
+        elif isinstance(device, str):
             if device in DeviceManager.devices:
                 self.device = DeviceManager.getDevice(device)
             else:
@@ -213,9 +217,10 @@ class ButtonBox:
                     "in DeviceManager."
                 ).format(device))
         # if given None, use first button group we find in DeviceManager
-        for name, device in DeviceManager.getInitialisedDevices(BaseButtonGroup).items():
-            self.device = device
-            break
+        elif device is None:
+            for name, dev in DeviceManager.getInitialisedDevices(BaseButtonGroup).items():
+                self.device = dev
+                break
         # starting value for status (Builder)
         self.status = constants.NOT_STARTED
         # arrays to store info (Builder)
@@ -232,7 +237,7 @@ class ButtonBox:
     def resetTimer(self, clock=logging.defaultClock):
         return self.device.resetTimer(clock=clock)
 
-    def getState(self, channel):
+    def getState(self, channel=None):
         return self.device.getState(channel=channel)
 
     def clearResponses(self):
