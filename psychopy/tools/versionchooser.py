@@ -72,26 +72,35 @@ def parseVersionSafely(version, fallback=Version("0")):
     """
     # if version is already parsed, return unchanged
     if isinstance(version, Version):
-        return Version
+        return version
     # if not a string, make into a string
     if not isinstance(version, str):
         version = str(version)
+    versionRe = re.compile(
+        r"^\s*" + VERSION_PATTERN + r"\s*$",
+        re.VERBOSE | re.IGNORECASE,
+    )
     # if version is already valid, do normal parsing
-    if re.fullmatch(version, VERSION_PATTERN):
+    if versionRe.fullmatch(version):
         return Version(version)
     # if dev number, use value up to it
-    version = version[:version.find("dev")]
+    if "dev" in version:
+        version = version[:version.find("dev")].rstrip(".")
     # try stripping all but numbers, dots and keywords
     version = "".join(
-        re.findall(r"\d|\.|a|b|c|rc|alpha|beta|pre|preview|post|rev|r|dev", version)
+        re.findall(
+            r"\d|\.|(?<![a-zA-Z])(?:alpha|beta|preview|pre|post|rev|rc|dev|[abcr])(?![a-zA-Z])",
+            version,
+            re.IGNORECASE,
+        )
     )
-    if re.fullmatch(version, VERSION_PATTERN):
+    if versionRe.fullmatch(version):
         return Version(version)
     # try stripping all but numbers and dots
     version = "".join(
         re.findall(r"\d|\.", version)
     )
-    if re.fullmatch(version, VERSION_PATTERN):
+    if versionRe.fullmatch(version):
         return Version(version)
     # finally, try just in case and return fallback on fail
     try:
