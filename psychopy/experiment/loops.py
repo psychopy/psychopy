@@ -123,6 +123,10 @@ class _BaseLoopHandler:
 
         return loop
 
+    def getConditionsFileParam(self):
+        """Return the conditions file parameter if this loop has one."""
+        return self.params.get('conditionsFile')
+
     def writeInitCode(self, buff):
         # no longer needed - initialise the trial handler just before it runs
         pass
@@ -824,6 +828,16 @@ class MultiStairHandler(_BaseLoopHandler):
     def name(self):
         return self.params['name'].val
 
+    def getConditionsFileParam(self):
+        stairType = self.params['stairType'].val
+        param = self.params.get(f'conditionsFile_{stairType}')
+        legacyParam = super().getConditionsFileParam()
+        if legacyParam is not None and (
+            param is None or param.val in (None, '', 'None', 'none')
+        ):
+            return legacyParam
+        return param
+
     def writeLoopStartCode(self, buff):
         # create a 'thisName' for use in "for thisTrial in trials:"
         makeLoopIndex = self.exp.namespace.makeLoopIndex
@@ -849,7 +863,8 @@ class MultiStairHandler(_BaseLoopHandler):
             # start the loop:
             "\nfor level, condition in %(name)s:\n"
         )
-        buff.writeIndentedLines(code % self.params)
+        inits = {**self.params, 'conditionsFile': self.getConditionsFileParam()}
+        buff.writeIndentedLines(code % inits)
 
         buff.setIndentLevel(1, relative=True)
         code = (
@@ -866,7 +881,7 @@ class MultiStairHandler(_BaseLoopHandler):
             buff.writeIndentedLines(code)
 
     def writeLoopStartCodeJS(self, buff, modular):
-        inits = deepcopy(self.params)
+        inits = deepcopy({**self.params, 'conditionsFile': self.getConditionsFileParam()})
         # For JS, stairType needs to be code
         inits['stairType'].valType = "code"
         # Method needs to be code and upper
