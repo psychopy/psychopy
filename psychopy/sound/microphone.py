@@ -348,9 +348,9 @@ class Microphone:
                 filename = self.getClipFilename(tag, i)
                 # save clip
                 clip.save(self.recordingFolder / filename)
-                # clear
-                if clear:
-                    del self.clips[tag][i]
+            # clear
+            if clear:
+                self.clips[tag].clear()
 
     def getClipFilename(self, tag, i=0):
         """
