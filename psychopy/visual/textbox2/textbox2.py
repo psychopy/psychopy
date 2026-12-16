@@ -1856,12 +1856,14 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # (glyphs are rendered for LCD subpixels, so are 3 texels wide to each
         # pixel when the texture has only alpha)
         alphaCorrection = 1 / 3.0 if font.atlas.format == 'alpha' else 1
-        hyphen = font["-"] if self.hyphenate else None
+        # (glyphs which aren't in the shaped text are by index too, so all
+        # glyphs drawn are rendered alike)
+        hyphen = font.glyphForChar("-") if self.hyphenate else None
         hyphenWidth = hyphen.advance[0] if hyphen is not None else 0
         # characters with no glyph of their own (e.g. '\n') have a quad with no
         # width, at the height of a '·' (as a '\n' has in text laid out left to
         # right) and showing nothing of it
-        dot = font[u"·"]
+        dot = font.glyphForChar(u"·")
         u0, v0, u1, v1 = dot.texcoords
         dotTexcoords = (u0, v0, u0, v1, u1, v1, u1, v0)
 

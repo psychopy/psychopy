@@ -608,10 +608,13 @@ class GLFont:
         it (e.g. joined forms and ligatures in Arabic), and some glyphs (e.g.
         those forms) have no character of their own.
 
-        These glyphs are rendered unhinted, as the positions shaping gives
-        (e.g. of a diacritic on the letter it's on) are for the outlines as
-        designed. Their advances are from FreeType at `size`, but text which
-        is shaped is laid out by the advances shaping gives.
+        These glyphs are rendered as those got by character are (see
+        `fetch`), with light hinting: outlines are fitted to the pixel grid
+        vertically only, so glyphs are sharp but keep the widths and side
+        bearings they're designed with, which the positions shaping gives
+        (e.g. of a diacritic on the letter it's on) are for. Their advances
+        are from FreeType at `size` (rounded to whole pixels by hinting), but
+        text which is shaped is laid out by the advances shaping gives.
 
         Parameters
         ----------
@@ -630,7 +633,8 @@ class GLFont:
                 # are from, and loading a glyph sets the size of the face)
                 self._indexFace = ft.Face(str(self.filename))
             face = self._indexFace
-            flags = ft.FT_LOAD_RENDER | ft.FT_LOAD_NO_HINTING
+            # (as `fetch`; the LCD target is a kind of light hinting)
+            flags = ft.FT_LOAD_RENDER | ft.FT_LOAD_FORCE_AUTOHINT
             flags |= ft.FT_LOAD_TARGET_LCD
             advance = self._loadGlyph(
                 face, lambda: face.load_glyph(index, flags))
@@ -639,6 +643,24 @@ class GLFont:
             self._dirty = True
 
         return glyph
+
+    def glyphForChar(self, char):
+        """Get the glyph the font has for a character, by its index (see
+        `glyphByIndex`), as text which is shaped is drawn with, rather than
+        by character (see `__getitem__`).
+
+        Parameters
+        ----------
+        char : str
+            The character.
+
+        Returns
+        -------
+        TextureGlyph
+            The glyph (the font's glyph for a missing character, index 0, if
+            it has none).
+        """
+        return self.glyphByIndex(self.face.get_char_index(char))
 
     @property
     def hbFont(self):
