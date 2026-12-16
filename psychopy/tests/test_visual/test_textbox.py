@@ -1814,6 +1814,85 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         self.textbox.draw()
         assert self.textbox._shapedCache[1] is not shapedFirst
 
+    def test_fontFeatures_shapes_again(self):
+        # font features are shaped with, so text is laid out (and shaped)
+        # again when they change, even when they're changed in place
+        text = "\u0643\u062a\u0628 AVAV"
+        latin = slice(4, 8)
+
+        def latinWidth(quads):
+            return quads[latin, :, 0].max() - quads[latin, :, 0].min()
+
+        kerned = latinWidth(self._layOutArabic(text))
+        assert self.textbox.fontFeatures is None
+        self.textbox.fontFeatures = {'kern': False}
+        self.textbox.draw()
+        unkerned = latinWidth(
+            np.asarray(self.textbox._vertices.pix).reshape(-1, 4, 2))
+        assert unkerned > kerned + 1
+        self.textbox.fontFeatures['kern'] = True
+        self.textbox.draw()
+        assert latinWidth(np.asarray(
+            self.textbox._vertices.pix).reshape(-1, 4, 2)) == kerned
+
+    def test_fontFeatures_right_to_left(self):
+        # features given apply to text read right to left too (here, the
+        # required ligatures, which draw lam-alef with other glyphs)
+        text = "\u0644\u0627"
+        self._layOutArabic(text)
+        usual = np.array(self.textbox._texcoords)
+        self.textbox.fontFeatures = {'rlig': False}
+        self.textbox.draw()
+        assert not np.array_equal(self.textbox._texcoords, usual)
+
+    @pytest.mark.parametrize('languageStyle, given, expected', [
+        # text read left to right has kerning and ligatures off, unless
+        # they're asked for, and text read right to left has the font's
+        ('LTR', None, ({'kern': False, 'liga': False, 'clig': False,
+                        'calt': False}, {})),
+        ('LTR', {'kern': True, 'smcp': True},
+         ({'kern': True, 'liga': False, 'clig': False, 'calt': False,
+           'smcp': True}, {'kern': True, 'smcp': True})),
+        # text laid out right to left has the font's, either way
+        ('RTL', None, ({}, {})),
+        ('Arabic', {'liga': False}, ({'liga': False}, {'liga': False})),
+    ])
+    def test_fontFeatures_by_direction(self, languageStyle, given, expected):
+        self.textbox.languageStyle = languageStyle
+        self.textbox.fontFeatures = given
+        assert self.textbox._shapingFeatures() == expected
+
+    def test_fontFeatures_checked(self):
+        # features are copied (so changing the dict given changes nothing),
+        # numbers and numpy values are taken, and tags which aren't four
+        # characters (which HarfBuzz would ignore) or settings which aren't
+        # numbers are refused
+        given = {'liga': np.True_, 'salt': np.int64(2)}
+        self.textbox.fontFeatures = given
+        given['kern'] = True
+        assert self.textbox.fontFeatures == {'liga': True, 'salt': 2}
+        assert type(self.textbox.fontFeatures['liga']) is bool
+        assert type(self.textbox.fontFeatures['salt']) is int
+        with pytest.raises(ValueError):
+            self.textbox.fontFeatures = {'kerning': False}
+        with pytest.raises(ValueError):
+            self.textbox.fontFeatures = {1: False}
+        with pytest.raises(TypeError):
+            self.textbox.fontFeatures = {'kern': 'no'}
+        self.textbox.fontFeatures = None
+        assert self.textbox.fontFeatures is None
+
+    def test_fontFeatures_placeholder(self):
+        # the placeholder is drawn with the same features
+        textbox = TextBox2(self.win, "", placeholder="Type here",
+                           font="Noto Sans", units='height', size=(1, 1),
+                           letterHeight=0.1, editable=True,
+                           fontFeatures={'kern': True})
+        textbox.draw()
+        assert textbox._placeholder.fontFeatures == {'kern': True}
+        textbox.fontFeatures = {'liga': True}
+        assert textbox._placeholder.fontFeatures == {'liga': True}
+
     def _caretXs(self):
         """Where the caret is drawn (x, pix) at each index of the text."""
         xs = []

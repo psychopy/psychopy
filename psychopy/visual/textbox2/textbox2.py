@@ -17,6 +17,7 @@ some more added:
 """
 from ast import literal_eval
 from itertools import accumulate
+import numbers
 
 import ctypes
 import numpy as np
@@ -145,6 +146,12 @@ codes = {'BOLD_START': u'\uE100',
 # Compile regex pattern for color matching once
 re_color_pattern = re.compile('<c=[^>]*>')
 _colorCache = {}
+
+# font features switched off in text read left to right, unless asked for (see
+# `TextBox2.fontFeatures`), so each character is drawn with its own glyph, one
+# after another (as they're drawn when not shaped)
+_LTR_FEATURES_OFF = {'kern': False, 'liga': False, 'clig': False,
+                     'calt': False}
 
 def _overlongBreak(segment, charWidths, glyphWidths, lineMax, hyphenWidth=0):
     """Where to break a piece of text too wide for a line on its own (as with
@@ -281,6 +288,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         flipVert=False,
         formattingSyntax="md",
         languageStyle="LTR",
+        fontFeatures=None,
         editable=False,
         overflow="visible",
         lineBreaking='default',
@@ -329,6 +337,10 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             Text to display when editable textbox is empty, default is "Type here..."
         hyphenate : bool
             Whether or not to add a hyphen when splitting a word at a line break
+        fontFeatures : dict or None
+            OpenType features of the font to switch on or off in the text, by
+            tag, e.g. ``{'liga': True, 'kern': True}`` for ligatures and
+            kerning (see `fontFeatures`).
         lineSpacing
         padding
         speechPoint : list, tuple, np.ndarray or None
@@ -468,6 +480,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # `_ensureLayout`)
         self.formattingSyntax = formattingSyntax
         self.languageStyle = languageStyle
+        self.fontFeatures = fontFeatures
         self._text = ''
         self.text = self.startText = text if text is not None else ""
 
@@ -1013,6 +1026,77 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self._needLayout = True
 
     @property
+    def fontFeatures(self):
+        """OpenType features of the font to switch on or off in the text
+        (`dict` or None), by their tag: ``True`` (or 1) to switch one on,
+        ``False`` (or 0) to switch it off, or a number to pick one of the
+        font's alternates for it, e.g.::
+
+            textbox.fontFeatures = {'liga': True, 'kern': True}
+
+        draws ligatures (e.g. 'fi' as one glyph) and kerns letters (e.g. puts
+        'A' and 'V' closer), and ``{'smcp': True}`` draws lowercase letters as
+        small capitals, in fonts which have them. Common tags are 'kern'
+        (kerning), 'liga' (standard ligatures), 'clig' (contextual
+        ligatures), 'calt' (contextual alternates), 'dlig' (discretionary
+        ligatures), 'smcp' (small capitals), 'onum' (oldstyle numbers), 'tnum'
+        (numbers all as wide) and 'ss01' to 'ss20' (stylistic sets); see the
+        OpenType feature registry for the rest.
+
+        Text read left to right has kerning and ligatures ('kern', 'liga',
+        'clig' and 'calt') switched off unless they're switched on here, so
+        each character is drawn with its own glyph, one after another, when
+        `languageStyle` is 'LTR'. Otherwise features are as the font has
+        them (Arabic, for one, needs its letters joined and its ligatures to
+        be read). Features given here apply to all of the text, whichever way
+        it's read.
+        """
+        return self.__dict__.get('_fontFeatures')
+
+    @fontFeatures.setter
+    def fontFeatures(self, value):
+        if value is not None:
+            features = {}
+            for tag, setting in dict(value).items():
+                if not (isinstance(tag, str) and len(tag) == 4):
+                    raise ValueError(
+                        "Font features are given by their OpenType tag, four "
+                        "characters such as 'liga' or 'kern', not {!r}"
+                        .format(tag))
+                if isinstance(setting, (bool, np.bool_)):
+                    setting = bool(setting)
+                elif isinstance(setting, numbers.Integral):
+                    setting = int(setting)
+                else:
+                    raise TypeError(
+                        "Font feature {!r} should be True, False or a number "
+                        "(of an alternate), not {!r}".format(tag, setting))
+                features[tag] = setting
+            value = features
+        self.__dict__['_fontFeatures'] = value
+        if hasattr(self, "_placeholder"):
+            self._placeholder.fontFeatures = value
+        self._needLayout = True
+
+    def _shapingFeatures(self):
+        """Features to shape the text with (see `fontFeatures`): those for
+        text read left to right and those for text read right to left (see
+        `shaping.ShapedText`).
+
+        Returns
+        -------
+        tuple
+            Features (`dict`) for text read left to right, then those for
+            text read right to left.
+        """
+        given = self.fontFeatures or {}
+        if self._isShaped:
+            ltrFeatures = dict(given)
+        else:
+            ltrFeatures = {**_LTR_FEATURES_OFF, **given}
+        return ltrFeatures, dict(given)
+
+    @property
     def formattingSyntax(self):
         """How styling in the text is written: "md" (markdown-like, e.g.
         ``**bold**``), "html" (e.g. ``<b>bold</b>``) or "raw" (no styling, the
@@ -1292,6 +1376,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self.__dict__.get('ori'),
             bool(self.flipVert),
             self.__dict__.get('_sizeFits'),
+            # (as a tuple, so it's compared as it is now, even if the dict is
+            # changed in place)
+            tuple(sorted((self.__dict__.get('_fontFeatures') or {}).items())),
             # an empty editable textbox which fits its text fits its placeholder
             (self.__dict__.get('_editable'), self.__dict__.get('placeholder'))
             if any(self.__dict__.get('_sizeFits', ())) and not self._text
@@ -1872,12 +1959,15 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # was shaped last time, if it's laid out again in the same font, e.g.
         # as the textbox has changed size: a copy, as words broken across
         # lines are shaped again, see below)
-        shapedKey = (font, font.size, text, 'R')
+        ltrFeatures, rtlFeatures = self._shapingFeatures()
+        shapedKey = (font, font.size, text, 'R', ltrFeatures, rtlFeatures)
         cached = self.__dict__.get('_shapedCache')
         if cached is not None and cached[0] == shapedKey:
             shaped = cached[1].copy()
         else:
-            shaped = ShapedText(font.hbFont, text, baseDir='R')
+            shaped = ShapedText(font.hbFont, text, baseDir='R',
+                                ltrFeatures=ltrFeatures,
+                                rtlFeatures=rtlFeatures)
             self._shapedCache = (shapedKey, shaped.copy())
 
         # fake bold and italic of each character
@@ -4008,6 +4098,7 @@ class PlaceholderText(TextBox2):
             flipHoriz=parent.flipHoriz,
             flipVert=parent.flipVert,
             languageStyle=parent.languageStyle,
+            fontFeatures=parent.fontFeatures,
             editable=False,
             overflow=parent.overflow,
             lineBreaking=parent._lineBreaking,
