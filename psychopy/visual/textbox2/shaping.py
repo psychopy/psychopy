@@ -263,6 +263,7 @@ class ShapedText:
         self.clusterStart = list(range(n))
         self.advances = [0.0] * n
         self.glyphs = [[] for _ in range(n)]
+        self._clusterEnds = None  # (see `clusterEnds`)
         for start, end in _paragraphs(text):
             # each run of characters at the same level
             runStart = start
@@ -290,6 +291,7 @@ class ShapedText:
         # those drawn together, with clusters in order along the run
         buf.cluster_level = hb.BufferClusterLevel.MONOTONE_CHARACTERS
         hb.shape(self.hbFont, buf, self.features)
+        self._clusterEnds = None  # (clusters change)
         # clear what was there (e.g. when shaped again, see `reshape`)
         for i in range(start, end):
             self.clusterStart[i] = i
@@ -336,13 +338,26 @@ class ShapedText:
                     self._shape(runStart, i)
                 runStart = i
 
+    @property
+    def clusterEnds(self):
+        """Index after the last character of the cluster each character is
+        in (`list[int]`), worked out once for the clusters as they are (the
+        characters of a cluster are together, from its first)."""
+        if self._clusterEnds is None:
+            n = len(self.text)
+            ends = [n] * n
+            clusterStart = self.clusterStart
+            end = n
+            for i in range(n - 1, -1, -1):
+                ends[i] = end
+                if clusterStart[i] == i:
+                    end = i
+            self._clusterEnds = ends
+        return self._clusterEnds
+
     def clusterEnd(self, i):
         """Index after the last character of the cluster character `i` is in."""
-        first = self.clusterStart[i]
-        end = first + 1
-        while end < len(self.text) and self.clusterStart[end] == first:
-            end += 1
-        return end
+        return self.clusterEnds[i]
 
     def visualOrder(self, start=0, end=None):
         """Get the order to draw the characters of a line in, left to right.

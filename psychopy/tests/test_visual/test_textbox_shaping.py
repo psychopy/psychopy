@@ -212,6 +212,20 @@ def test_reshape(hbFont):
     assert shaped.glyphs[2] == ShapedText(hbFont, TEH).glyphs[0]
 
 
+def test_clusterEnds_follow_reshape(hbFont):
+    # where clusters end is worked out once, and again when shaping again
+    # changes the clusters (here, lam and alef shaped apart aren't a ligature)
+    _requireGlyphs(hbFont, LAM + ALEF + BEH)
+    shaped = ShapedText(hbFont, BEH + LAM + ALEF + '\n' + BEH, baseDir='R')
+    assert shaped.clusterStart == [0, 1, 1, 3, 4]
+    assert shaped.clusterEnds == [1, 3, 3, 4, 5]
+    shaped.reshape(1, 2)
+    shaped.reshape(2, 3)
+    assert shaped.clusterStart == [0, 1, 2, 3, 4]
+    assert shaped.clusterEnds == [1, 2, 3, 4, 5]
+    assert [shaped.clusterEnd(i) for i in range(5)] == [1, 2, 3, 4, 5]
+
+
 @pytest.mark.parametrize('text', [
     BEH + FATHA + YEH + KASRA + TEH + SHADDA,
     LAM + ALEF + BEH + SHADDA + FATHA + TEH,

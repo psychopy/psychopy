@@ -1871,7 +1871,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # fake bold and italic of each character
         fakeItalic = [0.0] * n
         fakeBold = [0.0] * n
-        for i in range(n):
+        styled = not (boldItalics is None and italics is None and bolds is None)
+        for i in range(n if styled else 0):
             if boldItalics is not None and boldItalics[i]:
                 fakeItalic[i] = 0.1 * font.size
                 fakeBold[i] = 0.3 * font.size
@@ -1890,11 +1891,13 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         spacedWidths = [0.0] * n
 
         def measure(start, end):
+            advances = shaped.advances
             for i in range(start, end):
-                advance = shaped.advances[i]
+                advance = advances[i]
                 if advance:
-                    glyphWidths[i] = advance + fakeBold[i] / 2
-                    spacedWidths[i] = max(0, glyphWidths[i] + tracking)
+                    width = glyphWidths[i] = advance + fakeBold[i] / 2
+                    spaced = width + tracking
+                    spacedWidths[i] = spaced if spaced > 0 else 0
                 else:
                     glyphWidths[i] = spacedWidths[i] = 0.0
 
@@ -1948,7 +1951,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 penEnd = pen
                 for i in range(segStart, segEnd):
                     if i < seenEnd:
-                        inkEnd = max(inkEnd, penEnd + glyphWidths[i])
+                        charEnd = penEnd + glyphWidths[i]
+                        if charEnd > inkEnd:
+                            inkEnd = charEnd
                     penEnd = penEnd + spacedWidths[i]
                 if nSegs and inkEnd > lineMax:
                     break
@@ -1993,11 +1998,13 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             # there's no text, though there's an empty line after a '\n')
             if n:
                 _lineBottoms.append(baseline)
-            for i in range(start, end):
-                lineNs[i] = lineN
-            # where each cluster starts along the line (and the hyphen, if a
-            # word is broken at the end of the line, which is drawn at the end
-            # of the line as it's read: the left of a line read right to left)
+            lineNs[start:end] = [lineN] * (end - start)
+            # where each cluster starts along the line, left to right (and the
+            # hyphen, if a word is broken at the end of the line, which is
+            # drawn at the end of the line as it's read: the left of a line
+            # read right to left), and how far the line's text is seen to go:
+            # from the first to the last of its characters other than the
+            # spaces (and '\n') ending it
             rtl = start < n and shaped.baseLevels[start] % 2
             lineRtl.append(bool(rtl) if start < n else bool(
                 shaped.baseLevels[n - 1] % 2 if n else True))
@@ -2006,20 +2013,21 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             if broken and hyphen is not None and rtl:
                 hyphenX = pen
                 pen = pen + hyphenWidth
-            clusterX = {}
-            for first in shaped.visualClusters(start, end):
-                clusterX[first] = pen
+            seenEnd = start + len(text[start:end].rstrip())
+            inkLeft, inkRight = np.inf, -np.inf
+            firsts = shaped.visualClusters(start, end)
+            clusterX = []
+            for first in firsts:
+                clusterX.append(pen)
+                if first < seenEnd:
+                    if pen < inkLeft:
+                        inkLeft = pen
+                    charEnd = pen + glyphWidths[first]
+                    if charEnd > inkRight:
+                        inkRight = charEnd
                 pen = pen + spacedWidths[first]
             if broken and hyphen is not None and not rtl:
                 hyphenX = pen
-            # the line's text is seen to go from the first to the last of its
-            # characters other than the spaces (and '\n') ending it
-            seenEnd = start + len(text[start:end].rstrip())
-            inkLeft, inkRight = np.inf, -np.inf
-            for first, x in clusterX.items():
-                if first < seenEnd:
-                    inkLeft = min(inkLeft, x)
-                    inkRight = max(inkRight, x + glyphWidths[first])
             if hyphenX is not None:
                 inkLeft = min(inkLeft, hyphenX)
                 inkRight = max(inkRight, hyphenX + hyphenWidth)
@@ -2044,10 +2052,26 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             # Put beside the character after it instead, it goes before that
             # character, on the side that's read first (which is elsewhere
             # where the two are read in different directions).
-            for first, x in clusterX.items():
-                nInCluster = shaped.clusterEnd(first) - first
+            clusterEnds = shaped.clusterEnds
+            levels = shaped.levels
+            for first, x in zip(firsts, clusterX):
+                nInCluster = clusterEnds[first] - first
                 width = spacedWidths[first]
-                readRtl = shaped.levels[first] % 2
+                readRtl = levels[first] % 2
+                if nInCluster == 1:
+                    # (most clusters: the same as below, for one character,
+                    # before and after which the caret goes at its ends)
+                    before, after = ((width, 0.0) if readRtl
+                                     else (0.0, width))
+                    caretXDown[first] = x + shift + before
+                    if first == start:
+                        caretX[first] = x + shift + before
+                        caretLines[first] = lineN
+                    i = first + 1
+                    if i < end or (i == n and text[n - 1] != '\n'):
+                        caretX[i] = x + shift + after
+                        caretLines[i] = lineN
+                    continue
                 for k in range(nInCluster + 1):
                     i = first + k  # (index after k of the cluster's characters)
                     if readRtl:
@@ -2080,9 +2104,19 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             if end == n:
                 caretXDown[n] = readTo + shift if start < end else caretX[n]
             # where the glyphs of each character go
-            for first, x in clusterX.items():
+            allGlyphs = shaped.glyphs
+            for first, x in zip(firsts, clusterX):
                 x = x + shift
-                glyphs = shaped.glyphs[first]
+                glyphs = allGlyphs[first]
+                if len(glyphs) == 1 and clusterEnds[first] == first + 1:
+                    # (most clusters: one character drawn with one glyph, as
+                    # below)
+                    glyph = glyphs[0]
+                    mainChars.append(first)
+                    mainIndices.append(glyph.index)
+                    mainX.append(x + 0.0 + glyph.xOffset)
+                    mainY.append(baseline + glyph.yOffset)
+                    continue
                 color = colors[first] if colors is not None else None
                 # the character's own glyph is the one which moves the pen
                 # along (a letter, not dots or a mark drawn as a glyph of their
@@ -2110,7 +2144,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 # the other characters of the cluster (or one with no glyphs)
                 # show nothing, where the cluster starts
                 for i in range(first + (1 if glyphs else 0),
-                               shaped.clusterEnd(first)):
+                               clusterEnds[first]):
                     blankChars.append(i)
                     blankX.append(x)
                     blankY.append(baseline)
