@@ -6,6 +6,7 @@ import pytest
 import uharfbuzz as hb
 from bidi import algorithm as bidi
 
+from psychopy.visual.textbox2 import shaping
 from psychopy.visual.textbox2.shaping import (
     ShapedText, bidiLevels, reorderLine)
 
@@ -71,6 +72,49 @@ def test_bidiLevels_empty():
     assert bidiLevels('\n', baseDir='R') == ([1], [1])
 
 
+PLAIN_LTR = [
+    'Hello, world!',
+    'abc 12.5 def',
+    '(1+2) = 3 € and $12.50, -3%',
+    '  leading and trailing  ',
+    '12 34',  # (nothing strong, so read left to right)
+    'a\u200db',  # (zero width joiner, which rule X9 takes out)
+    '\u0301abc',  # (a mark with nothing before it)
+    'αβγ кириллица 漢字',
+    'abc\n\ndef\n',
+]
+
+
+@pytest.mark.parametrize('baseDir', [None, 'L'])
+@pytest.mark.parametrize('text', PLAIN_LTR)
+def test_bidiLevels_plain_ltr(text, baseDir):
+    # paragraphs read left to right with nothing in them which could be read
+    # right to left skip the algorithm, which would put everything at level 0
+    for para in text.split('\n'):
+        assert shaping._allAtLevelZero(para)
+        if para:
+            assert shaping._resolveLevels(para, 0) == [0] * len(para)
+    assert bidiLevels(text, baseDir=baseDir) == (
+        [0] * len(text), [0] * len(text))
+
+
+@pytest.mark.parametrize('para', [
+    'abc ' + HE_ALEF,
+    'abc ' + BEH,
+    'abc ١٢',  # (Arabic numbers)
+    'abc \u200f',  # (right-to-left mark)
+    'ab' + RLE + 'cd' + PDF,
+    'ab\u202acd\u202c',  # (left-to-right embedding, at level 2)
+])
+def test_bidiLevels_not_plain_ltr(para):
+    # anything which could put a character at another level goes through the
+    # algorithm
+    assert not shaping._allAtLevelZero(para)
+    assert bidiLevels(para, baseDir='L')[0] == shaping._resolveLevels(para, 0)
+    # (isolates too, though python-bidi's algorithm doesn't take them)
+    assert not shaping._allAtLevelZero('ab\u2067cd\u2069')
+
+
 # --- reordering lines --------------------------------------------------------
 
 @pytest.mark.parametrize('text, baseDir', [
@@ -81,6 +125,11 @@ def test_bidiLevels_empty():
     ('abc ' + HE_ALEF + HE_BET + ' 123 ' + HE_GIMEL + ' def', 'R'),
     (BEH + YEH + TEH + ' 12 ' + LAM + ALEF + '  ', 'R'),
     ('ab ' + HE_ALEF + HE_BET + '  ', 'L'),
+    # (lines all at the paragraph level)
+    (HE_ALEF + HE_BET + ' ' + HE_GIMEL + '  ', 'R'),
+    (BEH + YEH + TEH + ' ' + LAM + ALEF, 'R'),
+    ('abc def  ', 'L'),
+    ('abc def', None),
 ])
 def test_reorderLine_matches_get_display(text, baseDir):
     # a whole line is drawn in the order python-bidi gives (for text with no

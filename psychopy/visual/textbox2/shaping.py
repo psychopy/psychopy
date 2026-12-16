@@ -53,6 +53,14 @@ _L1_TRAILING = {
 }
 _L1_SEPARATORS = {'S', 'B'}
 
+# bidi classes which can put a character of a paragraph read left to right
+# at a level other than 0: those read right to left (and Arabic numbers), and
+# explicit embeddings, overrides and isolates (see `_allAtLevelZero`)
+_NOT_PLAIN_LTR = frozenset({
+    'R', 'AL', 'AN',
+    'LRE', 'RLE', 'LRO', 'RLO', 'PDF', 'LRI', 'RLI', 'FSI', 'PDI',
+})
+
 ShapedGlyph = namedtuple('ShapedGlyph', ['index', 'xAdvance', 'xOffset', 'yOffset'])
 ShapedGlyph.__doc__ = """A glyph given by shaping text, in pixels.
 
@@ -118,33 +126,52 @@ def bidiLevels(text, baseDir=None):
         baseLevels[start:end] = [base] * (end - start)
         if end < len(text):
             levels[end] = baseLevels[end] = base  # (the '\n')
-        if not para:
-            continue
-        # python-bidi's steps, as `get_display` takes them, up to reordering
-        storage = _bidi.get_empty_storage()
-        storage['base_level'] = base
-        storage['base_dir'] = ('L', 'R')[base]
-        _bidi.get_embedding_levels(para, storage, False, False)
-        # (X9 takes characters out, so which they are is noted first)
-        for i, char in enumerate(storage['chars']):
-            char['index'] = i
-        _bidi.explicit_embed_and_overrides(storage, False)
-        _bidi.resolve_weak_types(storage, False)
-        _bidi.resolve_neutral_types(storage, False)
-        _bidi.resolve_implicit_levels(storage, False)
-        resolved = [None] * len(para)
-        for char in storage['chars']:
-            resolved[char['index']] = char['level']
-        # characters taken out take the level of those before them
-        last = next((lvl for lvl in resolved if lvl is not None), base)
-        for i, lvl in enumerate(resolved):
-            if lvl is None:
-                resolved[i] = last
-            else:
-                last = lvl
-        levels[start:end] = resolved
+        if not para or (base == 0 and _allAtLevelZero(para)):
+            continue  # (levels are 0 already)
+        levels[start:end] = _resolveLevels(para, base)
 
     return levels, baseLevels
+
+
+def _allAtLevelZero(para):
+    """Whether every character of a paragraph read left to right is at level
+    0, without going through the algorithm: when none is read right to left
+    (nor is an Arabic number), and there are no explicit embeddings,
+    overrides or isolates, everything is left to right (numbers and neutrals
+    by rules W7 and N1, N2: there's only left-to-right text around them)."""
+    bidirectional = unicodedata.bidirectional
+    return not any(bidirectional(char) in _NOT_PLAIN_LTR
+                   for char in set(para))
+
+
+def _resolveLevels(para, base):
+    """Level of each character of a paragraph (with no '\\n') at a base
+    level (0 or 1), by the Unicode Bidirectional Algorithm, up to rule I2
+    (see `bidiLevels`)."""
+    # python-bidi's steps, as `get_display` takes them, up to reordering
+    storage = _bidi.get_empty_storage()
+    storage['base_level'] = base
+    storage['base_dir'] = ('L', 'R')[base]
+    _bidi.get_embedding_levels(para, storage, False, False)
+    # (X9 takes characters out, so which they are is noted first)
+    for i, char in enumerate(storage['chars']):
+        char['index'] = i
+    _bidi.explicit_embed_and_overrides(storage, False)
+    _bidi.resolve_weak_types(storage, False)
+    _bidi.resolve_neutral_types(storage, False)
+    _bidi.resolve_implicit_levels(storage, False)
+    resolved = [None] * len(para)
+    for char in storage['chars']:
+        resolved[char['index']] = char['level']
+    # characters taken out take the level of those before them
+    last = next((lvl for lvl in resolved if lvl is not None), base)
+    for i, lvl in enumerate(resolved):
+        if lvl is None:
+            resolved[i] = last
+        else:
+            last = lvl
+
+    return resolved
 
 
 def reorderLine(text, levels, baseLevel, start=0, end=None):
@@ -171,6 +198,12 @@ def reorderLine(text, levels, baseLevel, start=0, end=None):
     if end is None:
         end = len(text)
     lineLevels = list(levels[start:end])
+    if lineLevels and min(lineLevels) == baseLevel == max(lineLevels):
+        # (all at the paragraph level, which rule L1 doesn't change, so only
+        # a line read right to left is reversed, by rule L2)
+        if baseLevel % 2:
+            return list(range(end - 1, start - 1, -1))
+        return list(range(start, end))
     # L1: separators, and white space (and isolates) before them or at the
     # end of the line, are at the paragraph level
     trailing = True  # (the end of the line is like a separator)
