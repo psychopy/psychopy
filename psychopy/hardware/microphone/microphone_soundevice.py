@@ -20,7 +20,8 @@ from psychopy import logging as logging
 from psychopy.hardware.exceptions import DeviceNotConnectedError
 from psychopy.localization import _translate
 from psychopy.hardware import BaseResponseDevice
-from psychopy.sound.audiodevice import AudioDeviceInfo, getSoundDeviceHostAPI
+from psychopy.sound.audiodevice import AudioDeviceInfo, getSoundDeviceHostAPI, \
+    rankDevicesByHostAPI
 from psychopy.sound.exceptions import AudioInvalidCaptureDeviceError, AudioInvalidDeviceError, \
     AudioStreamError
 from psychopy.tools import systemtools as st
@@ -944,13 +945,8 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
 
         # On Linux, PortAudio's PulseAudio host API comes last, so isn't
         # chosen by default: its timestamps put blocks several ms out (see
-        # `_warnAboutTiming`), where ALSA's put them within 0.04 ms, those of
-        # devices which go through the sound server ('default', 'pipewire')
-        # included (measured with PipeWire).
-        if sys.platform.startswith('linux'):
-            devices.sort(key=lambda dev: dev['HostAudioAPIName'] == 'PulseAudio')
-
-        return devices
+        # `_warnAboutTiming`)
+        return rankDevicesByHostAPI(devices)
 
     def findBestDevice(self, index, sampleRateHz, channels):
         """

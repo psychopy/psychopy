@@ -13,7 +13,8 @@ from psychopy.localization import _translate
 from psychopy.preferences import prefs
 from psychopy import logging
 from psychopy.tools import systemtools
-from psychopy.sound.audiodevice import getSoundDeviceHostAPI
+from psychopy.sound.audiodevice import getSoundDeviceHostAPI, isLastResortHostAPI, \
+    rankDevicesByHostAPI
 
 
 class SoundDeviceSpeakerDevice(BaseSpeakerDevice):
@@ -105,7 +106,14 @@ class SoundDeviceSpeakerDevice(BaseSpeakerDevice):
 
         hostAPI = getSoundDeviceHostAPI()
         if hostAPI is None:
-            return sd.query_devices(kind='output')['name']
+            default = sd.query_devices(kind='output')
+            # on Linux, PortAudio's PulseAudio host API is a last resort, so use another host API's
+            # default (ALSA's) if there is one
+            if isLastResortHostAPI(sd.query_hostapis(default['hostapi'])['name']):
+                for api in sd.query_hostapis():
+                    if not isLastResortHostAPI(api['name']) and api['default_output_device'] >= 0:
+                        return sd.query_devices(api['default_output_device'])['name']
+            return default['name']
         # use the host API's own default, as the overall default may be from another host API
         # (MME, on Windows, which also cuts names short so they don't match the full name)
         index = sd.query_hostapis(hostAPI)['default_output_device']
@@ -280,7 +288,9 @@ class SoundDeviceSpeakerDevice(BaseSpeakerDevice):
             }
             devices.append(devDict)
 
-        return devices
+        # on Linux, PortAudio's PulseAudio host API comes last, so that a name another host API
+        # also lists means that one's device (see `isLastResortHostAPI`)
+        return rankDevicesByHostAPI(devices)
 
     @staticmethod
     def isAvailable():
