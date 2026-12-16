@@ -1962,9 +1962,12 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         if not n or text[-1] == '\n':
             lines.append((n, n, False))
 
-        # place the characters of each line, left to right
-        charVertices = [0.0] * (n * 8)
-        charTexcoords = [0.0] * (n * 8)
+        # place the characters of each line, left to right: where each
+        # character's main glyph goes, by glyph index (`mainChars` etc.), and
+        # where each character showing nothing goes (`blankChars` etc.), which
+        # their quads are made from once all lines are placed
+        mainChars, mainIndices, mainX, mainY = [], [], [], []
+        blankChars, blankX, blankY = [], [], []
         lineNs = [0] * n
         customColors = []
         if colors is not None:
@@ -2076,7 +2079,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 caretX[start] = readFrom + shift
             if end == n:
                 caretXDown[n] = readTo + shift if start < end else caretX[n]
-            # quads of each character
+            # where the glyphs of each character go
             for first, x in clusterX.items():
                 x = x + shift
                 glyphs = shaped.glyphs[first]
@@ -2088,7 +2091,6 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                            key=lambda k: glyphs[k].xAdvance, default=0)
                 local = 0.0
                 for k, shapedGlyph in enumerate(glyphs):
-                    glyph = font.glyphByIndex(shapedGlyph.index)
                     gx = x + local + shapedGlyph.xOffset
                     gy = baseline + shapedGlyph.yOffset
                     local += shapedGlyph.xAdvance
@@ -2097,34 +2099,62 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                         self._renderChars.append({
                             "line": lineN,
                             "current": (gx, gy),
-                            "glyph": glyph,
+                            "glyph": font.glyphByIndex(shapedGlyph.index),
                             "color": color,
                         })
                         continue
-                    ul, vl, ur, vr = glyph.texcoords
-                    halfWidth = glyph.size[0] * alphaCorrection / 2
-                    yTop = gy + glyph.offset[1]
-                    yBot = yTop - glyph.size[1]
-                    xMid = gx + glyph.offset[0] + halfWidth + fakeBold[first] / 2
-                    xBotL = xMid - halfWidth - fakeItalic[first] - fakeBold[first] / 2
-                    xBotR = xMid + halfWidth - fakeItalic[first] + fakeBold[first] / 2
-                    xTopL = xMid - halfWidth - fakeBold[first] / 2
-                    xTopR = xMid + halfWidth + fakeBold[first] / 2
-                    charVertices[first * 8:first * 8 + 8] = (
-                        xTopL, yTop, xBotL, yBot, xBotR, yBot, xTopR, yTop)
-                    charTexcoords[first * 8:first * 8 + 8] = (
-                        ul, vl, ul, vr, ur, vr, ur, vl)
+                    mainChars.append(first)
+                    mainIndices.append(shapedGlyph.index)
+                    mainX.append(gx)
+                    mainY.append(gy)
                 # the other characters of the cluster (or one with no glyphs)
                 # show nothing, where the cluster starts
-                yTop = baseline + dot.offset[1]
-                yBot = yTop - dot.size[1]
                 for i in range(first + (1 if glyphs else 0),
                                shaped.clusterEnd(first)):
-                    charVertices[i * 8:i * 8 + 8] = (
-                        x, yTop, x, yBot, x, yBot, x, yTop)
-                    charTexcoords[i * 8:i * 8 + 8] = dotTexcoords
+                    blankChars.append(i)
+                    blankX.append(x)
+                    blankY.append(baseline)
         # (where the text ends, if there are no lines)
         penY = baseline
+
+        # quads of each character (corners x, y of each, flattened) and their
+        # texture coordinates, made for all characters at once
+        charVertices = np.zeros((n, 8))
+        charTexcoords = np.zeros((n, 8))
+        if mainChars:
+            # values of each glyph used (a few, however long the text is)
+            indices, which = np.unique(mainIndices, return_inverse=True)
+            glyphValues = np.empty((len(indices), 4))
+            glyphTexcoords = np.empty((len(indices), 8))
+            for k, index in enumerate(indices):
+                glyph = font.glyphByIndex(int(index))
+                ul, vl, ur, vr = glyph.texcoords
+                glyphValues[k] = (glyph.offset[0], glyph.offset[1],
+                                  glyph.size[1],
+                                  glyph.size[0] * alphaCorrection / 2)
+                glyphTexcoords[k] = (ul, vl, ul, vr, ur, vr, ur, vl)
+            offsetX, offsetY, height, halfWidth = glyphValues[which].T
+            chars = np.array(mainChars)
+            bold = np.array(fakeBold)[chars]
+            italic = np.array(fakeItalic)[chars]
+            yTop = np.array(mainY) + offsetY
+            yBot = yTop - height
+            xMid = np.array(mainX) + offsetX + halfWidth + bold / 2
+            charVertices[chars] = np.column_stack((
+                xMid - halfWidth - bold / 2, yTop,  # top left
+                xMid - halfWidth - italic - bold / 2, yBot,  # bottom left
+                xMid + halfWidth - italic + bold / 2, yBot,  # bottom right
+                xMid + halfWidth + bold / 2, yTop,  # top right
+            ))
+            charTexcoords[chars] = glyphTexcoords[which]
+        if blankChars:
+            # (a quad with no width, at the height of a '·', see above)
+            x = np.array(blankX)
+            yTop = np.array(blankY) + dot.offset[1]
+            yBot = yTop - dot.size[1]
+            charVertices[blankChars] = np.column_stack(
+                (x, yTop, x, yBot, x, yBot, x, yTop))
+            charTexcoords[blankChars] = dotTexcoords
 
         # (for moving the caret along lines, see `_moveCaretAcross`)
         self._charRtl = [bool(level % 2) for level in shaped.levels]
@@ -2152,10 +2182,11 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         nChars : int
             Number of characters in the text (each has a quad, before any
             render-only characters, see `_renderChars`).
-        charVertices : list[float]
-            Corners of each character's quad (x, y of each, flattened), in
-            pix from the top left of the text, y up.
-        charTexcoords : list[float]
+        charVertices : list[float] or np.ndarray
+            Corners of each character's quad (x, y of each, flattened, or as
+            a row of 8 values for each character), in pix from the top left
+            of the text, y up.
+        charTexcoords : list[float] or np.ndarray
             Texture coordinates of each corner (likewise).
         lineNs : list[int]
             Line each character is on.
