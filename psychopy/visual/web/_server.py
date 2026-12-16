@@ -5,7 +5,7 @@
 # Copyright (C) 2002-2018 Jonathan Peirce (C) 2019-2025 Open Science Tools Ltd.
 # Distributed under the terms of the GNU General Public License (GPL).
 
-"""Web browser server process for `WebBrowserStim`.
+"""Web browser server process for `WebPageStim`.
 
 Started by the stimulus (see `_host`) as a script, so it doesn't import
 PsychoPy (which is slow and opens things a helper process shouldn't). It

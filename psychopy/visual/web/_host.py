@@ -7,7 +7,7 @@
 
 """Starting and talking to the web browser server process.
 
-One server runs the pages of all the `WebBrowserStim`s in a process. It is
+One server runs the pages of all the `WebPageStim`s in a process. It is
 started when the first is made (or by `psychopy.visual.web.preload`) and kept
 until the process exits, as starting it takes a moment.
 """

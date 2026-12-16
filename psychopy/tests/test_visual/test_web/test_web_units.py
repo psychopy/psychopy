@@ -158,7 +158,7 @@ def test_packUnpack():
 
 def test_permissionFeaturesExist():
     """Features permissions are given for are named as Qt names them, with
-    permissions `WebBrowserStim` knows."""
+    permissions `WebPageStim` knows."""
     for needs in _protocol.PERMISSION_FEATURES.values():
         assert needs <= set(_protocol.PERMISSIONS)
     QtWebEngineCore = pytest.importorskip('PyQt6.QtWebEngineCore')
@@ -416,7 +416,7 @@ def site(tmp_path):
 
 
 def test_resolveSourceTypes(site):
-    from psychopy.visual.web.webbrowserstim import _resolveSource
+    from psychopy.visual.web.webpagestim import _resolveSource
     folder, _ = site
     indexUrl = (folder / 'index.html').resolve().as_uri()
     assert _resolveSource('https://example.org/', 'url') == (
@@ -432,7 +432,7 @@ def test_resolveSourceTypes(site):
 
 
 def test_resolveSourceAuto(site):
-    from psychopy.visual.web.webbrowserstim import _resolveSource
+    from psychopy.visual.web.webpagestim import _resolveSource
     folder, _ = site
     index = folder / 'index.html'
     assert _resolveSource(folder) == ('url', index.resolve().as_uri())
@@ -448,7 +448,7 @@ def test_resolveSourceAuto(site):
 
 
 def test_resolveSourceErrors(site, tmp_path):
-    from psychopy.visual.web.webbrowserstim import _resolveSource
+    from psychopy.visual.web.webpagestim import _resolveSource
     folder, empty = site
     for sourceType in ('auto', 'folder'):
         with pytest.raises(FileNotFoundError, match='index.html'):

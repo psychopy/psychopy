@@ -90,6 +90,7 @@ class TestStyle:
         for pattern, repl in TestStyle.keywords.items():
             # replace any keywords which are an entire word
             phrase = re.sub(pattern=(
+                "(?:"
                 f"(?<= )({pattern})(?= )"  # space before and after
                 f"|(?<= )({pattern})$"  # space before and line end after
                 f"|(?<= )({pattern})(?=[^\\w\\s]+)"  # space before and punctuation after
@@ -97,6 +98,8 @@ class TestStyle:
                 f"|^({pattern})(?= )"  # line start before and space after
                 f"|^({pattern})(?=[^\\w\\s]+)"  # line start before and punctuation after
                 f"|^({pattern})$"  # line start before and line end after
+                ")"
+                r"(?=(?:[^`]*`[^`]*`)*[^`]*$)"  # even number of backticks after, i.e. not `quoted`
             ), string=phrase, repl=repl)
 
         return phrase
