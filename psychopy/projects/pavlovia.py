@@ -366,7 +366,7 @@ class PavloviaSession:
         except gitlab.exceptions.GitlabCreateError as e:
             if 'has already been taken' in str(e.error_message):
                 # If name is taken, get instead of create
-                gitlabProj = self.gitlab.projects.get(f"{self.username}/{name}")
+                gitlabProj = self.gitlab.projects.get(f"{namespace or self.username}/{name}")
             else:
                 # Otherwise, raise original error
                 raise e
@@ -490,10 +490,15 @@ class PavloviaSession:
         # make sure token is in date
         self.doRefreshToken()
         
-        spaces = self.gitlab.namespaces.list(search=namespace)
-        # might be more than one, with
+        searchTerm = namespace.rsplit("/", 1)[-1]
+        spaces = self.gitlab.namespaces.list(search=searchTerm)
+        # Prefer exact full_path match first so nested namespaces don't match
+        # a different group with the same leaf path
         for thisSpace in spaces:
-            if thisSpace.path == namespace:
+            if getattr(thisSpace, "full_path", None) == namespace:
+                return thisSpace
+        for thisSpace in spaces:
+            if getattr(thisSpace, "full_path", None) is None and thisSpace.path == namespace:
                 return thisSpace
     
     def doRefreshToken(self, refreshToken=None):
@@ -1215,12 +1220,7 @@ class PavloviaProject(dict):
             self._newRemote = False
         elif localFiles:
             # get project name
-            if "/" in self.stringId:
-                _, projectName = self.stringId.split("/", maxsplit=1)
-            else:
-                projectName = self.stringId
-            # remove extra / from project name
-            projectName = projectName.replace("/", "")
+            projectName = self.stringId.rsplit("/", maxsplit=1)[-1]
             # ask user if they want to clone to a subfolder
             msg = _translate(
                     "Folder '{localRoot}' is not empty, use '{localRoot}/{projectName}' instead?"
@@ -1234,7 +1234,7 @@ class PavloviaProject(dict):
                 # if yes, update local root
                 self.localRoot = pathlib.Path(self.localRoot) / projectName
                 # try again
-                self.newRepo(infoStream=infoStream)
+                repo = self.newRepo(infoStream=infoStream)
             elif resp == wx.ID_CANCEL:
                 # if they cancelled, stop
                 infoStream.write(
@@ -1564,17 +1564,22 @@ def getNameWithNamespace(p):
                             universal_newlines=True)  # newlines forces stdout to unicode
     stdout, stderr = proc.communicate()
     # Find a gitlab url in the response
-    url = re.match(r"https:\/\/gitlab\.pavlovia\.org\/\w*\/\w*\.git", stdout)
-    if url:
-        # Get contents of url from response
-        url = url.string[url.pos:url.endpos]
-        # Get namespace/name string from url
-        path = url
-        path = re.sub(r"\.git[.\n]*", "", path)
-        path = re.sub(r"[.\n]*https:\/\/gitlab\.pavlovia\.org\/", "", path)
-        return path
+    url = stdout.strip()
+    path = None
+    if "://" in url:
+        parsed = urlparse(url)
+        if parsed.hostname == "gitlab.pavlovia.org":
+            path = parsed.path
     else:
-        return None
+        match = re.match(r'^(?P<user>[^@]+)@(?P<host>[^:]+):(?P<path>.+)$', url)
+        if match and match.group("host") == "gitlab.pavlovia.org":
+            path = match.group("path")
+    if path:
+        path = path.lstrip("/:").rstrip("/").removesuffix(".git").rstrip("/")
+        parts = path.split("/")
+        if len(parts) >= 2 and all(parts):
+            return path
+    return None
 
 
 def getProject(filename):
@@ -1597,14 +1602,16 @@ def getProject(filename):
     # If already found, return
     if (knownProjects is not None) and (path in knownProjects) and ('idNumber' in knownProjects[path]):
         # Make sure we are logged in
-        nameSpace, projectName = path.split("/", maxsplit=1)
-        # remove extra slashes from project name
-        projectName = projectName.replace("/", "")
+        cleanPath = path.removesuffix(".git")
+        nameSpace, projectName = cleanPath.rsplit("/", maxsplit=1)
+        rootNameSpace = nameSpace.split("/", 1)[0]
         # Try to log in if not logged in
-        if projectName in knownProjects and not session.user:
+        if not session.user:
             if nameSpace in knownUsers:
                 # Log in if user is known
                 login(nameSpace, rememberMe=True)
+            elif rootNameSpace in knownUsers:
+                login(rootNameSpace, rememberMe=True)
             else:
                 # Check whether project repo is found in any of the known users accounts
                 for user in knownUsers:
@@ -1653,11 +1660,12 @@ def getProject(filename):
                     if namespaceName and namespaceName[0] in ['/', ':']:
                         namespaceName = namespaceName[1:]
                     # Remove .git
-                    namespaceName = namespaceName.replace(".git", "")
+                    namespaceName = namespaceName.rstrip("/").removesuffix(".git")
+                    if "/" not in namespaceName:
+                        continue
                     # Split to get namespace
-                    nameSpace, projectName = namespaceName.split("/", maxsplit=1)
-                    # remove extra slashes from project name
-                    projectName = projectName.replace("/", "")
+                    nameSpace, projectName = namespaceName.rsplit("/", maxsplit=1)
+                    rootNameSpace = nameSpace.split("/", 1)[0]
                     # Get current session
                     pavSession = getCurrentSession()
                     # Try to log in if not logged in
@@ -1665,6 +1673,8 @@ def getProject(filename):
                         if nameSpace in knownUsers:
                             # Log in if user is known
                             login(nameSpace, rememberMe=True)
+                        elif rootNameSpace in knownUsers:
+                            login(rootNameSpace, rememberMe=True)
                         else:
                             # Check whether project repo is found in any of the known users accounts
                             for user in knownUsers:
