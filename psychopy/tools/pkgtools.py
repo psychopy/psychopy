@@ -428,6 +428,7 @@ def _uninstallUserPackage(package):
     cmd = "python psychopy.tools.pkgtools._uninstallUserPackage(package)"
 
     userPackagePath = getUserPackagesPath()
+    resolvedUserPackagePath = Path(userPackagePath).resolve()
 
     msg = 'Attempting to uninstall user package `{}` from `{}`.'.format(
         package, userPackagePath)
@@ -454,14 +455,19 @@ def _uninstallUserPackage(package):
         # skip pycache
         if absPath.parent.stem == "__pycache__":
             continue
-        # delete folder if empty
-        if absPath.parent.is_dir() and not [f for f in absPath.parent.glob("*")]:
-            # delete file
+        # delete folder if empty (never remove the user packages root itself)
+        if (
+            absPath.parent.is_dir()
+            and absPath.parent.resolve() != resolvedUserPackagePath
+            and not [f for f in absPath.parent.glob("*")]
+        ):
             try:
-                absPath.parent.unlink()
-            except PermissionError as err:
+                absPath.parent.rmdir()
+            except OSError as err:
                 stdout += _translate(
-                    "Could not remove {absPath}, reason: {err}".format(absPath=absPath, err=err)
+                    "Could not remove {absPath}, reason: {err}".format(
+                        absPath=absPath.parent, err=err
+                    )
                 )
 
     # log success
@@ -525,7 +531,8 @@ def uninstallPackage(package):
     sys.stderr.write(stderr)
 
     # if any error, return code should be False
-    retcode = bool(stderr)
+    procOk = getattr(output, 'returncode', 0) in (0, None)
+    retcode = procOk and not bool(stderr)
 
     # Return the return code and a dict of information from the console
     return retcode, {"cmd": cmd, "stdout": stdout, "stderr": stderr}
