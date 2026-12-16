@@ -496,8 +496,8 @@ def generalizedPerspectiveProjection(posBottomLeft,
         right.item(), 
         bottom.item(), 
         top.item(), 
-        nearClip.item(), 
-        farClip.item(), 
+        np.asarray(nearClip).item(),
+        np.asarray(farClip).item(),
         dtype=dtype)
 
     # view matrix to return, first compute the rotation component
