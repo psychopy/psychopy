@@ -1990,12 +1990,13 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 if color is not None]
         _lineBottoms = []
         _lineWidths = []
-        # where the caret goes at each index, and the line it's on, and where
-        # it goes if it's put beside the character after it instead (see
-        # `Caret.upstream`)
-        caretX = [0.0] * (n + 1)
-        caretXDown = [0.0] * (n + 1)
-        caretLines = [0] * (n + 1)
+        # where each cluster starts along its line, as it's drawn (by the
+        # index of its first character), and the start and end of each line,
+        # its number and its ends as it's read, for where the caret goes (see
+        # below)
+        clusterFirsts = []
+        clusterLefts = []
+        lineEnds = []
         # whether each line's paragraph is read right to left
         lineRtl = []
         baseline = -font.ascender
@@ -2052,68 +2053,18 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     "current": (hyphenX + shift, baseline),
                     "glyph": hyphen,
                 })
-            # the caret goes just after the character before it, on the side
-            # that's read last (its left if it's read right to left), so it's
-            # beside what's just been typed, even where text read left to
-            # right meets text read right to left; at the start of a line, it
-            # goes at the end of the line it's read from (see below).
-            # The characters of a cluster (e.g. lam-alef) share its width.
-            # Put beside the character after it instead, it goes before that
-            # character, on the side that's read first (which is elsewhere
-            # where the two are read in different directions).
-            clusterEnds = shaped.clusterEnds
-            levels = shaped.levels
-            for first, x in zip(firsts, clusterX):
-                nInCluster = clusterEnds[first] - first
-                width = spacedWidths[first]
-                readRtl = levels[first] % 2
-                if nInCluster == 1:
-                    # (most clusters: the same as below, for one character,
-                    # before and after which the caret goes at its ends)
-                    before, after = ((width, 0.0) if readRtl
-                                     else (0.0, width))
-                    caretXDown[first] = x + shift + before
-                    if first == start:
-                        caretX[first] = x + shift + before
-                        caretLines[first] = lineN
-                    i = first + 1
-                    if i < end or (i == n and text[n - 1] != '\n'):
-                        caretX[i] = x + shift + after
-                        caretLines[i] = lineN
-                    continue
-                for k in range(nInCluster + 1):
-                    i = first + k  # (index after k of the cluster's characters)
-                    if readRtl:
-                        offset = width * (nInCluster - k) / nInCluster
-                    else:
-                        offset = width * k / nInCluster
-                    if k < nInCluster:
-                        caretXDown[i] = x + shift + offset
-                    if k == 0:
-                        if i != start:
-                            continue  # (it's after the character before)
-                    elif not (i < end or (i == n and text[n - 1] != '\n')):
-                        continue  # (it's at the start of the next line)
-                    caretX[i] = x + shift + offset
-                    caretLines[i] = lineN
-            # (or at the start of an empty line, if the text ends with one)
-            if start == end == n:
-                caretX[n] = 0.0
-                caretLines[n] = lineN
-            # the ends of the line as it's read (its right then its left if
-            # it's read right to left), which may not be beside its first and
-            # last characters (e.g. a line read right to left starting with a
-            # word read left to right): the caret goes at the start at the
-            # start of the line, and, put beside what's after it, at the end
-            # after the end of the text, as there's nothing there
+            # (for the caret, see below: where the line's clusters start, and
+            # the ends of the line as it's read, its right then its left if
+            # it's read right to left)
+            clusterFirsts.extend(firsts)
+            clusterLefts.append(np.add(clusterX, shift))
             right = pen if hyphenX is None else max(pen, hyphenX + hyphenWidth)
             readFrom, readTo = (right, 0.0) if rtl else (0.0, right)
-            if start < end:
-                caretX[start] = readFrom + shift
-            if end == n:
-                caretXDown[n] = readTo + shift if start < end else caretX[n]
+            lineEnds.append(
+                (start, end, lineN, readFrom + shift, readTo + shift))
             # where the glyphs of each character go
             allGlyphs = shaped.glyphs
+            clusterEnds = shaped.clusterEnds
             for first, x in zip(firsts, clusterX):
                 x = x + shift
                 glyphs = allGlyphs[first]
@@ -2159,6 +2110,59 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                     blankY.append(baseline)
         # (where the text ends, if there are no lines)
         penY = baseline
+
+        # where the caret goes at each index, and the line it's on, and where
+        # it goes if it's put beside the character after it instead (see
+        # `Caret.upstream`): just after the character before it, on the side
+        # that's read last (its left if it's read right to left), so it's
+        # beside what's just been typed, even where text read left to right
+        # meets text read right to left, or, put beside the character after
+        # it, before that character, on the side that's read first (which is
+        # elsewhere where the two are read in different directions). The
+        # characters of a cluster (e.g. lam-alef) share its width.
+        caretX = np.zeros(n + 1)
+        caretXDown = np.zeros(n + 1)
+        caretLines = np.zeros(n + 1, dtype=int)
+        if n:
+            # the left of each character's cluster, how many characters it
+            # has and how wide it is, and whether it's read right to left
+            firstOf = np.asarray(shaped.clusterStart)
+            lefts = np.zeros(n)
+            lefts[clusterFirsts] = np.concatenate(clusterLefts)
+            lefts = lefts[firstOf]
+            nInCluster = np.asarray(shaped.clusterEnds) - firstOf
+            widths = np.asarray(spacedWidths, dtype=float)[firstOf]
+            readRtl = (np.asarray(shaped.levels) % 2).astype(bool)[firstOf]
+
+            def after(k):
+                """Where the caret goes after `k` of the characters of each
+                character's cluster."""
+                return lefts + np.where(
+                    readRtl, widths * (nInCluster - k) / nInCluster,
+                    widths * k / nInCluster)
+
+            # (by the character before it, which is k = i - first of its
+            # cluster, or after it, k + 1, on its line)
+            k = np.arange(n) - firstOf
+            caretXDown[:n] = after(k)
+            caretX[1:] = after(k + 1)
+            caretLines[1:] = lineNs
+        # except at the start of a line, where the caret goes at the end of
+        # the line it's read from (beside its first character as it's read,
+        # which may not be its first character as it's drawn, e.g. a line
+        # read right to left starting with a word read left to right), or at
+        # the start of an empty line, if the text ends with one, and, put
+        # beside what's after it, at the end of the line after the end of
+        # the text (as there's nothing there)
+        for start, end, lineN, readFrom, readTo in lineEnds:
+            if start < end:
+                caretX[start] = readFrom
+                caretLines[start] = lineN
+            if start == end == n:
+                caretX[n] = 0.0
+                caretLines[n] = lineN
+            if end == n:
+                caretXDown[n] = readTo if start < end else caretX[n]
 
         # quads of each character (corners x, y of each, flattened) and their
         # texture coordinates, made for all characters at once
