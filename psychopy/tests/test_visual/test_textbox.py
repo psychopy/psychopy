@@ -1727,6 +1727,17 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         assert quads[0, :, 0].min() > quads[two, :, 0].max()
         assert quads[len(text) - 1, :, 0].max() < quads[one, :, 0].min()
 
+    def test_rtl_isolate(self):
+        # text in an isolate (here left to right, LRI ... PDI) is laid out
+        # (python-bidi's algorithm doesn't take isolates), in its direction,
+        # where the isolate is
+        text = "عندك ⁦ab cd⁩ جملة"
+        quads = self._layOutArabic(text)
+        a, d = text.index('a'), text.index('d')
+        assert quads[a, :, 0].max() <= quads[d, :, 0].min() + 0.01
+        assert quads[0, :, 0].min() > quads[d, :, 0].max()
+        assert quads[len(text) - 1, :, 0].max() < quads[a, :, 0].min()
+
     def test_rtl_styling(self):
         # markup is read in the order the text is typed in
         text = "**كتب** الولد [color=red]رسالة[/color]"

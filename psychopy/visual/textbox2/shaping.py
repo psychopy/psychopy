@@ -61,6 +61,14 @@ _NOT_PLAIN_LTR = frozenset({
     'LRE', 'RLE', 'LRO', 'RLO', 'PDF', 'LRI', 'RLI', 'FSI', 'PDI',
 })
 
+# bidi classes of the characters which start an isolate
+_ISOLATE_INITIATORS = frozenset({'LRI', 'RLI', 'FSI'})
+# the only characters which start or end one (LRI, RLI, FSI and PDI)
+_ISOLATE_CHARS = '\u2066\u2067\u2068\u2069'
+# a neutral character (bidi class ON) which isolate characters are resolved as
+# (see `_resolveLevels`)
+_NEUTRAL = '\ufffc'
+
 ShapedGlyph = namedtuple('ShapedGlyph', ['index', 'xAdvance', 'xOffset', 'yOffset'])
 ShapedGlyph.__doc__ = """A glyph given by shaping text, in pixels.
 
@@ -90,8 +98,34 @@ def _baseLevel(baseDir, text=''):
     """Paragraph level for a direction ('L', 'R' or None to find it from the
     first strongly directional character of `text`, as rule P2 does)."""
     if baseDir is None:
-        return _bidi.get_base_level(text)
+        return _firstStrongLevel(text)
     return _bidi.PARAGRAPH_LEVELS[baseDir.upper()]
+
+
+def _firstStrongLevel(text, start=0, inIsolate=False):
+    """1 if the first strongly directional character of `text` from `start`
+    is read right to left, else 0 (rules P2 and P3): characters inside
+    isolates are skipped, and, `inIsolate` (as for the text of an FSI), a PDI
+    closing the isolate the search started in ends it."""
+    bidirectional = unicodedata.bidirectional
+    depth = 0  # (isolates the search is in)
+    for i in range(start, len(text)):
+        bidiClass = bidirectional(text[i])
+        if bidiClass in _ISOLATE_INITIATORS:
+            depth += 1
+        elif bidiClass == 'PDI':
+            if depth:
+                depth -= 1
+            elif inIsolate:
+                break
+        elif depth:
+            continue
+        elif bidiClass == 'L':
+            return 0
+        elif bidiClass in ('R', 'AL'):
+            return 1
+
+    return 0
 
 
 def bidiLevels(text, baseDir=None):
@@ -144,10 +178,111 @@ def _allAtLevelZero(para):
                    for char in set(para))
 
 
+def _isolates(para):
+    """The isolates of a paragraph (LRI, RLI or FSI ... PDI) which aren't in
+    others: a list of (index of its initiator, index of the PDI closing it,
+    or None if nothing does, as it's open to the end of the paragraph,
+    whether its text is read right to left, an FSI's by the first strongly
+    directional character in it, as rule P2 finds it)."""
+    if not any(char in para for char in _ISOLATE_CHARS):
+        return []
+    bidirectional = unicodedata.bidirectional
+    isolates = []
+    depth = 0  # (isolates open)
+    for i, char in enumerate(para):
+        bidiClass = bidirectional(char)
+        if bidiClass in _ISOLATE_INITIATORS:
+            if not depth:
+                start = i
+                if bidiClass == 'FSI':
+                    rtl = bool(_firstStrongLevel(para, i + 1, inIsolate=True))
+                else:
+                    rtl = bidiClass == 'RLI'
+            depth += 1
+        elif bidiClass == 'PDI' and depth:
+            depth -= 1
+            if not depth:
+                isolates.append((start, i, rtl))
+    if depth:
+        isolates.append((start, None, rtl))
+
+    return isolates
+
+
 def _resolveLevels(para, base):
     """Level of each character of a paragraph (with no '\\n') at a base
     level (0 or 1), by the Unicode Bidirectional Algorithm, up to rule I2
-    (see `bidiLevels`)."""
+    (see `bidiLevels`).
+
+    python-bidi's algorithm doesn't take isolates (LRI, RLI or FSI ... PDI),
+    so they're resolved as the algorithm resolves them: the text around an
+    isolate sees it as neutral characters (its initiator and PDI, which are
+    at the level of the text around them, rule X5a-c and X6a), and its text
+    is resolved on its own (rule BD13), at the next level up in its
+    direction (as for a paragraph of its own in that direction, whose levels
+    are then moved up by a multiple of 2, which changes nothing else).
+    """
+    isolates = _isolates(para)
+    if not isolates:
+        # (any PDI has no isolate to close, so is neutral, U+2069 being the
+        # only character which is a PDI)
+        if '\u2069' in para:
+            para = para.replace('\u2069', _NEUTRAL)
+        return _resolveWithoutIsolates(para, base)
+    # the text around the isolates, with each isolate's initiator and PDI (or
+    # one with no isolate to close) as a neutral character, and where in the
+    # paragraph each of its characters is
+    bidirectional = unicodedata.bidirectional
+    outside = []
+    where = []
+    pos = 0
+    for start, end, _ in isolates + [(len(para), None, None)]:
+        for i in range(pos, start):
+            unmatched = bidirectional(para[i]) == 'PDI'
+            outside.append(_NEUTRAL if unmatched else para[i])
+            where.append(i)
+        if start == len(para):
+            break
+        outside.append(_NEUTRAL)
+        where.append(start)
+        if end is None:
+            break
+        outside.append(_NEUTRAL)
+        where.append(end)
+        pos = end + 1
+    levels = [0] * len(para)
+    outsideLevels, explicitLevels = _resolveWithoutIsolates(
+        ''.join(outside), base, explicit=True)
+    for k, i in enumerate(where):
+        levels[i] = outsideLevels[k]
+    # the text of each isolate, a level up from where it is
+    for start, end, rtl in isolates:
+        explicit = explicitLevels[where.index(start)]
+        inner = (explicit + 1) | 1 if rtl else (explicit + 2) & ~1
+        end = len(para) if end is None else end
+        if start + 1 < end:
+            levels[start + 1:end] = [
+                level + inner - rtl
+                for level in _resolveLevels(para[start + 1:end], int(rtl))]
+
+    return levels
+
+
+def _resolveWithoutIsolates(para, base, explicit=False):
+    """Resolve the levels of a paragraph with no isolates (see
+    `_resolveLevels`) by python-bidi's algorithm.
+
+    Returns
+    -------
+    levels : list[int]
+        Level of each character. Explicit formatting characters (e.g. RLE),
+        which the algorithm takes out, take the level of the character before
+        them (or after, at the start).
+    explicitLevels : list[int or None]
+        Only if `explicit`: embedding level of each character from the
+        explicit embeddings and overrides (rules X1-X8), before its type is
+        resolved (None for those taken out).
+    """
     # python-bidi's steps, as `get_display` takes them, up to reordering
     storage = _bidi.get_empty_storage()
     storage['base_level'] = base
@@ -157,6 +292,10 @@ def _resolveLevels(para, base):
     for i, char in enumerate(storage['chars']):
         char['index'] = i
     _bidi.explicit_embed_and_overrides(storage, False)
+    if explicit:
+        explicitLevels = [None] * len(para)
+        for char in storage['chars']:
+            explicitLevels[char['index']] = char['level']
     _bidi.resolve_weak_types(storage, False)
     _bidi.resolve_neutral_types(storage, False)
     _bidi.resolve_implicit_levels(storage, False)
@@ -170,6 +309,8 @@ def _resolveLevels(para, base):
             resolved[i] = last
         else:
             last = lvl
+    if explicit:
+        return resolved, explicitLevels
 
     return resolved
 

@@ -16,6 +16,7 @@ FATHA, KASRA, SHADDA = 'َ', 'ِ', 'ّ'
 HE_ALEF, HE_BET, HE_GIMEL, HE_DALET, HE_HE, HE_VAV = (
     'א', 'ב', 'ג', 'ד', 'ה', 'ו')
 RLE, PDF = '‫', '‬'
+LRI, RLI, FSI, PDI = '\u2066', '\u2067', '\u2068', '\u2069'
 
 
 @pytest.fixture(scope='module')
@@ -113,6 +114,42 @@ def test_bidiLevels_not_plain_ltr(para):
     assert bidiLevels(para, baseDir='L')[0] == shaping._resolveLevels(para, 0)
     # (isolates too, though python-bidi's algorithm doesn't take them)
     assert not shaping._allAtLevelZero('ab\u2067cd\u2069')
+
+
+
+@pytest.mark.parametrize('text, baseDir, expected', [
+    # an isolate's text is a level up from the text around it, read in its
+    # direction (an FSI's by the first strongly directional character in
+    # it), and its initiator and PDI are at the level of the text around it
+    (HE_ALEF + HE_BET + ' ' + LRI + 'abc' + PDI + ' ' + HE_ALEF, 'R',
+     [1, 1, 1, 1, 2, 2, 2, 1, 1, 1]),
+    ('ab ' + RLI + HE_ALEF + ' ' + HE_BET + PDI + ' cd', 'L',
+     [0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0]),
+    ('ab ' + FSI + HE_ALEF + ' x' + PDI + ' cd', 'L',
+     [0, 0, 0, 0, 1, 1, 2, 0, 0, 0, 0]),
+    (HE_ALEF + ' ' + FSI + 'x ' + HE_BET + PDI + ' ' + HE_BET, 'R',
+     [1, 1, 1, 2, 2, 3, 1, 1, 1]),
+    # (open to the end of the paragraph)
+    (HE_ALEF + ' ' + LRI + 'abc', 'R', [1, 1, 1, 2, 2, 2]),
+    # (a PDI with no isolate to close is neutral)
+    ('ab ' + PDI + ' cd', 'L', [0, 0, 0, 0, 0, 0, 0]),
+    # the text around an isolate sees it as neutral, so a number after one
+    # follows the letters before it (unlike after an embedding)
+    (BEH + YEH + ' ' + LRI + 'x' + PDI + ' 12', 'R',
+     [1, 1, 1, 1, 2, 1, 1, 2, 2]),
+    # (isolates in isolates)
+    (LRI + RLI + HE_ALEF + PDI + 'ab' + PDI + ' ' + HE_BET, 'R',
+     [1, 2, 3, 2, 2, 2, 1, 1, 1]),
+    # a paragraph's direction is found from its first strongly directional
+    # character outside any isolate
+    (LRI + 'ab' + PDI + ' ' + HE_ALEF, None, [1, 2, 2, 1, 1, 1]),
+    (PDI + ' ' + HE_ALEF, None, [1, 1, 1]),
+])
+def test_bidiLevels_isolates(text, baseDir, expected):
+    # python-bidi's algorithm doesn't take isolates, so they're resolved
+    # around it (levels as the Unicode Bidirectional Algorithm gives them, as
+    # python-bidi's Rust implementation does)
+    assert bidiLevels(text, baseDir=baseDir)[0] == expected
 
 
 # --- reordering lines --------------------------------------------------------
@@ -273,6 +310,19 @@ def test_clusterEnds_follow_reshape(hbFont):
     assert shaped.clusterStart == [0, 1, 2, 3, 4]
     assert shaped.clusterEnds == [1, 2, 3, 4, 5]
     assert [shaped.clusterEnd(i) for i in range(5)] == [1, 2, 3, 4, 5]
+
+
+
+def test_shaped_isolate(hbFont):
+    # text read left to right in an isolate in text read right to left is
+    # shaped and drawn left to right, where the isolate is
+    _requireGlyphs(hbFont, HE_ALEF + HE_BET)
+    text = HE_ALEF + ' ' + LRI + 'ab' + PDI + ' ' + HE_BET
+    shaped = ShapedText(hbFont, text, baseDir='R')
+    assert shaped.levels == [1, 1, 1, 2, 2, 1, 1, 1]
+    # (right to left: bet, space, PDI, then 'ab' left to right, LRI, space,
+    # alef)
+    assert shaped.visualClusters() == [7, 6, 5, 3, 4, 2, 1, 0]
 
 
 @pytest.mark.parametrize('text', [
