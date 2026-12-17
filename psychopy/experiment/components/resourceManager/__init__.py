@@ -22,7 +22,7 @@ class ResourceManagerComponent(BaseComponent):
                  resources=None, actionType='Start and Check',
                  saveStartStop=True, syncScreenRefresh=False,
                  forceEndRoutine=False,
-                 disabled=False):
+                 disabled=False, checkAll=False):
 
         BaseComponent.__init__(self, exp, parentName, name=name,
                                startType=startType, startVal=startVal,
@@ -41,7 +41,7 @@ class ResourceManagerComponent(BaseComponent):
             hint=_translate("Resources to download/check"),
             direct=False, label=_translate("Resources"))
 
-        self.params['checkAll'] = Param(resources,
+        self.params['checkAll'] = Param(checkAll,
             valType='bool', inputType="bool", categ='Basic',
             hint=_translate("When checking these resources, also check for all currently downloading?"),
             label=_translate("Check all"))
