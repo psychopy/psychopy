@@ -5,21 +5,21 @@
 # Copyright (C) 2002-2018 Jonathan Peirce (C) 2019-2025 Open Science Tools Ltd.
 # Distributed under the terms of the GNU General Public License (GPL).
 
-"""Web pages as stimuli, see `WebBrowserStim`.
+"""Web pages as stimuli, see `WebPageStim`.
 
 Pages are rendered by Chromium (Qt WebEngine) in a separate process, which
 needs the `PyQt6-WebEngine` package (``pip install psychopy[web]``). Frames
 reach the window through shared memory, or on the GPU where the graphics
-driver supports it (on Linux and Windows; see `WebBrowserStim`'s
+driver supports it (on Linux and Windows; see `WebPageStim`'s
 `gpuSharing`).
 """
 
 import importlib.util
 
-from .webbrowserstim import WebBrowserStim
+from .webpagestim import WebPageStim
 
 __all__ = [
-    'WebBrowserStim',
+    'WebPageStim',
     'isAvailable',
     'preload',
     'shutdown',
@@ -43,7 +43,7 @@ def isAvailable():
 
 def preload():
     """Start the web browser server, which otherwise starts when the first
-    `WebBrowserStim` is made, taking a moment.
+    `WebPageStim` is made, taking a moment.
 
     Raises
     ------

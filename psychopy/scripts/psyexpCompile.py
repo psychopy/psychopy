@@ -6,6 +6,7 @@
 # Distributed under the terms of the GNU General Public License (GPL).
 
 import io
+import shlex
 import sys
 import os
 import argparse
@@ -44,11 +45,8 @@ def generateScript(exp, outfile, target="PsychoPy"):
     """
     import logging  # import here not at top of script (or useVersion fails)
     print("Generating {} script...\n".format(target))
-    # get name of executable
-    if sys.platform == 'win32':
-        pythonExec = sys.executable
-    else:
-        pythonExec = sys.executable.replace(' ', r'\ ')
+    # get name of executable (Popen uses shell=False, so spaces must not be backslash-escaped)
+    pythonExec = sys.executable
     # compile script from command line using version
     compiler = 'psychopy.scripts.psyexpCompile'
     # if version is not specified then don't touch useVersion at all
@@ -60,11 +58,11 @@ def generateScript(exp, outfile, target="PsychoPy"):
             exp.saveToXML(filename=exp.filename)
         # generate command to run compile from requested version
         cmd = [
-            pythonExec, '-m', compiler, str(exp.legacyFilename), '-o', outfile
+            pythonExec, '-m', compiler, str(exp.legacyFilename), '-o', str(outfile)
         ]
         # run command
         cmd.extend(['-v', version])
-        logging.info(' '.join(cmd))
+        logging.info(shlex.join(cmd))
         output = Popen(cmd,
                        stdout=PIPE,
                        stderr=PIPE,

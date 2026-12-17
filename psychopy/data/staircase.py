@@ -516,7 +516,7 @@ class StairHandler(_BaseTrialHandler):
             # strInfo = strInfo.replace('}','')
             strInfo = strInfo[1:-1]
             # separate value from keyname
-            strInfo = strInfo.replace(strInfo, ': ', ':\n')
+            strInfo = strInfo.replace(': ', ':\n')
             # separate values from each other
             strInfo = strInfo.replace(',', '\n')
             strInfo = strInfo.replace('array([ ', '')

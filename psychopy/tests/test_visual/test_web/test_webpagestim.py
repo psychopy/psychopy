@@ -1,4 +1,4 @@
-"""Tests for `WebBrowserStim` with real pages, which need Qt WebEngine. Pages
+"""Tests for `WebPageStim` with real pages, which need Qt WebEngine. Pages
 are local, so no internet access is needed."""
 import json
 import os
@@ -118,10 +118,10 @@ def sites():
 
 def _gpuSupported(win):
     """Whether frames can be passed to `win` on the GPU here."""
-    from psychopy.visual.web import _host, webbrowserstim
+    from psychopy.visual.web import _host, webpagestim
     host = _host.BrowserHost.get()
     return host.info.get('gpu') == 'auto' and \
-        webbrowserstim._gpuSupportFor(win)[0] is not None
+        webpagestim._gpuSupportFor(win)[0] is not None
 
 
 # each test using a page runs with frames in shared memory and on the GPU
@@ -129,10 +129,10 @@ def _gpuSupported(win):
 @pytest.fixture(params=[False, True], ids=['shm', 'gpu'])
 def stim(win, request):
     from psychopy import visual
-    stim = visual.WebBrowserStim(win, source=PAGE, sourceType='html',
-                                 size=(320, 240), resolution=(320, 240),
-                                 waitForLoad=True,
-                                 gpuSharing=request.param)
+    stim = visual.WebPageStim(win, source=PAGE, sourceType='html',
+                              size=(320, 240), resolution=(320, 240),
+                              waitForLoad=True,
+                              gpuSharing=request.param)
     assert stim.isLoaded, stim.loadError
     # the first frames after loading can be of the page before it is painted
     # (blank white), so wait for its red background
@@ -254,10 +254,10 @@ def test_windowToDocument(win, zoom):
     <div id="mark" style="position: absolute; left: 100px; top: 500px;
         width: 40px; height: 40px; background: blue"></div>
     </body></html>"""
-    stim = visual.WebBrowserStim(win, source=page, sourceType='html',
-                                 size=(320, 240), resolution=(320, 240),
-                                 zoom=zoom,
-                                 waitForLoad=True)
+    stim = visual.WebPageStim(win, source=page, sourceType='html',
+                              size=(320, 240), resolution=(320, 240),
+                              zoom=zoom,
+                              waitForLoad=True)
     try:
         assert stim.isLoaded, stim.loadError
         stim.runJavaScript('scrollTo(30, 450)')
@@ -279,7 +279,7 @@ def test_windowToDocument(win, zoom):
 
 def test_allowedUrls(win):
     from psychopy import visual
-    stim = visual.WebBrowserStim(
+    stim = visual.WebPageStim(
         win, source=PAGE, sourceType='html', size=(64, 48),
         allowedUrls=['https://example.org/*'], waitForLoad=True)
     try:
@@ -298,8 +298,8 @@ def test_largeHtml(win):
     filler = '<p>' + 'x' * 1000 + '</p>'
     html = '<html><body>{}<div id="end">end</div></body></html>'.format(
         filler * 2500)
-    stim = visual.WebBrowserStim(win, source=html, sourceType='html',
-                                 size=(64, 48), waitForLoad=True, timeout=20)
+    stim = visual.WebPageStim(win, source=html, sourceType='html',
+                              size=(64, 48), waitForLoad=True, timeout=20)
     try:
         assert stim.isLoaded, stim.loadError
         assert stim.evaluateJavaScript(
@@ -318,9 +318,9 @@ def test_setHtmlBaseUrl(win, sites):
     <script src="{}/script.js"></script></head>
     <body><a id="a" href="sub/page.html">é✓</a></body></html>""".format(
         other)
-    stim = visual.WebBrowserStim(win, source=html, sourceType='html',
-                                 baseUrl=first + '/dir/', size=(64, 48),
-                                 waitForLoad=True)
+    stim = visual.WebPageStim(win, source=html, sourceType='html',
+                              baseUrl=first + '/dir/', size=(64, 48),
+                              waitForLoad=True)
     try:
         assert stim.isLoaded, stim.loadError
         assert stim.url == first + '/dir/'
@@ -362,8 +362,8 @@ def test_folderSource(win, tmp_path):
         assert messages == [{'folder': 7}]
         assert stim.url == indexUrl
 
-    stim = visual.WebBrowserStim(win, source=tmp_path, sourceType='folder',
-                                 size=(64, 48), waitForLoad=True)
+    stim = visual.WebPageStim(win, source=tmp_path, sourceType='folder',
+                              size=(64, 48), waitForLoad=True)
     try:
         assert stim.isLoaded, stim.loadError
         shown(stim)
@@ -450,10 +450,10 @@ def test_crossSiteNavigation(win, sites, how, gpuSharing):
     from psychopy import visual
     first, other, requests = sites
     del requests[:]
-    stim = visual.WebBrowserStim(win, source=first + '/start.html',
-                                 sourceType='url',
-                                 size=(320, 240), resolution=(320, 240),
-                                 waitForLoad=True, gpuSharing=gpuSharing)
+    stim = visual.WebPageStim(win, source=first + '/start.html',
+                              sourceType='url',
+                              size=(320, 240), resolution=(320, 240),
+                              waitForLoad=True, gpuSharing=gpuSharing)
     try:
         assert stim.isLoaded, stim.loadError
         if how == 'url':
@@ -477,7 +477,7 @@ def test_selectPopup(win, gpuSharing):
     from psychopy import visual
     from pyglet.window import key, mouse
     options = ''.join('<option>option {}</option>'.format(i) for i in range(6))
-    stim = visual.WebBrowserStim(
+    stim = visual.WebPageStim(
         win, size=(320, 240), resolution=(320, 240), waitForLoad=True,
         gpuSharing=gpuSharing, sourceType='html',
         source="<body style='margin:0; background: #fff'>"
@@ -529,9 +529,9 @@ def test_gpuTransport(win):
             "#f00'></div><div style='height: 50vh; background: #0f0'></div>"
             "</body>")
     for gpuSharing, transport in ((True, 'gpu'), (False, 'shm')):
-        stim = visual.WebBrowserStim(win, source=page, sourceType='html',
-                                     size=(320, 240), gpuSharing=gpuSharing,
-                                     waitForLoad=True)
+        stim = visual.WebPageStim(win, source=page, sourceType='html',
+                                  size=(320, 240), gpuSharing=gpuSharing,
+                                  waitForLoad=True)
         try:
             # the first frames can be of the page before it is painted
             assert _flipUntil(
@@ -550,9 +550,9 @@ def test_gpuResize(win):
     from psychopy import visual
     if not _gpuSupported(win):
         pytest.skip("frames can't be passed on the GPU here")
-    stim = visual.WebBrowserStim(win, source=PAGE, sourceType='html',
-                                 size=(160, 120),
-                                 gpuSharing=True, waitForLoad=True)
+    stim = visual.WebPageStim(win, source=PAGE, sourceType='html',
+                              size=(160, 120),
+                              gpuSharing=True, waitForLoad=True)
     try:
         assert _flipUntil(stim, lambda: stim.frameTransport == 'gpu')
         stim.size = (240, 160)
@@ -574,21 +574,21 @@ def test_gpuCheckFailureFallsBack(win, monkeypatch):
     memory instead, with a warning, and later pages don't try again."""
     import weakref
     from psychopy import visual
-    from psychopy.visual.web import _gpushare, webbrowserstim
+    from psychopy.visual.web import _gpushare, webpagestim
     if not _gpuSupported(win):
         pytest.skip("frames can't be passed on the GPU here")
-    monkeypatch.setattr(webbrowserstim, '_gpuSupport',
+    monkeypatch.setattr(webpagestim, '_gpuSupport',
                         weakref.WeakKeyDictionary())
     monkeypatch.setattr(_gpushare, 'checkColor', lambda slot: (1, 2, 3, 4))
-    stim = visual.WebBrowserStim(win, source=PAGE, sourceType='html',
-                                 size=(160, 120),
-                                 gpuSharing=True, waitForLoad=True)
+    stim = visual.WebPageStim(win, source=PAGE, sourceType='html',
+                              size=(160, 120),
+                              gpuSharing=True, waitForLoad=True)
     try:
         assert _flipUntil(stim, lambda: stim.frameTransport == 'shm' and
                           _drawnPixel(stim, (0, 0)) == (255, 0, 0))
         win.flip()
         assert stim._gpuSlots is None
-        assert webbrowserstim._gpuSupport[win][0] is None
+        assert webpagestim._gpuSupport[win][0] is None
     finally:
         stim.close()
 
@@ -627,10 +627,10 @@ def test_permissions(win, monkeypatch, freshServer):
                        '--use-fake-device-for-media-stream')
 
     def ask(permissions, **constraints):
-        stim = visual.WebBrowserStim(win, source=MEDIA_PAGE,
-                                     sourceType='html', size=(64, 48),
-                                     permissions=permissions,
-                                     waitForLoad=True)
+        stim = visual.WebPageStim(win, source=MEDIA_PAGE,
+                                  sourceType='html', size=(64, 48),
+                                  permissions=permissions,
+                                  waitForLoad=True)
         try:
             assert stim.isLoaded, stim.loadError
             stim.runJavaScript('ask({})'.format(json.dumps(constraints)))
@@ -655,13 +655,13 @@ def test_gpuTurnedOffByEnvironment(win, monkeypatch, freshServer):
     server doesn't set up for sharing them."""
     import weakref
     from psychopy import visual
-    from psychopy.visual.web import _host, webbrowserstim
+    from psychopy.visual.web import _host, webpagestim
     monkeypatch.setenv(_host.ENV_GPU_SHARING, '0')
-    monkeypatch.setattr(webbrowserstim, '_gpuSupport',
+    monkeypatch.setattr(webpagestim, '_gpuSupport',
                         weakref.WeakKeyDictionary())
-    stim = visual.WebBrowserStim(win, source=PAGE, sourceType='html',
-                                 size=(160, 120),
-                                 gpuSharing=True, waitForLoad=True)
+    stim = visual.WebPageStim(win, source=PAGE, sourceType='html',
+                              size=(160, 120),
+                              gpuSharing=True, waitForLoad=True)
     try:
         assert _host.BrowserHost.current().info['gpu'] == 'off'
         assert _flipUntil(stim, lambda: stim.frameSeq > 1)
@@ -688,9 +688,9 @@ def test_gpuSlotsFreedOnGLThread(win, monkeypatch):
 
     monkeypatch.setattr(_gpushare.GLSlots, 'delete', recordingDelete)
     with collectorOnOtherThread():
-        stim = visual.WebBrowserStim(win, source=PAGE, sourceType='html',
-                                     size=(160, 120),
-                                     gpuSharing=True, waitForLoad=True)
+        stim = visual.WebPageStim(win, source=PAGE, sourceType='html',
+                                  size=(160, 120),
+                                  gpuSharing=True, waitForLoad=True)
         assert _flipUntil(stim, lambda: stim.frameTransport == 'gpu')
         _letGo(stim)
         del stim

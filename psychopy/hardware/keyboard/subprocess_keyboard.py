@@ -380,13 +380,28 @@ class KeyboardDevice(BaseResponseDevice, aliases=["keyboard"]):
                 self._ids = [-1]  # no indexing possible so get the combo keyboard
             else:
                 allInds, allNames, allKBs = hid.get_keyboard_indices()
+                if isinstance(device, dict):
+                    if 'index' not in device:
+                        raise ValueError(
+                            "Keyboard device dict must contain an 'index' key"
+                        )
+                    device = device['index']
                 if device == -1 and os.environ.get("XDG_SESSION_TYPE") == "wayland":
                     # under XWayland, only the master keyboard receives key events
                     self._ids = [-1]
                 elif device == -1:
                     self._ids = allInds
-                elif type(device) in [list, tuple]:
-                    self._ids = device
+                elif isinstance(device, (list, tuple)):
+                    self._ids = []
+                    for dev in device:
+                        if isinstance(dev, dict):
+                            if 'index' not in dev:
+                                raise ValueError(
+                                    "Keyboard device dict must contain an 'index' key"
+                                )
+                            self._ids.append(dev['index'])
+                        else:
+                            self._ids.append(dev)
                 else:
                     self._ids = [device]
 
@@ -524,28 +539,31 @@ class KeyboardDevice(BaseResponseDevice, aliases=["keyboard"]):
         keys = []
         toClear = []
         for i, resp in enumerate(self.responses):
-            # start off assuming we want the key
-            wanted = True
-            # if we're waiting on release, only store if it has a duration
+            # check keyList and ignoreKeys filters first
+            matchesFilter = True
+            if keyList and resp.value not in keyList:
+                matchesFilter = False
+            if ignoreKeys and resp.value in ignoreKeys:
+                matchesFilter = False
+            # if we're waiting on release, only store if it has a duration;
+            # otherwise store any press not yet consumed under waitRelease=False
             wasRelease = hasattr(resp, "duration") and resp.duration is not None
+            alreadyReported = getattr(resp, "_pressReported", False)
             if waitRelease:
-                wanted = wanted and wasRelease
+                wanted = matchesFilter and wasRelease
             else:
-                wanted = wanted and not wasRelease
-            # if we're looking for a key list, only store if it's in the list
-            if keyList:
-                if resp.value not in keyList:
-                    wanted = False
-            # if we're ignoring some keys, never store if ignored
-            if ignoreKeys:
-                if resp.value in ignoreKeys:
-                    wanted = False
+                wanted = matchesFilter and not alreadyReported
             # if we got this far and the key is still wanted and not present, add it to output
             if wanted and not any(k is resp for k in keys):
                 keys.append(resp)
-            # if clear=True, mark wanted responses as toClear
-            if wanted and clear:
-                toClear.append(i)
+            # if clear=True, mark wanted responses (or stale already-reported releases) as toClear
+            if clear:
+                if wanted:
+                    if not waitRelease:
+                        resp._pressReported = True
+                    toClear.append(i)
+                elif not waitRelease and matchesFilter and alreadyReported and wasRelease:
+                    toClear.append(i)
         # pop any responses marked as to clear
         for i in sorted(toClear, reverse=True):
             self.responses.pop(i)

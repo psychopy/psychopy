@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 
 """
-Demo of WebBrowserStim showing a page from the internet
+Demo of WebPageStim showing a page from the internet
 
 The page can be used with the mouse and keyboard: scroll it, follow links, or
 click in a text box and type. The bar at the top shows the page's title and how
@@ -23,7 +23,7 @@ status = visual.TextStim(
     win, text='', pos=(0, 0.46), height=0.025, wrapWidth=1.5)
 
 # the page fills most of the window, laid out at the size it is drawn
-page = visual.WebBrowserStim(
+page = visual.WebPageStim(
     win, source=URL, pos=(0, -0.03), size=(1.5, 0.88))
 
 while not kb.getKeys(['escape']):

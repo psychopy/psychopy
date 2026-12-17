@@ -134,7 +134,7 @@ def login(tokenOrUsername, refreshToken=None, rememberMe=True):
 
     Parameters
     ----------
-    token
+    tokenOrUsername
     """
     currentSession = getCurrentSession()
     if not currentSession:
@@ -325,7 +325,7 @@ class PavloviaSession:
         description
         tags
         visibility
-        local
+        localRoot
 
         Returns
         -------
