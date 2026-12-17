@@ -20,12 +20,12 @@ for libname in importOrder:
         haveQt = libname
         logging.debug(f"psychopy.gui is using {haveQt}")
         break
-    except ModuleNotFoundError:
+    except ImportError:
         pass
 
 if not haveQt:
     # do the main import again not in a try...except to recreate error
-    import PyQt6
+    import PyQt6.QtCore
 elif haveQt == 'PyQt6':
     from PyQt6 import QtWidgets
     from PyQt6 import QtGui
