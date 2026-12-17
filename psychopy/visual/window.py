@@ -444,13 +444,12 @@ class Window():
             contents of the FBO before it is copied to the back buffer. Default
             is `False`.
         useRetina : bool
-            In PsychoPy >1.85.3 this should always be `True` as pyglet
-            (or Apple) no longer allows us to create a non-retina display.
-            NB when you use Retina display the initial win size
-            request will be in the larger pixels but subsequent use of
-            ``units='pix'`` should refer to the tiny Retina pixels. Window.size
-            will give the actual size of the screen in Retina pixels.
-        gammaErrorPolicy: str
+            Prefer to use a full resolution (Retina) framebuffer on macOS high
+            DPI displays if supported. If not, a lower resolution framebuffer is
+            used. Note that `units='pix'` will correspond to points rather than 
+            pixels on the Retina display. This will ensure that visual stimuli
+            are rendered at the correct size on the Retina display.
+        gammaErrorPolicy : str
             If `raise`, an error is raised if the gamma table is unable to be
             retrieved or set. If `warn`, a warning is raised instead. If
             `ignore`, neither an error nor a warning are raised.
@@ -528,7 +527,9 @@ class Window():
         self.useFBO = useFBO
         # `useFBO` is set to False if an FBO turns out not to be supported
         self._requestedFBO = useFBO
-        self.useRetina = useRetina and sys.platform == 'darwin'
+        # resolved by the backend, which knows what it supports
+        self._requestedRetina = useRetina
+        self.useRetina = bool(useRetina) and sys.platform == 'darwin'
 
         if gammaErrorPolicy not in ['raise', 'warn', 'ignore']:
             raise ValueError('Unexpected `gammaErrorPolicy`')
@@ -672,6 +673,7 @@ class Window():
 
         # get the backend, pass the options to it
         self.backend = backends.getBackend(win=self, backendConf=backendConf)
+        self.backend._logRetina()
 
         self.winHandle = self.backend.winHandle
         global GL
