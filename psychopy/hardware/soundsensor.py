@@ -19,6 +19,7 @@ class SoundSensorResponse(base.BaseResponse):
 
 
 class BaseSoundSensorGroup(base.BaseResponseDevice):
+    responseClass = SoundSensorResponse
 
     def __init__(self, channels=1, threshold=None):
         base.BaseResponseDevice.__init__(self)
@@ -52,9 +53,11 @@ class BaseSoundSensorGroup(base.BaseResponseDevice):
             # iterate through channels
             for thisChannel in channel:
                 thresholds.append(
-                    self.findThreshold(speaker, channel=thisChannel)
+                    self.findThreshold(
+                        speaker, channel=thisChannel, samplingWindow=samplingWindow
+                    )
                 )
-            
+
             return thresholds
         
         # sound to play
@@ -68,8 +71,8 @@ class BaseSoundSensorGroup(base.BaseResponseDevice):
             """
             # work out current
             current = sum(threshRange) / 2
-            # set threshold
-            self._setThreshold(current, channel=channel)
+            # set threshold so both stored threshold and hardware stay in sync
+            self.setThreshold(current, channel=channel)
             # reset current state and clear responses
             self.state[channel] = None
             self.responses = []
@@ -79,25 +82,26 @@ class BaseSoundSensorGroup(base.BaseResponseDevice):
             gotResp = False
             while countdown.getTime() > 0:
                 gotResp = gotResp or self.getState(channel=channel)
-            # get state
-            value = self.getState(channel=channel)
+            # preserve any detection during the sampling window
+            value = bool(gotResp or self.getState(channel=channel))
             # log
             logging.debug(
                 f"Trying threshold range: {threshRange}, detected sound: {value}"
             )
-            # set either upper or lower bound according to whether we got sound
+            # If sound is detected at this cutoff, the signal is above current,
+            # so raise the lower bound; otherwise lower the upper bound.
             if value:
-                threshRange[1] = current
-            else:
                 threshRange[0] = current
+            else:
+                threshRange[1] = current
             # check for escape before entering recursion
             if kb.getKeys(['escape']):
                 return current
             # check for recursion limit before reentering recursion
             if recursionLimit <= 0:
                 return current
-            # return if threshold is small enough
-            if abs(threshRange[1] - threshRange[0]) < 4:
+            # return if threshold range is narrow enough on the [0, 1] scale
+            if abs(threshRange[1] - threshRange[0]) < 0.01:
                 return current
             # recur with new range
             return _bisectThreshold(threshRange, recursionLimit=recursionLimit-1)
@@ -115,16 +119,16 @@ class BaseSoundSensorGroup(base.BaseResponseDevice):
         onThreshold = _bisectThreshold([0, 1], recursionLimit=16)
         # stop sound once done
         snd.stop()
-        # pick a threshold between white and black (i.e. one that's safe)
+        # Pick the midpoint between the quiet and sound-playing cutoffs
         threshold = (offThreshold + onThreshold) / 2
         # clear all the events created by this process
-        self.state = [None] * self.channels
+        self.state = ExpandingList([None] * self.channels)
         self.dispatchMessages()
         self.clearResponses()
         # set to found threshold
-        self._setThreshold(int(threshold), channel=channel)
+        self.setThreshold(threshold, channel=channel)
 
-        return int(threshold)
+        return threshold
 
     def getThreshold(self, channel):
         return self.threshold[channel]
@@ -369,10 +373,12 @@ class MicrophoneSoundSensor(BaseSoundSensorGroup):
         # if device is multi-channel, take max
         if not isinstance(vol, (int, float)):
             vol = max(vol)
-        # transform volume to arbitrary units
-        adjVol = int(
-            (vol - min(self.dbRange)) / (max(self.dbRange) - min(self.dbRange))
-        )
+        # transform volume to normalized [0, 1] units
+        dbSpan = max(self.dbRange) - min(self.dbRange)
+        if dbSpan == 0:
+            adjVol = 0.0
+        else:
+            adjVol = (vol - min(self.dbRange)) / dbSpan
         # iterate through channels
         for channel in range(self.channels):
             # work out state from adjusted volume
@@ -427,12 +433,13 @@ class SoundSensor:
     Object to represent a SoundSensor in Builder experiments. Largely exists as a wrapper around 
     BaseSoundSensorGroup, with the ability to inherit a device defined by a backend.
     """
-    def __init__(self, device):
+    def __init__(self, device=None):
+        self.device = None
         if isinstance(device, BaseSoundSensorGroup):
-            # if given a button group, use it
+            # if given a sound sensor group, use it
             self.device = device
         # if given a string, get via DeviceManager
-        if isinstance(device, str):
+        elif isinstance(device, str):
             if device in DeviceManager.devices:
                 self.device = DeviceManager.getDevice(device)
             else:
@@ -440,7 +447,19 @@ class SoundSensor:
                 raise ValueError(_translate(
                     "Could not find device named '{device}', make sure it has been set up "
                     "in DeviceManager."
-                ).format(device))
+                ).format(device=device))
+        elif device is None:
+            # fall back to the first initialised sound sensor in DeviceManager
+            for dev in DeviceManager.getInitialisedDevices(
+                BaseSoundSensorGroup
+            ).values():
+                self.device = dev
+                break
+        else:
+            raise ValueError(_translate(
+                "Could not initialise SoundSensor from '{device}'; expected a "
+                "BaseSoundSensorGroup, a device name in DeviceManager, or None."
+            ).format(device=device))
 
         # starting value for status (Builder)
         self.status = constants.NOT_STARTED
@@ -468,10 +487,12 @@ class SoundSensor:
         return self.device.findSpeakers(channel, allowedSpeakers=allowedSpeakers, beepDur=beepDur)
     
     def findThreshold(self, speaker, channel=None, samplingWindow=0.5):
-        self.device.findThreshold(speaker, channel=channel, samplingWindow=samplingWindow)
-    
+        return self.device.findThreshold(
+            speaker, channel=channel, samplingWindow=samplingWindow
+        )
+
     def getThreshold(self, channel):
-        self.device.getThreshold(channel=channel)
-    
+        return self.device.getThreshold(channel=channel)
+
     def setThreshold(self, threshold, channel=None):
-        self.device.setThreshold(threshold=threshold, channel=channel)
+        return self.device.setThreshold(threshold=threshold, channel=channel)
