@@ -51,17 +51,44 @@ class _ComparisonMixin():
         # Loop over all keys, implementing special handling for certain
         # data types.
         for key, val in self.__dict__.items():
+            otherVal = getattr(other, key)
             if isinstance(val, np.ma.core.MaskedArray):
-                if not np.ma.allclose(val, getattr(other, key)):
+                if (not isinstance(otherVal, np.ma.core.MaskedArray) or
+                        val.shape != otherVal.shape):
+                    return False
+                maskSelf = np.ma.getmaskarray(val)
+                maskOther = np.ma.getmaskarray(otherVal)
+                if not np.array_equal(maskSelf, maskOther):
+                    return False
+                # Compare only unmasked entries; use allclose for numeric dtypes
+                unmasked = ~maskSelf
+                if (np.issubdtype(val.dtype, np.number) and
+                        np.issubdtype(otherVal.dtype, np.number)):
+                    if not np.allclose(val.data[unmasked], otherVal.data[unmasked],
+                                       equal_nan=True):
+                        return False
+                elif not np.array_equal(val.data[unmasked], otherVal.data[unmasked]):
                     return False
             elif isinstance(val, np.ndarray):
-                if not np.allclose(val, getattr(other, key)):
+                if (not isinstance(otherVal, np.ndarray) or
+                        isinstance(otherVal, np.ma.core.MaskedArray) or
+                        val.shape != otherVal.shape):
+                    return False
+                # np.allclose only accepts numeric arrays; use array_equal for object/str/bool
+                if (np.issubdtype(val.dtype, np.number) and
+                        np.issubdtype(otherVal.dtype, np.number)):
+                    if not np.allclose(val, otherVal, equal_nan=True):
+                        return False
+                elif not np.array_equal(val, otherVal):
                     return False
             elif isinstance(val, (pd.DataFrame, pd.Series)):
-                if not val.equals(getattr(other, key)):
+                if not isinstance(otherVal, type(val)) or not val.equals(otherVal):
                     return False
             else:
-                if val != getattr(other, key):
+                # Guard against comparing a scalar to an array/DataFrame (ambiguous truth value)
+                if isinstance(otherVal, (np.ndarray, pd.DataFrame, pd.Series)):
+                    return False
+                if val != otherVal:
                     return False
 
         return True
@@ -748,16 +775,22 @@ class DataHandler(_ComparisonMixin, dict):
                 self.addDataType(thisType)
 
     def __eq__(self, other):
+        if not isinstance(other, DataHandler):
+            return False
+
         # We ignore an attached TrialHandler object, otherwise we will end up
         # in an infinite loop, as this DataHandler is attached to the
         # TrialHandler!
 
         from psychopy.data import TrialHandler
 
-        if isinstance(self.trials, TrialHandler):
+        if isinstance(self.trials, TrialHandler) or isinstance(other.trials, TrialHandler):
             self_copy = copy.deepcopy(self)
             other_copy = copy.deepcopy(other)
-            del self_copy.trials, other_copy.trials
+            if hasattr(self_copy, 'trials'):
+                del self_copy.trials
+            if hasattr(other_copy, 'trials'):
+                del other_copy.trials
             result = super(DataHandler, self_copy).__eq__(other_copy)
 
             msg = ('TrialHandler object detected in .trials. Excluding it from '
@@ -808,21 +841,43 @@ class DataHandler(_ComparisonMixin, dict):
             position = [self.trials.thisIndex]
             position.append(repN)
 
-        # check whether data falls within bounds
-        posArr = np.asarray(position)
-        shapeArr = np.asarray(self.dataShape)
-        if not np.all(posArr < shapeArr):
-            # array isn't big enough
+        # check whether data falls within bounds of this array
+        posArr = np.asarray([int(p) for p in position], dtype=int)
+        arr = self[thisType]
+        curShape = np.asarray(arr.shape, dtype=int)
+        if not np.all(posArr < curShape):
+            # array isn't big enough; grow each axis to cover both existing
+            # elements and the 0-based target index (posArr + 1)
             logging.warning('need a bigger array for: ' + thisType)
-            # not implemented yet!
-            self[thisType] = extendArr(self[thisType], posArr)
+            newShape = tuple(int(dim) for dim in np.maximum(curShape, posArr + 1))
+            oldSlice = tuple(slice(0, dim) for dim in arr.shape)
+            if isinstance(arr, np.ma.MaskedArray):
+                # Keep MaskedArray type and mark newly allocated slots as masked
+                newArr = np.ma.zeros(newShape, dtype=arr.dtype)
+                newArr.mask = True
+                newArr[oldSlice] = arr
+                self[thisType] = newArr
+            elif arr.dtype == object or not self.isNumeric.get(thisType, True):
+                # Keep object dtype and fill newly allocated slots with "--"
+                newArr = np.full(newShape, '--', dtype=object)
+                newArr[oldSlice] = arr
+                self[thisType] = newArr
+            else:
+                self[thisType] = extendArr(arr, newShape)
+            # Keep self.dataShape at least as large as the grown array
+            if hasattr(self, 'dataShape') and self.dataShape is not None:
+                shapeArr = np.asarray(self.dataShape, dtype=int)
+                if shapeArr.shape == posArr.shape:
+                    self.dataShape = [
+                        int(dim) for dim in np.maximum(shapeArr, newShape)
+                    ]
         # check for ndarrays with more than one value and for non-numeric data
         if (self.isNumeric[thisType] and
                 ((type(value) == np.ndarray and len(value) > 1) or
                      (type(value) not in [float, int]))):
             self._convertToObjectArray(thisType)
         # insert the value
-        self[thisType][position[0], int(position[1])] = value
+        self[thisType][tuple(int(p) for p in posArr)] = value
 
     def _convertToObjectArray(self, thisType):
         """Convert this datatype from masked numeric array to unmasked
