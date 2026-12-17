@@ -2377,7 +2377,30 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         assert self.textbox._text == "acd"
         self.textbox.caret.index = 2
         self.textbox._onCursorKeys('MOTION_BACKSPACE')
-        assert self.textbox.rawText == "a[color=red][/color]d"
+        # (its tags going with the last character between them)
+        assert self.textbox.rawText == "ad"
+
+    @pytest.mark.parametrize('syntax, text, index, key, raw', [
+        # the last character seen in a bit of markup takes the markup with
+        # it, with either key
+        ("md", "a[color=red]b[/color]c", 1, 'MOTION_DELETE', "ac"),
+        ("md", "a**b**c", 2, 'MOTION_BACKSPACE', "ac"),
+        ("md", "a*b*c", 1, 'MOTION_DELETE', "ac"),
+        ("md", "a***b***c", 1, 'MOTION_DELETE', "ac"),
+        ("md", "a\\*c", 1, 'MOTION_DELETE', "ac"),  # (an escape)
+        # (markup within it too)
+        ("md", "a[color=red]**b**[/color]c", 1, 'MOTION_DELETE', "ac"),
+        ("html", "a<b>b</b>c", 2, 'MOTION_BACKSPACE', "ac"),
+        # but not while it's still around something seen
+        ("md", "a**bc**d", 1, 'MOTION_DELETE', "a**c**d"),
+        ("md", "[color=red]a**b**[/color]c", 2, 'MOTION_BACKSPACE',
+         "[color=red]a[/color]c"),
+    ])
+    def test_delete_takes_emptied_markup(self, syntax, text, index, key, raw):
+        self._layOutLTR(text, formattingSyntax=syntax, editable=True)
+        self.textbox.caret.index = index
+        self.textbox._onCursorKeys(key)
+        assert self.textbox.rawText == raw
 
     @pytest.mark.parametrize('languageStyle', ['LTR', 'Arabic'])
     @pytest.mark.parametrize('ori, flipHoriz, flipVert', [
@@ -2691,6 +2714,25 @@ def test_styling_nested_same_tags():
         "<b>a <b>b</b> c</b> d", syntax="html").getVisibleTextAndStyling()
     assert got == "a b c d"
     assert [bool(b) for b in styles['bold']] == [True] * 5 + [False] * 2
+
+
+@pytest.mark.parametrize('syntax, text, visible', [
+    # a pair of tags with nothing between them is markup, not text
+    ("md", "a[color=red][/color]b", "ab"),
+    ("md", "[color=red]a[color=blue][/color]b[/color]", "ab"),
+    ("html", "a<b></b>c", "ac"),
+    ("html", "a<i></i>c", "ac"),
+    ("html", "<b><i></i></b>", ""),
+    ("html", _span("red") + "</span>x", "x"),
+    # but asterisks with nothing between them are text
+    ("md", "a****b", "a****b"),
+    ("md", "a**b", "a**b"),
+])
+def test_styling_empty_markup(syntax, text, visible):
+    from psychopy.visual.textbox2.textbox2 import Styling
+
+    got, styles = Styling(text, syntax=syntax).getVisibleTextAndStyling()
+    assert got == visible
 
 
 @pytest.mark.parametrize('text, visible, colors', [

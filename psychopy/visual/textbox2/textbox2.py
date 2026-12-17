@@ -1328,14 +1328,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         joined by a virama, so as to take back what's just been typed)"""
         index = self._caretIndex()
         if index > 0:
-            # get raw text
-            rawText = self.rawText
-            # get index of caret within raw text
-            i = self._stylingObj.visible2raw(index)
-            # remove char to left of caret
-            rawText = rawText[:i-1] + rawText[i:]
-            # set text
-            self._setText(rawText)
+            self._deleteVisible(index - 1, index)
             # move caret back 1
             self.caret.index = index - 1
 
@@ -1349,18 +1342,29 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         just typed), the rest of it."""
         index = self._caretIndex()
         if index < len(self._text):
-            end = self._graphemeEnd(index)
-            rawText = self.rawText
-            # remove each character where it is in the raw text (after any
-            # styling markup before it), the last first, so the others stay
-            # where they are
-            origins = self._stylingObj._visibleOrigins()
-            for k in range(end - 1, index - 1, -1):
-                i = origins[k]
-                rawText = rawText[:i] + rawText[i + 1:]
-            # set text (the caret staying where it is)
-            self._setText(rawText)
+            self._deleteVisible(index, self._graphemeEnd(index))
+            # (the caret staying where it is)
             self.caret.index = index
+
+    def _deleteVisible(self, start, end):
+        """Delete characters `start` to `end` (excluded) of the visible text
+        from the raw text, where they are in it (so not styling markup
+        beside them), and any markup left around nothing seen once they're
+        gone (e.g. the tags of a color, or asterisks, around the one
+        character deleted), which would otherwise be shown as text or kept
+        for nothing (see `Styling.markupEmptiedBy`)."""
+        styling = self._stylingObj
+        origins = styling._visibleOrigins()
+        removed = set(origins[start:end])
+        removed |= styling.markupEmptiedBy(removed)
+        rawText = self.rawText
+        pieces = []
+        last = 0
+        for i in sorted(removed):
+            pieces.append(rawText[last:i])
+            last = i + 1
+        pieces.append(rawText[last:])
+        self._setText("".join(pieces))
 
     def _graphemeEnd(self, index):
         """Index after the grapheme the character at `index` is in: where the
@@ -3485,11 +3489,12 @@ class Caret(ColorMixin):
             [[x, bottom], [x, bottom + textbox.glFont.size]])
 
 
-def _without(pattern):
-    """Regex for some characters (at least one, as few as can be) which
-    don't have a match of `pattern` starting at any of them (e.g. the content
-    of a pair of tags with no opening tag of the same kind in it)."""
-    return r"(?:(?!" + pattern + r").)+?"
+def _without(pattern, empty=False):
+    """Regex for some characters (at least one, or none if `empty`, as few as
+    can be) which don't have a match of `pattern` starting at any of them
+    (e.g. the content of a pair of tags with no opening tag of the same kind
+    in it)."""
+    return r"(?:(?!" + pattern + r").)" + ("*?" if empty else "+?")
 
 
 class Styling:
@@ -3523,6 +3528,9 @@ class Styling:
         # where each character of the visible text is in the raw text (see
         # `getVisibleTextAndStyling`)
         self._origins = None
+        # raw indices of each bit of markup and of its content (see
+        # `markupEmptiedBy`)
+        self._spans = None
         # define regex patterns according to syntax (text is styled in the
         # order it's typed in, whatever direction it's read in, as it's put in
         # the order it's drawn in once it's laid out, see `_layoutShaped`)
@@ -3536,13 +3544,17 @@ class Styling:
             # (a color or space value is any characters other than brackets,
             # and lists in brackets, e.g. `[color=[1,0,0] space=rgb]`, so it
             # ends at its own tag's closing bracket)
+            # (a pair of tags can have nothing between them, e.g. once what was
+            # is deleted, which is still markup, not text, but a pair of
+            # asterisks can't, as `****` may well be text)
             openColor = r"\[colou?r *="
             value = r"(?:\[[^\[\]]*\]|[^\[\]])+?"
             self.patterns = {
                 'color': (
                     r"\[colou?r *= *(?P<color>" + value + r")"
                     r"(?: +space *= *(?P<space>" + value + r"))?\]"
-                    r"(?P<content>" + _without(openColor) + r")\[\/colou?r\]"),
+                    r"(?P<content>" + _without(openColor, empty=True) + r")"
+                    r"\[\/colou?r\]"),
                 'bolditalic': r"(?<![\*\\])\*\*\*(?P<content>[^\*]+?)\*\*\*(?!\*)",
                 'bold': r"(?<![\*\\])\*\*(?P<content>[^\*]+?)\*\*(?!\*)",
                 'italic': r"(?<![\*\\])\*(?P<content>[^\*]+?)\*(?!\*)"
@@ -3553,20 +3565,25 @@ class Styling:
             ]
         elif syntax == "html":
             # regex patterns for formatting html-style (likewise, tags can
-            # be within others of the same style)
+            # be within others of the same style, and have nothing between
+            # them)
             self.patterns = {
                 'color': (
                     r"<span +style=[\"']color: *(?P<color>[^\"';]+?) *;?[\"']>"
-                    r"(?P<content>" + _without(r"<span[ >]") + r")<\/span>"),
+                    r"(?P<content>" + _without(r"<span[ >]", empty=True) + r")"
+                    r"<\/span>"),
                 'bolditalic': (
                     r"(?:<b><i>|<i><b>)"
-                    r"(?P<content>" + _without(r"<b><i>|<i><b>") + r")"
+                    r"(?P<content>"
+                    + _without(r"<b><i>|<i><b>", empty=True) + r")"
                     r"(?:<\/b><\/i>|<\/i><\/b>)"),
                 'bold': (
-                    r"(?<!<i>)<b>(?!<i>)(?P<content>" + _without(r"<b>") + r")"
+                    r"(?<!<i>)<b>(?!<i>)"
+                    r"(?P<content>" + _without(r"<b>", empty=True) + r")"
                     r"(?<!<\/i>)<\/b>(?!<\/i>)"),
                 'italic': (
-                    r"(?<!<b>)<i>(?!<b>)(?P<content>" + _without(r"<i>") + r")"
+                    r"(?<!<b>)<i>(?!<b>)"
+                    r"(?P<content>" + _without(r"<i>", empty=True) + r")"
                     r"(?<!<\/b>)<\/i>(?!<\/b>)"),
             }
             # hide all other HTML tags
@@ -3579,6 +3596,34 @@ class Styling:
         if self._origins is None:
             self.getVisibleTextAndStyling()
         return self._origins
+
+    def markupEmptiedBy(self, removed):
+        """Raw indices of the markup (tags, asterisks, escaping backslashes)
+        which would be left around nothing seen if some characters of the
+        raw text were removed: of each bit of markup whose characters seen
+        are all among them. Removed with them, no markup is left behind, e.g.
+        to be shown as text (as a pair of asterisks with nothing between them
+        is, as `****` may well be text).
+
+        Parameters
+        ----------
+        removed : set[int]
+            Raw indices of the characters to remove (seen ones).
+
+        Returns
+        -------
+        set[int]
+            Raw indices of the markup to remove too.
+        """
+        seen = set(self._visibleOrigins())
+        markup = set()
+        for tags, content in self._spans:
+            # (its content seen, without what's in markup within it, which
+            # goes if all of what it's around does)
+            content = [raw for raw in content if raw in seen]
+            if content and removed.issuperset(content):
+                markup.update(tags)
+        return markup
 
     def raw2visible(self, index):
         """
@@ -3666,6 +3711,9 @@ class Styling:
         # each bit of markup: its style, the raw indices of its content, its
         # value (its color, or True) and the pass it was taken out on
         items = []
+        # and the raw indices of the markup itself and of its content, escapes
+        # too (see `markupEmptiedBy`)
+        spans = []
         nPass = 0
         # (each style's markup is taken out until there's none left, as markup
         # within other markup of the same style is matched first, and that
@@ -3690,6 +3738,10 @@ class Styling:
                 kept.extend(origins[last:match.start()])
                 pieces.append(text[contentStart:contentEnd])
                 kept.extend(origins[contentStart:contentEnd])
+                spans.append((
+                    origins[match.start():contentStart]
+                    + origins[contentEnd:match.end()],
+                    origins[contentStart:contentEnd]))
                 last = match.end()
                 if style == "escape":
                     continue  # (no style, just an escaped character)
@@ -3706,6 +3758,7 @@ class Styling:
             if not (again and nMatches):
                 del steps[0]
         self._origins = origins
+        self._spans = spans
         # create by-character arrays for each style
         styling = {
             style: [None] * len(text)
