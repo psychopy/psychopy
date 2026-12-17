@@ -271,12 +271,9 @@ class TextBox:
         self._window = proxy(window)
 
         self._font_name = font_name
-        if self.getWindow().useRetina:
-            # fonts are rendered in framebuffer pixels, sizes must be whole
-            self._font_size = int(round(
-                font_size * self.getWindow().pixScaleFactor))
-        else:
-            self._font_size = font_size
+        # fonts are rendered in framebuffer pixels, sizes must be whole
+        self._font_size = int(round(
+            font_size * self.getWindow().pixScaleFactor))
         self._dpi = dpi
         self._bold = bold
         self._italic = italic
@@ -629,10 +626,7 @@ class TextBox:
         return self._size
 
     def getFontSize(self):
-        if self.getWindow().useRetina:
-            return int(round(
-                self._font_size / self.getWindow().pixScaleFactor))
-        return self._font_size
+        return int(round(self._font_size / self.getWindow().pixScaleFactor))
         
     def getFontColor(self):
         """
