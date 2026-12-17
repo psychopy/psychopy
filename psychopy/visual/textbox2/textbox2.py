@@ -787,21 +787,34 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         WindowMixin.pos.fset(self, value)
         self._placeContent()
 
-    def _placeContent(self):
+    def _placeContent(self, moved=True):
         """Put the box, content box (by the anchor), placeholder and caret
-        where they go for the textbox's position and size."""
+        where they go for the textbox's position and size.
+
+        Parameters
+        ----------
+        moved : bool
+            Whether the textbox's position may have changed. If not (only its
+            size has, e.g. as it fits its text), the box, which is at the
+            textbox's position whatever its size, is left where it is.
+        """
         # setting the position gives the glyph vertices this textbox's pos, but they're relative
         # to the content box, so should take its pos (see `vertices`)
         if hasattr(self, "_vertices"):
             self._vertices._pos = None
-        if hasattr(self, "box"):
+        if moved and hasattr(self, "box"):
             self.box.pos = self._pos
         if hasattr(self, "contentBox"):
             # set content box pos with offset for anchor (accounting for orientation)
             # (the size as it is: a textbox which fits its text is placed
             # while it's laid out)
             size = getattr(self._size, self.units)
-            self.contentBox.pos = self.pos + np.dot(size * self.box._vertices.anchorAdjust, self._rotationMatrix)
+            offset = size * self.box._vertices.anchorAdjust
+            # (turned with the textbox, unless it isn't, where the rotation
+            # matrix is exactly the identity)
+            if self.__dict__.get('ori', 0) != 0:
+                offset = np.dot(offset, self._rotationMatrix)
+            self.contentBox.pos = self.pos + offset
             self.contentBox._needVertexUpdate = True
             # where the content box rests (in pix), as scrolling moves it from
             # here (see `_placeOverflow`)
@@ -1751,8 +1764,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # it, before that character, on the side that's read first (which is
         # elsewhere where the two are read in different directions). The
         # characters of a cluster (e.g. lam-alef) share its width.
-        caretX = np.zeros(n + 1)
-        caretXDown = np.zeros(n + 1)
+        # (both in one array, as they're kept, see `_finishLayout`)
+        caretPlaces = np.zeros((2, n + 1))
+        caretX, caretXDown = caretPlaces
         caretLines = np.zeros(n + 1, dtype=int)
         # whether each character is read right to left
         charRtl = (np.asarray(shaped.levels, dtype=int) % 2).astype(bool)
@@ -1865,7 +1879,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             layoutKey, n, charVertices, charTexcoords, lineNs, customColors,
             _lineBottoms, _lineWidths, penY=penY,
             alphaCorrection=alphaCorrection, fit=(fitWidth, fitHeight),
-            caretX=caretX, caretLines=caretLines, caretXDown=caretXDown)
+            caretPlaces=caretPlaces, caretLines=caretLines)
 
     def _glyphQuadValues(self, font, indices, alphaCorrection):
         """Values the quad of each of some glyphs is made from, kept from one
@@ -1920,8 +1934,7 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
 
     def _finishLayout(self, layoutKey, nChars, charVertices, charTexcoords,
                       lineNs, customColors, _lineBottoms, _lineWidths,
-                      penY, alphaCorrection, fit, caretX, caretLines,
-                      caretXDown):
+                      penY, alphaCorrection, fit, caretPlaces, caretLines):
         """Finish laying the text out from where each character has been
         placed: make the arrays drawn from, add render-only characters, fit
         the textbox to the text (if it does), align the text in the content
@@ -1955,15 +1968,14 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             Correction to glyph widths (see `_layoutShaped`).
         fit : tuple[bool, bool]
             Whether the textbox fits the width and height of its text.
-        caretX : list[float]
+        caretPlaces : np.ndarray
             Where the caret goes along its line at each index in the text
             (``len(text) + 1`` of them), laid out as the characters are (see
-            `Caret.vertices`).
-        caretLines : list[int]
+            `Caret.vertices`): beside the character before each index, then
+            beside the one after it (see `Caret.upstream`), shape
+            ``(2, len(text) + 1)``. Taken as it is, not copied.
+        caretLines : np.ndarray
             Line the caret is on at each index.
-        caretXDown : list[float]
-            Where the caret goes at each index if it's put beside the
-            character after it (see `Caret.upstream`).
         """
         rgb = self._glyphColor
         font = self.glFont
@@ -2007,44 +2019,70 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             if self._fitToText(textSize):
                 layoutKey = self._getLayoutKey()
 
-        # Apply vertical alignment
-        if self.alignment[1] in ("bottom", "center"):
+        # Apply vertical alignment (the vertices are moved as they're made
+        # relative to the content box, below)
+        alignX, alignY = self.alignment
+        adjustY = 0.0
+        if alignY in ("bottom", "center"):
             # Get bottom of last line (or starting line, if there are none)
-            if len(_lineBottoms):
-                lastLine = min(_lineBottoms)
-            else:
-                lastLine = penY
-            if self.alignment[1] == "bottom":
+            lastLine = min(_lineBottoms) if len(_lineBottoms) else penY
+            contentHeight = float(self.contentBox._size.pix[1])
+            if alignY == "bottom":
                 # Work out how much we need to adjust by for the bottom base line to sit at the bottom of the content box
-                adjustY = lastLine + self.contentBox._size.pix[1]
-            if self.alignment[1] == "center":
+                adjustY = lastLine + contentHeight
+            else:
                 # Work out how much we need to adjust by for the line midpoint (mean of ascender and descender) to sit in the middle of the content box
-                adjustY = (lastLine + font.descender + self.contentBox._size.pix[1]) / 2
-            # Adjust vertices and line bottoms
-            vertices[:, 1] = vertices[:, 1] - adjustY
-            _lineBottoms -= adjustY
+                adjustY = (lastLine + font.descender + contentHeight) / 2
+            _lineBottoms = [bottom - adjustY for bottom in _lineBottoms]
 
         # Apply horizontal alignment
         lineAdjustX = None
-        if self.alignment[0] in ("right", "center"):
-            if self.alignment[0] == "right":
-                # Calculate adjust value per line
-                lineAdjustX = self.contentBox._size.pix[0] - np.array(_lineWidths)
-            if self.alignment[0] == "center":
-                # Calculate adjust value per line
-                lineAdjustX = (self.contentBox._size.pix[0] - np.array(_lineWidths)) / 2
-            # Get adjust value per vertex (render-only characters are last)
-            charLines = np.concatenate([
-                self._lineNs, [rend['line'] for rend in self._renderChars]
-            ]).astype(int)
-            adjustX = lineAdjustX[np.repeat(charLines, 4)]
-            # Adjust vertices
-            vertices[:, 0] = vertices[:, 0] + adjustX
+        if alignX in ("right", "center"):
+            # Calculate adjust value per line (as floats, as there are few)
+            contentWidth = float(self.contentBox._size.pix[0])
+            if alignX == "right":
+                lineAdjustX = np.array(
+                    [contentWidth - width for width in _lineWidths])
+            else:
+                lineAdjustX = np.array(
+                    [(contentWidth - width) / 2 for width in _lineWidths])
+            # Adjust vertices: all by the same, if there's one line, or each
+            # character's 4 by its line's (render-only characters are last)
+            if len(lineAdjustX) == 1:
+                vertices[:, 0] += lineAdjustX[0]
+            else:
+                charLines = self._lineNs
+                if self._renderChars:
+                    charLines = np.concatenate([
+                        charLines, [rend['line'] for rend in self._renderChars]
+                    ]).astype(int)
+                # (a view of the vertices, by character, as they're made
+                # contiguous above)
+                quads = vertices.reshape((-1, 4, 2))
+                quads[:, :, 0] += lineAdjustX[charLines][:, None]
 
-        # convert the vertices to be relative to content box and set
-        vertices = vertices / self.contentBox._size.pix + (-0.5, 0.5)
-        # apply orientation
-        self.vertices = (vertices * self.contentBox._size.pix).dot(self._rotationMatrix) / self.contentBox._size.pix
+        # convert the vertices to be relative to content box (aligned
+        # vertically)
+        contentSize = self.contentBox._size.pix
+        vertices = vertices / contentSize + (
+            -0.5, 0.5 - adjustY / contentSize[1])
+        # apply orientation (not needed at 0, where the rotation matrix is
+        # exactly the identity)
+        if self.__dict__.get('ori', 0) != 0:
+            vertices = (vertices * contentSize).dot(
+                self._rotationMatrix) / contentSize
+        # and set, in the vertices object from the last layout if there is one
+        # (as making one each layout costs more than all of this; flipping
+        # the textbox sets the flip of the one it has, see `flip`), taking
+        # its size and pos from the content box again, as a new one would
+        # (setting the textbox's size or pos gives it the textbox's)
+        verts = self.__dict__.get('_vertices')
+        if verts is not None and verts.obj is self.contentBox:
+            verts.base = vertices
+            verts._size = None
+            verts._pos = None
+        else:
+            self.vertices = vertices
 
         # where the caret goes at each index (as a character may have no quad
         # of its own, e.g. the second of a ligature, and the caret goes after
@@ -2053,11 +2091,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # the text's own frame (see `_toTextFrame`), beside the character
         # before each index and then beside the one after it (see
         # `Caret.upstream`), and the line it's on
-        caretX = np.array([caretX, caretXDown], dtype=float)
-        caretLines = np.asarray(caretLines, dtype=int)
         if lineAdjustX is not None:
-            caretX = caretX + lineAdjustX[caretLines]
-        self._caretLayoutX = caretX
+            caretPlaces += lineAdjustX[caretLines]
+        self._caretLayoutX = caretPlaces
         self._caretLines = caretLines
 
         # store lines relative to the content box, so they move with it (see
@@ -3094,13 +3130,17 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             placeholder = self._getPlaceholder()
             placeholder._ensureLayout()
             textSize = placeholder.contentBox._size.pix
-        contentSize = np.array(self.contentBox._size.pix, float)
-        for i in range(2):
-            if fits[i]:
-                # (at least a pixel, as the text is laid out relative to it)
-                contentSize[i] = max(float(textSize[i]), 1.0)
-        if np.array_equal(contentSize, self.contentBox._size.pix):
+        # (compared as floats, as this runs on every layout and usually
+        # finds the size unchanged)
+        current = self.contentBox._size.pix
+        width = float(current[0])
+        height = float(current[1])
+        # (at least a pixel, as the text is laid out relative to it)
+        newWidth = max(float(textSize[0]), 1.0) if fits[0] else width
+        newHeight = max(float(textSize[1]), 1.0) if fits[1] else height
+        if newWidth == width and newHeight == height:
             return False
+        contentSize = np.array([newWidth, newHeight])
         self._size = layout.Size(
             contentSize + 2 * np.array(self._padding.pix, float), units='pix',
             win=self.win)
@@ -3108,7 +3148,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self.contentBox.size = layout.Size(contentSize, units='pix', win=self.win)
         if hasattr(self, "_placeholder"):
             self._placeholder.size = self._placeholderSize()
-        self._placeContent()
+        # (only the size has changed, so the box needn't move)
+        self._placeContent(moved=False)
         return True
 
 
