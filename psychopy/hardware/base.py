@@ -49,13 +49,13 @@ class BaseResponse:
         # if device isn't a device, and this method isn't overloaded, return None
         if not hasattr(self.device, "getDeviceProfile"):
             return None
-        # get profile
+        # get profile (may be None if no matching available device profile exists)
         deviceProfile = self.device.getDeviceProfile()
         # get name from profile
-        if "deviceName" in deviceProfile:
+        if isinstance(deviceProfile, dict) and "deviceName" in deviceProfile:
             return deviceProfile['deviceName']
         else:
-            # if profile doesn't include name, use class name
+            # if profile is unavailable or doesn't include name, use class name
             return type(self.device).__name__
 
     def getJSON(self):
@@ -318,12 +318,13 @@ class BaseResponseDevice(BaseDevice):
         message : BaseResponse
             Received response to query callbacks for
         """
-        # check all registered callbacks
-        for callback in self.callbacks:
+        # Iterate over a snapshot so every matching callback runs even if one
+        # modifies self.callbacks during dispatch.
+        for callback in list(self.callbacks):
             # call query function
             if callback['query'](message):
                 # if True, execute callback
-                return callback['func'](*callback['args'], **callback['kwargs'])
+                callback['func'](*callback['args'], **callback['kwargs'])
 
     def receiveMessage(self, message, muteOutsidePsychopy=None):
         """
