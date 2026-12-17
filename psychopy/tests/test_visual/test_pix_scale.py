@@ -44,15 +44,13 @@ mouseUnits = ['pix', 'norm', 'height', 'cm', 'deg']
 
 
 def test_pixScaleFactor(win):
-    if win.useRetina:
-        assert win.pixScaleFactor == win.getContentScaleFactor()
-    else:
-        assert win.pixScaleFactor == 1.0
+    assert win.pixScaleFactor == win.getContentScaleFactor()
 
 
-def test_pixScaleFactor_without_retina(scaledWin):
+def test_pixScaleFactor_follows_framebuffer(scaledWin):
+    # the scale comes from the framebuffer the window got, not `useRetina`
     scaledWin.useRetina = False
-    assert scaledWin.pixScaleFactor == 1.0
+    assert scaledWin.pixScaleFactor == 3.0
 
 
 def test_convertToPix(scaledWin):
