@@ -2280,6 +2280,66 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         tl, bl, br, tr = quads[i]
         return bl + f * (br - bl) + 0.5 * (tl - bl)
 
+    def _caretMiddle(self, i, dx=0.0):
+        """Point on screen half way up the caret at index i, `dx` (pix) to
+        its right."""
+        self.textbox.caret.index = i
+        return self.textbox.caret.vertices.mean(axis=0) + (dx, 0)
+
+    def test_caret_moves_by_grapheme(self):
+        # the arrow keys move the caret a grapheme at a time, so not between
+        # a letter and a vowel sign or mark on it, or inside consonants joined
+        # by a virama: here हि (ha, i), न्दी (na, virama, da, ii) and में (ma,
+        # e, anusvara), whose marks have no width
+        text = "हिन्दी में"
+        self._layOutLTR(text, font="Noto Sans Devanagari", size=(300, 120))
+        self.textbox.caret.index = 0
+        after = self._press('MOTION_RIGHT', 5)
+        assert [index for x, row, index in after] == [2, 6, 7, 10, 10]
+        assert np.all(np.diff([x for x, row, index in after[:4]]) > 0)
+        after = self._press('MOTION_LEFT', 5)
+        assert [index for x, row, index in after] == [7, 6, 2, 0, 0]
+
+    def test_caret_moves_past_marks(self):
+        # in text read right to left, the caret goes after a diacritic on a
+        # letter (which has no width), not between the two
+        text = "بَت"  # (beh, fatha, teh)
+        self._layOutArabic(text)
+        self.textbox.caret.index = 0
+        after = self._press('MOTION_LEFT', 2)
+        assert [index for x, row, index in after] == [2, 3]
+
+    def test_caret_inside_grapheme(self):
+        # where the caret is put inside a grapheme (by its index), it's drawn
+        # at its end, as nothing drawn is between the two characters (here
+        # the vowel sign i is drawn before ha, in हि)
+        self._layOutLTR("हि", font="Noto Sans Devanagari")
+        xs = self._caretXs()
+        assert xs[0] < xs[1] == pytest.approx(xs[2])
+
+    def test_click_places_caret_by_grapheme(self):
+        # clicking puts the caret between graphemes: here not part way across
+        # हि, and after the marks on ma at the end of में, not before them
+        text = "हि में"
+        self._layOutLTR(text, font="Noto Sans Devanagari", size=(300, 120),
+                        editable=True)
+        middle = (self._caretMiddle(0) + self._caretMiddle(2)) / 2
+        assert self._click(middle + (1, 0)) == 2
+        assert self._click(middle - (1, 0)) == 0
+        assert self._click(self._caretMiddle(len(text), dx=-1)) == len(text)
+
+    def test_typing_inside_grapheme(self):
+        # typing a virama between two consonants (making them a conjunct, here
+        # क्ष, one glyph) leaves the caret after it, inside the grapheme (drawn
+        # at its end, where the caret after ssa is too), so what's typed next
+        # goes there, not after ssa
+        self._layOutLTR("कष", font="Noto Sans Devanagari", editable=True)
+        self.textbox.caret.index = 1
+        self.textbox._onText('्')
+        assert (self.textbox._text, self.textbox.caret.index) == ("क्ष", 2)
+        self.textbox._onText('र')
+        assert (self.textbox._text, self.textbox.caret.index) == ("क्रष", 3)
+
     @pytest.mark.parametrize('languageStyle', ['LTR', 'Arabic'])
     @pytest.mark.parametrize('ori, flipHoriz, flipVert', [
         (30, False, False), (90, False, False), (200, False, False),

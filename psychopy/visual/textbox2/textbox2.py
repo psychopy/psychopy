@@ -1291,7 +1291,11 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         x = self._caretLayoutX[0 if caret.upstream else 1, index]
         here = [(i, upstream) for px, i, upstream in self._caretPlaces(line)
                 if abs(px - x) < 0.01]
-        # (staying where it is if that will do)
+        # (staying where it is if that will do, which may be inside a
+        # grapheme, e.g. where a virama has just been typed between two
+        # letters, so not one of the places it's moved to)
+        if (index, caret.upstream) not in here:
+            here.append((index, caret.upstream))
         here.sort(key=lambda place: place != (index, caret.upstream))
         for i, upstream in here:
             beside = self._charBeside(i, upstream)
@@ -1763,13 +1767,21 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # meets text read right to left, or, put beside the character after
         # it, before that character, on the side that's read first (which is
         # elsewhere where the two are read in different directions). The
-        # characters of a cluster (e.g. lam-alef) share its width.
+        # graphemes of a cluster (e.g. lam-alef) share its width, and an index
+        # inside a grapheme (e.g. between ha and the vowel sign i drawn
+        # before it in हि, which the caret is only put at by typing there or
+        # setting its index) is where the grapheme ends.
         # (both in one array, as they're kept, see `_finishLayout`)
         caretPlaces = np.zeros((2, n + 1))
         caretX, caretXDown = caretPlaces
         caretLines = np.zeros(n + 1, dtype=int)
         # whether each character is read right to left
         charRtl = (np.asarray(shaped.levels, dtype=int) % 2).astype(bool)
+        # where graphemes start (None if at every index), which are the only
+        # places the caret is moved to (see `_caretPlaces`)
+        graphemeStarts = shaped.graphemeStarts
+        if graphemeStarts is not None:
+            graphemeStarts = np.asarray(graphemeStarts)
         if n:
             # the left of each character's cluster, how many characters it
             # has and how wide it is, and whether it's read right to left
@@ -1777,16 +1789,10 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             lefts = np.zeros(n)
             lefts[clusterFirsts] = np.concatenate(clusterLefts)
             lefts = lefts[firstOf]
-            nInCluster = np.asarray(shaped.clusterEnds) - firstOf
+            clusterEnds = np.asarray(shaped.clusterEnds)
+            nInCluster = clusterEnds - firstOf
             widths = spacedArray[firstOf]
             readRtl = charRtl[firstOf]
-
-            def after(k):
-                """Where the caret goes after `k` of the characters of each
-                character's cluster."""
-                return lefts + np.where(
-                    readRtl, widths * (nInCluster - k) / nInCluster,
-                    widths * k / nInCluster)
 
             if nInCluster.max() == 1:
                 # (each character a cluster of its own, as in most text, so
@@ -1796,11 +1802,29 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 caretXDown[:n] = lefts + before
                 caretX[1:] = lefts + (widths - before)
             else:
-                # (by the character before it, which is k = i - first of its
-                # cluster, or after it, k + 1, on its line)
-                k = np.arange(n) - firstOf
-                caretXDown[:n] = after(k)
-                caretX[1:] = after(k + 1)
+                # (by the character before it, after k = i - first of the
+                # graphemes of its cluster, or after it, k + 1, on its line;
+                # or, with graphemes of more than one character, after the
+                # graphemes of its cluster which start before or at it,
+                # counting its first character as starting one, as it's
+                # where the cluster's width starts)
+                if graphemeStarts is None:
+                    k = np.arange(n) - firstOf
+                    kAfter = k + 1
+                    nUnits = nInCluster
+                else:
+                    unitStarts = graphemeStarts[:n] | (firstOf == np.arange(n))
+                    counted = np.zeros(n + 1)
+                    np.cumsum(unitStarts, out=counted[1:])
+                    k = counted[:n] - counted[firstOf]
+                    kAfter = counted[1:] - counted[firstOf]
+                    nUnits = counted[clusterEnds] - counted[firstOf]
+                caretXDown[:n] = lefts + np.where(
+                    readRtl, widths * (nUnits - k) / nUnits,
+                    widths * k / nUnits)
+                caretX[1:] = lefts + np.where(
+                    readRtl, widths * (nUnits - kAfter) / nUnits,
+                    widths * kAfter / nUnits)
             caretLines[1:] = lineNs
         # except at the start of a line, where the caret goes at the end of
         # the line it's read from (beside its first character as it's read,
@@ -1871,9 +1895,11 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
                 (x, yTop, x, yBot, x, yBot, x, yTop))
             charTexcoords[blankChars] = dotTexcoords
 
-        # (for moving the caret along lines, see `_moveCaretAcross`)
+        # (for moving the caret along lines, see `_moveCaretAcross`, and only
+        # to where graphemes start, see `_caretPlaces`)
         self._charRtl = charRtl.tolist()
         self._lineRtl = lineRtl
+        self._caretStops = graphemeStarts
 
         self._finishLayout(
             layoutKey, n, charVertices, charTexcoords, lineNs, customColors,
@@ -2728,13 +2754,25 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         else:
             print("Received unhandled cursor motion type: ", key)
 
+    def _caretStopsAt(self, onLine):
+        """Indices the caret can be moved to of those where `onLine` (a bool
+        array over the indices, 0 to the length of the text) is True: where
+        graphemes start, so not between a letter and a mark on it (e.g. in
+        हि or بَ), or inside consonants joined by a virama (see
+        `shaping.graphemeStarts`)."""
+        stops = self.__dict__.get('_caretStops')
+        if stops is not None:
+            onLine = onLine & stops
+        return np.flatnonzero(onLine)
+
     def _caretPlaces(self, line):
         """Places the caret can be on a line of text: a list of (x, index,
         upstream), where x is along the line as it's laid out (see
-        `_caretLayoutX` and `Caret.upstream`)."""
+        `_caretLayoutX` and `Caret.upstream`), at the start of each grapheme
+        (see `_caretStopsAt`)."""
         xs = self._caretLayoutX
         places = []
-        for i in np.flatnonzero(self._caretLines == line):
+        for i in self._caretStopsAt(self._caretLines == line):
             for side, upstream in enumerate((True, False)):
                 places.append((xs[side, i], int(i), upstream))
         return places
@@ -2908,7 +2946,8 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
     def _caretPlacesInFrame(self):
         """Every place the caret can be: a list of (line, x, index,
         upstream), x along the line in the text's own frame (see
-        `_toTextFrame`) and `upstream` as `Caret.upstream`."""
+        `_toTextFrame`) and `upstream` as `Caret.upstream`, at the start of
+        each grapheme (see `_caretStopsAt`)."""
         self._ensureLayout()
         n = len(self._text)
         if self.__dict__.get('_caretLayoutX') is None:
@@ -2917,8 +2956,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         # (as the layout says, see `_layoutShaped`)
         xs = self._caretLayoutX
         return [
-            (int(self._caretLines[i]), xs[side, i], i, side == 0)
-            for i in range(n + 1) for side in (0, 1)]
+            (int(self._caretLines[i]), xs[side, i], int(i), side == 0)
+            for i in self._caretStopsAt(np.ones(n + 1, dtype=bool))
+            for side in (0, 1)]
 
     def _caretPlaceAt(self, pix):
         """The place the caret can be which is nearest to a point on screen

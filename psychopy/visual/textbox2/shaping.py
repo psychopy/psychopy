@@ -39,7 +39,8 @@ from itertools import repeat
 import uharfbuzz as hb
 from bidi import algorithm as _bidi
 
-__all__ = ['ShapedGlyph', 'ShapedText', 'bidiLevels', 'reorderLine']
+__all__ = ['ShapedGlyph', 'ShapedText', 'bidiLevels', 'graphemeStarts',
+           'reorderLine']
 
 # HarfBuzz positions are in 1/64ths of a pixel when its font is scaled by 64
 # times the pixel size (as `GLFont.hbFont` is, like FreeType's 26.6 values)
@@ -142,6 +143,111 @@ def _scriptRuns(text, start, end):
         current = script
     runs.append((runStart, end, current))
     return runs
+
+
+# viramas which join the consonants either side of them into one grapheme
+# (Unicode's InCB=Linker: Devanagari, Bengali, Gujarati, Oriya, Telugu and
+# Malayalam), and the consonants of those scripts (InCB=Consonant), by where
+# they are in their script's block (each 128 characters, from U+0900)
+_LINKERS = frozenset('\u094d\u09cd\u0acd\u0b4d\u0c4d\u0d4d')
+_LINKER_BLOCKS = frozenset(ord(char) & ~0x7f for char in _LINKERS)
+_CONSONANT_OFFSETS = frozenset(range(0x15, 0x3b)) | frozenset(range(0x58, 0x60))
+_CONSONANT_EXTRA = frozenset(
+    '\u0978\u0979\u097a\u097b\u097c\u097d\u097e\u097f\u09f0\u09f1\u0b71')
+
+
+def _graphemeKind(char):
+    """What a character is to grapheme boundaries (see `graphemeStarts`):
+    'extend' (a combining mark, ZWJ, ZWNJ...), 'spacing' (a vowel sign
+    which takes up space, e.g. Devanagari ा), 'linker' (a virama which joins
+    consonants), 'consonant' (one it joins), 'ri' (a regional indicator, two
+    of which are a flag), 'control' (e.g. '\\n', or an invisible formatting
+    character) or 'other'."""
+    try:
+        return _graphemeKinds[char]
+    except KeyError:
+        pass
+    code = ord(char)
+    category = unicodedata.category(char)
+    if char in _LINKERS:
+        kind = 'linker'
+    elif (category in ('Mn', 'Me') or char in '\u200c\u200d'
+            or 0x1f3fb <= code <= 0x1f3ff  # (emoji skin tones)
+            or 0xe0020 <= code <= 0xe007f):  # (emoji tags)
+        kind = 'extend'
+    elif category == 'Mc' or char in '\u0e33\u0eb3':  # (Thai and Lao am)
+        kind = 'spacing'
+    elif category in ('Cc', 'Cf', 'Zl', 'Zp'):
+        kind = 'control'
+    elif 0x1f1e6 <= code <= 0x1f1ff:
+        kind = 'ri'
+    elif category == 'Lo' and (code & ~0x7f) in _LINKER_BLOCKS and (
+            (code & 0x7f) in _CONSONANT_OFFSETS or char in _CONSONANT_EXTRA):
+        kind = 'consonant'
+    else:
+        kind = 'other'
+    _graphemeKinds[char] = kind
+    return kind
+
+
+# what each character asked about is to grapheme boundaries (see
+# `_graphemeKind`)
+_graphemeKinds = {}
+
+# kinds of character which don't start a grapheme (after another character)
+_CONTINUING = frozenset({'extend', 'spacing', 'linker', 'ri'})
+
+
+def graphemeStarts(text):
+    """Where each grapheme of the text starts: each character as a reader
+    sees it, which is where a caret can go between characters. A grapheme is
+    a character with any marks on it (e.g. Devanagari हि, ha with the vowel
+    sign i, or Arabic بَ, beh with a fatha), or consonants joined by a virama
+    (e.g. क्ष), or a flag (two regional indicators).
+
+    These are the extended grapheme clusters of Unicode (UAX #29), with rule
+    GB9c for consonants joined by a virama, worked out from the Unicode
+    category of each character (as the grapheme cluster break property isn't
+    in `unicodedata`). Prepended characters (e.g. U+0600) and conjoining
+    Korean jamo (but not syllables, which are one character) aren't joined to
+    what's after them, and an emoji joined by ZWJ to the one before it is a
+    grapheme of its own.
+
+    Parameters
+    ----------
+    text : str
+        The text.
+
+    Returns
+    -------
+    list[bool] or None
+        Whether a grapheme starts at each index of the text, and at its end
+        (so `len(text) + 1` values), or None if one starts at every index (as
+        in most text, with no marks).
+    """
+    kinds = set(map(_graphemeKind, set(text)))
+    if not kinds & _CONTINUING:
+        return None
+    starts = [True] * (len(text) + 1)
+    previous = 'control'  # (as at the start of the text)
+    conjunct = 0  # (1 after a consonant, 2 after a consonant and a virama)
+    flags = 0  # (regional indicators in a row)
+    for i, char in enumerate(text):
+        kind = _graphemeKinds[char]
+        if previous != 'control' and (
+                kind in ('extend', 'spacing', 'linker')
+                or kind == 'consonant' and conjunct == 2
+                or kind == 'ri' and flags % 2):
+            starts[i] = False
+        if kind == 'consonant':
+            conjunct = 1
+        elif kind == 'linker':
+            conjunct = 2 if conjunct else 0
+        elif kind != 'extend':
+            conjunct = 0
+        flags = flags + 1 if kind == 'ri' else 0
+        previous = kind
+    return starts
 
 
 def _paragraphs(text):
@@ -494,6 +600,12 @@ class ShapedText:
     glyphs : list[list[ShapedGlyph]]
         Glyphs of each cluster, left to right, given for its first character
         (empty for the others).
+    graphemeStarts : list[bool] or None
+        Whether a grapheme (a character as a reader sees it, e.g. one with
+        marks on it) starts at each index of the text, and at its end, or None
+        if one starts at every index (see `graphemeStarts`). A grapheme can
+        be in more than one cluster (e.g. a letter and a diacritic), and a
+        cluster can have more than one (e.g. lam-alef).
     """
 
     def __init__(self, hbFont, text, baseDir=None, language=None,
@@ -504,6 +616,7 @@ class ShapedText:
         self.ltrFeatures = dict(ltrFeatures or {})
         self.rtlFeatures = dict(rtlFeatures or {})
         self.levels, self.baseLevels = bidiLevels(text, baseDir=baseDir)
+        self.graphemeStarts = graphemeStarts(text)
         n = len(text)
         self.clusterStart = list(range(n))
         self.advances = [0.0] * n

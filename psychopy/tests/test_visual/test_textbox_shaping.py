@@ -498,6 +498,46 @@ def devanagariFont():
     pytest.skip("no font with Devanagari glyphs")
 
 
+T, F = True, False
+
+
+@pytest.mark.parametrize('text, expected', [
+    # no marks, so a grapheme starts at every index
+    ('', None),
+    ('abc', None),
+    (LAM + ALEF, None),
+    # a letter and a vowel sign or marks on it
+    ('हि', [T, F, T]),
+    ('में', [T, F, F, T]),
+    (BEH + FATHA + TEH, [T, F, T, T]),
+    # consonants joined by a virama, and a vowel sign on them
+    ('क्ष', [T, F, F, T]),
+    ('स्थिति', [T, F, F, F, T, F, T]),
+    ('धर्म', [T, T, F, F, T]),
+    # (with a ZWJ for the half form)
+    ('क्\u200dष', [T, F, F, F, T]),
+    # (but not in Tamil, whose virama doesn't join them)
+    ('க்ஷ', [T, F, T, T]),
+    # a mark at the start of the text or a line is a grapheme of its own
+    ('\u0301a', [T, T, T]),
+    ('a\n\u0301', [T, T, T, T]),
+    # flags: regional indicators in pairs
+    ('\U0001F1EC\U0001F1E7\U0001F1EB\U0001F1F7', [T, F, T, F, T]),
+])
+def test_graphemeStarts(text, expected):
+    assert shaping.graphemeStarts(text) == expected
+
+
+def test_shaped_graphemeStarts(hbFont):
+    # shaped text has where its graphemes start, shared with copies (which
+    # shaping again doesn't change)
+    shaped = ShapedText(hbFont, BEH + FATHA + TEH, baseDir='R')
+    assert shaped.graphemeStarts == [T, F, T, T]
+    copy = shaped.copy()
+    copy.reshape(0, 2)
+    assert copy.graphemeStarts == [T, F, T, T]
+
+
 def test_shaped_script_after_latin(devanagariFont):
     # Devanagari after a Latin word (in one run read left to right) is shaped
     # as Devanagari, as it is on its own, not as Latin
