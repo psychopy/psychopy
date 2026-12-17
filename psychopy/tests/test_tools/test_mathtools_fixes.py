@@ -136,6 +136,64 @@ def test_distance_2d_to_1d():
 
 
 @pytest.mark.mathtools
+@pytest.mark.parametrize("nCol", [2, 3])
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_distance_shapes(nCol, dtype):
+    """Verify distance() for all documented input shape combinations."""
+    rng = np.random.default_rng(123456)
+    N = 7  # differs from nCol so a wrong axis or allocation fails
+    a = rng.uniform(-1.0, 1.0, (N, nCol))
+    b = rng.uniform(-1.0, 1.0, (N, nCol))
+    p = rng.uniform(-1.0, 1.0, (nCol,))
+    q = rng.uniform(-1.0, 1.0, (nCol,))
+    npDtype = np.dtype(dtype)
+    tol = 1e-5 if dtype == "float32" else 1e-12
+
+    # 1D to 1D returns a scalar and ignores `out`
+    d = distance(p, q, dtype=dtype)
+    assert np.ndim(d) == 0
+    assert np.isclose(d, np.linalg.norm(p - q), atol=tol)
+    assert np.isclose(distance(p, q, out=np.zeros((N,), dtype=dtype)), d)
+
+    # 1D to 2D and 2D to 1D
+    for v0, v1 in ((p, a), (a, p)):
+        d = distance(v0, v1, dtype=dtype)
+        assert d.shape == (N,)
+        assert d.dtype == npDtype
+        assert np.allclose(d, np.linalg.norm(a - p, axis=1), atol=tol)
+
+    # 2D to 2D, row-wise
+    d = distance(a, b, dtype=dtype)
+    assert d.shape == (N,)
+    assert d.dtype == npDtype
+    assert np.allclose(d, np.linalg.norm(a - b, axis=1), atol=tol)
+
+    # 2D to 2D where one input is a single row
+    row = p[np.newaxis, :]
+    for v0, v1 in ((row, a), (a, row)):
+        d = distance(v0, v1, dtype=dtype)
+        assert d.shape == (N,)
+        assert np.allclose(d, np.linalg.norm(a - p, axis=1), atol=tol)
+
+    # `out` is filled in place and returned for every array combination
+    expected = np.linalg.norm(a - b, axis=1)
+    for v0, v1, exp in (
+            (a, b, expected),
+            (a, p, np.linalg.norm(a - p, axis=1)),
+            (p, a, np.linalg.norm(a - p, axis=1))):
+        out = np.zeros((N,), dtype=dtype)
+        res = distance(v0, v1, out=out)
+        assert res is out
+        assert np.allclose(out, exp, atol=tol)
+
+    # invalid dimensions
+    with pytest.raises(ValueError):
+        distance(np.zeros((2, 2, 3)), p)
+    with pytest.raises(ValueError):
+        distance(1.0, 2.0)
+
+
+@pytest.mark.mathtools
 def test_normalize_with_separate_out():
     """Verify normalize() copies v into out when out is a distinct array."""
     v1d = np.array([3.0, 4.0])

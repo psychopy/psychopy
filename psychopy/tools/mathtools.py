@@ -1483,16 +1483,18 @@ def distance(v0, v1, out=None, dtype=None):
     v0 = np.asarray(v0, dtype=dtype)
     v1 = np.asarray(v1, dtype=dtype)
 
-    if v0.ndim == v1.ndim == 2 or (v0.ndim == 2 and v1.ndim == 1):
-        dist = np.zeros((v0.shape[0],), dtype=dtype) if out is None else out
-        dist[:] = np.sqrt(np.sum(np.square(v1 - v0), axis=1))
-    elif v0.ndim == v1.ndim == 1:
-        dist = np.sqrt(np.sum(np.square(v1 - v0)))
-    elif v0.ndim == 1 and v1.ndim == 2:
-        dist = np.zeros((v1.shape[0],), dtype=dtype) if out is None else out
-        dist[:] = np.sqrt(np.sum(np.square(v0 - v1), axis=1))
-    else:
+    if v0.ndim not in (1, 2) or v1.ndim not in (1, 2):
         raise ValueError("Input arguments have invalid dimensions.")
+
+    # Row-wise distances. Works for 1D-1D, 1D-2D, 2D-1D and 2D-2D inputs, the
+    # output shape follows the broadcast shape of the inputs.
+    d = np.sqrt(np.sum(np.square(v1 - v0), axis=-1))
+
+    if d.ndim == 0:  # both inputs are single vectors, `out` is ignored
+        return d
+
+    dist = np.zeros(d.shape, dtype=dtype) if out is None else out
+    dist[:] = d
 
     return dist
 
