@@ -101,6 +101,75 @@ def test_handleFileCollision_invalid_method():
             os.remove(path)
 
 
+def test_handleFileCollision_rename_extensionless_file_exists(tmp_path):
+    """Renaming an existing extensionless file must append _1 instead of raising OSError."""
+    path = tmp_path / "datafile"
+    path.write_text("existing")
+
+    handled_path = handleFileCollision(fileName=str(path),
+                                       fileCollisionMethod='rename')
+    assert handled_path == str(tmp_path / "datafile_1")
+
+
+def test_handleFileCollision_rename_extensionless_multiple_collisions(tmp_path):
+    """Repeated collisions on an extensionless file increment _1, _2, _3."""
+    base = tmp_path / "datafile"
+    base.write_text("0")
+
+    for i in range(1, 4):
+        handled_path = handleFileCollision(fileName=str(base),
+                                           fileCollisionMethod='rename')
+        expected = tmp_path / f"datafile_{i}"
+        assert handled_path == str(expected)
+        expected.write_text(str(i))
+
+
+def test_handleFileCollision_rename_extensionless_sibling_extensions(tmp_path):
+    """Extensionless stems (e.g. ExperimentHandler) still avoid sibling .ext collisions."""
+    base = tmp_path / "datafile"
+    (tmp_path / "datafile.csv").write_text("csv")
+
+    assert handleFileCollision(str(base), "rename") == str(tmp_path / "datafile_1")
+
+    (tmp_path / "datafile_1.psydat").write_text("psydat")
+    assert handleFileCollision(str(base), "rename") == str(tmp_path / "datafile_2")
+
+
+def test_handleFileCollision_rename_extensionless_mixed_collisions(tmp_path):
+    """Mixed extensionless and extended siblings both trigger counter increments."""
+    base = tmp_path / "datafile"
+    base.write_text("plain")
+    (tmp_path / "datafile_1.csv").write_text("csv")
+
+    assert handleFileCollision(str(base), "rename") == str(tmp_path / "datafile_2")
+
+
+def test_handleFileCollision_rename_dot_in_parent_directory(tmp_path):
+    """Dots in parent directory names must not be mistaken for file extensions."""
+    subdir = tmp_path / "v1.0"
+    subdir.mkdir()
+
+    plain = subdir / "datafile"
+    plain.write_text("plain")
+    assert handleFileCollision(str(plain), "rename") == str(subdir / "datafile_1")
+
+    csv_file = subdir / "results.csv"
+    csv_file.write_text("a,b\n1,2\n")
+    assert handleFileCollision(str(csv_file), "rename") == str(subdir / "results_1.csv")
+    (subdir / "results_1.csv").write_text("a,b\n3,4\n")
+    assert handleFileCollision(str(csv_file), "rename") == str(subdir / "results_2.csv")
+
+
+def test_handleFileCollision_extensionless_overwrite_and_fail(tmp_path):
+    """Overwrite and fail modes behave consistently on extensionless files."""
+    path = tmp_path / "datafile"
+    path.write_text("existing")
+
+    assert handleFileCollision(str(path), "overwrite") == str(path)
+    with pytest.raises(OSError):
+        handleFileCollision(str(path), "fail")
+
+
 if __name__ == '__main__':
     test_handleFileCollision_overwrite()
     test_handleFileCollision_fail()
