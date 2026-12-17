@@ -211,22 +211,35 @@ def dictFromString(val):
         val = str(val)
     # strip spaces
     val = val.strip()
-    # try to evaluate with ast across candidate outer brace wrappings
+    # Build a small list of versions of the string to try parsing as a Python dict.
+    # Users often leave off the outer curly braces (e.g. "'a': 1, 'b': 2") or omit
+    # one side (e.g. "'a': 1}" or "{'a': 1"), while inner values can contain their
+    # own braces (e.g. "'a': {'x': 1}"). Trying the raw string first and then adding
+    # missing outer braces lets ast.literal_eval handle nested structures safely.
     candidates = [val]
     if not val.startswith("{"):
+        # Wrap both sides first (handles "'a': 1" and "'a': {'x': 1}")
         candidates.append(f"{{{val}}}")
         if val.endswith("}"):
+            # Also try adding an opening brace (handles "'a': 1}")
             candidates.append(f"{{{val}")
     elif not val.endswith("}") or val.count("{") > val.count("}"):
+        # Add a missing closing brace (handles "{'a': 1" and "{'a': {'x': 1}")
         candidates.append(f"{val}}}")
+
+    # Try each version with ast.literal_eval and return the first valid dict
     for candidate in candidates:
         try:
             iterable = ast.literal_eval(candidate)
             if isinstance(iterable, dict):
                 return iterable
         except (ValueError, SyntaxError, TypeError):
-            pass  # e.g. "yes, no" won't work. We'll go on and try another way
-    # try manually if ast fails
+            pass  # e.g. "yes, no" or unquoted keys like "a: 1, b: 2"
+
+    # Fall back to manual comma/colon splitting when ast.literal_eval fails
+    # (for example, unquoted keys like "a: 1, b: 2"). Strip a leading "{" if
+    # present, and strip a trailing "}" when there are more "}" than "{" so
+    # balanced braces inside a value (such as "a: {'x': 1}") stay intact.
     inner = val
     if inner.startswith("{"):
         inner = inner[1:]
