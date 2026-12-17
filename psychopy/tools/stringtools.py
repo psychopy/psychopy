@@ -337,22 +337,23 @@ def makeValidVarName(name, case="camel"):
     # Split by underscore
     name = name.split("_")
     name = [word for word in name if len(word)]
-    # Remove numbers from start
-    while name[0].isnumeric():
+    # Remove numbers from start; guard against an empty list when the input has
+    # no remaining identifier words (e.g. "", "123", "!!!", or "___")
+    while name and name[0].isnumeric():
         name = name[1:]
     # Process each word
     processed = []
     for i, word in enumerate(name):
-        # Handle case
+        # Handle case; use a 1-tuple for "upper" so substrings like "up" or "" do not match
         word = word.lower()
-        if case in ("upper"):
+        if case in ("upper",):
             word = word.upper()
-        if case in ("title", "camel"):
+        elif case in ("title", "camel"):
             if case == "camel" and i == 0:
                 word = word.lower()
             else:
                 word = word.title()
-        if case in ("snake", "lower"):
+        elif case in ("snake", "lower"):
             word = word.lower()
         # Append word
         processed.append(word)
