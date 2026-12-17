@@ -261,9 +261,7 @@ def computeChecksum(fpath, method='sha256', writeOut=None):
 
     hashobj = methodObj[method]()
     with open(fpath, "rb") as f:
-        chunk = f.read(4096)
-        while chunk != b"":
-            chunk = f.read(4096)
+        while chunk := f.read(4096):
             hashobj.update(chunk)
 
     checksumStr = hashobj.hexdigest()
@@ -325,7 +323,9 @@ def refreshBundlePaths():
     pluginTopLevelDirs = os.listdir(pluginBaseDir)
     for pluginDir in pluginTopLevelDirs:
         fullPath = os.path.join(pluginBaseDir, pluginDir)
-        allDists = importlib.metadata.distributions(path=pluginDir)
+        if not os.path.isdir(fullPath):
+            continue
+        allDists = list(importlib.metadata.distributions(path=[fullPath]))
         if not allDists:  # no packages found, move on
             continue
 
@@ -524,7 +524,8 @@ def listPlugins(which='all'):
     elif which == 'startup':
         return list(prefs.general['startUpPlugins'])  # copy this
     elif which == 'unloaded':
-        return [p for p in listPlugins('all') if p in listPlugins('loaded')]
+        loaded = listPlugins('loaded')
+        return [p for p in listPlugins('all') if p not in loaded]
     elif which == 'failed':
         return list(_failed_plugins_)  # copy
     else:
@@ -688,6 +689,7 @@ def loadPlugin(plugin):
 
     # go over entry points, looking for objects explicitly for psychopy
     validEntryPoints = collections.OrderedDict()  # entry points to assign
+    hasFailedEntryPoint = False
     for fqn, attrs in entryMap.items():
         if not fqn.startswith('psychopy'):
             continue
@@ -810,6 +812,7 @@ def loadPlugin(plugin):
                 # log message
                 logging.error(msg)
 
+                hasFailedEntryPoint = True
                 if plugin not in _failed_plugins_:
                     _failed_plugins_.append(plugin)
 
@@ -860,7 +863,7 @@ def loadPlugin(plugin):
 
     # If we made it here on a previously failed plugin, it was likely fixed and
     # can be removed from the list.
-    if plugin not in _failed_plugins_:
+    if not hasFailedEntryPoint and plugin in _failed_plugins_:
         try:
             _failed_plugins_.remove(plugin)
         except ValueError:
