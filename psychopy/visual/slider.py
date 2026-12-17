@@ -260,7 +260,7 @@ class Slider(MinimalStim, WindowMixin, ColorMixin):
 
         # set autoLog (now that params have been initialised)
         self.autoLog = autoLog
-        if autoLog:
+        if autoLog and logging.isEnabledFor(logging.EXP):
             logging.exp("Created %s = %s" % (self.name, repr(self)))
         self.status = NOT_STARTED
         self.responseClock = core.Clock()
@@ -643,8 +643,11 @@ class Slider(MinimalStim, WindowMixin, ColorMixin):
         """
         Calculates location and size of marker based on own location and size
         """
-        # Calculate pos
-        pos = self._ratingToPos(self.rating or 0)
+        # Calculate pos: where the marker is shown, which isn't always the
+        # rating (e.g. while dragging, or the start value before any rating);
+        # (markerPos isn't set until the slider is first laid out)
+        markerPos = self.__dict__.get('markerPos')
+        pos = self._ratingToPos(markerPos if markerPos is not None else 0)
         # Get size (and correct for norm)
         size = layout.Size([min(self._size.pix)]*2, 'pix', self.win)
         # Store marker details

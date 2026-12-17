@@ -179,7 +179,7 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
 
         self.style = style
 
-        if self.autoLog:
+        if self.autoLog and logging.isEnabledFor(logging.EXP):
             logging.exp("Created {} = {}".format(self.name, repr(self)))
 
     def __repr__(self, complete=False):
@@ -274,7 +274,6 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
             Parameters
             ----------
             items : List of dicts
-            headers : List of column headers for each item
             """
             def isPresent(d, field):
                 # check if the field is there and not empty on this row
@@ -425,7 +424,7 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
                 font=item['font'] or self.font)
         # Resize textbox to be at least as tall as the text
         question._updateVertices()
-        textHeight = getattr(question.boundingBox._size, question.units)[1]
+        textHeight = getattr(question._tightSize, question.units)[1]
         if textHeight > question.size[1]:
             question.size[1] = textHeight + question.padding[1] * 2
             question._layout()
@@ -448,8 +447,6 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
         ----------
         item : dict
             The dict entry for a single item
-        question : TextStim
-            The question text object
 
         Returns
         -------
@@ -482,8 +479,6 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
         ----------
         item : dict
             The dict entry for a single item
-        pos : tuple
-            position of response object
 
         Returns
         -------
@@ -611,8 +606,6 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
         ----------
         item : dict
             The dict entry for a single item
-        pos : tuple
-            position of response object
 
         Returns
         -------
@@ -644,7 +637,7 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
             resp.borderColor = "red"
         # Resize textbox to be at least as tall as the text
         resp._updateVertices()
-        textHeight = getattr(resp.boundingBox._size, resp.units)[1]
+        textHeight = getattr(resp._tightSize, resp.units)[1]
         if textHeight > resp.size[1]:
             resp.size[1] = textHeight + resp.padding[1] * 2
             resp._layout()
@@ -837,13 +830,7 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
         [decoration.draw() for decoration in self._externalDecorations]
 
     def _drawCtrls(self):
-        """Draw elements on form within border range.
-
-        Parameters
-        ----------
-        items : List
-            List of TextStim or Slider item from survey
-        """
+        """Draw elements on form within border range."""
         for idx, item in enumerate(self.items):
             for element in [item['itemCtrl'], item['responseCtrl']]:
                 if element is None:  # e.g. because this has no resp obj

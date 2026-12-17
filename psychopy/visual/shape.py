@@ -7,6 +7,8 @@
 # Copyright (C) 2002-2018 Jonathan Peirce (C) 2019-2025 Open Science Tools Ltd.
 # Distributed under the terms of the GNU General Public License (GPL)
 
+import copy
+
 import numpy
 
 
@@ -196,7 +198,7 @@ class BaseShapeStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
         # set autoLog now that params have been initialised
         wantLog = autoLog is None and self.win.autoLog
         self.__dict__['autoLog'] = autoLog or wantLog
-        if self.autoLog:
+        if self.autoLog and logging.isEnabledFor(logging.EXP):
             logging.exp("Created %s = %s" % (self.name, str(self)))
 
     @attributeSetter
@@ -297,9 +299,9 @@ class BaseShapeStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
         can be manually specified
         """
         d = numpy.pi * 2 / edges
-        vertices = numpy.asarray(
-            [numpy.asarray((numpy.sin(e * d), numpy.cos(e * d))) * radius
-             for e in range(int(round(edges)))])
+        angles = numpy.arange(int(round(edges))) * d
+        vertices = numpy.column_stack(
+            (numpy.sin(angles), numpy.cos(angles))) * radius
         return vertices
 
     @staticmethod
@@ -620,6 +622,10 @@ class ShapeStim(BaseShapeStim):
         self._initParamsOrig = dir()
         self._initParamsOrig.remove('self')
 
+        # the vertices are given to (and so tesselated by) BaseShapeStim, once
+        # it has set up what they're tesselated with: the winding rule is set
+        # first, as BaseShapeStim doesn't set it
+        self.windingRule = windingRule
         super(ShapeStim, self).__init__(
             win,
             units=units,
@@ -627,8 +633,8 @@ class ShapeStim(BaseShapeStim):
             colorSpace=colorSpace,
             lineColor=lineColor,
             fillColor=fillColor,
-            vertices=None,  # dummy verts
-            closeShape=self.closeShape,
+            vertices=vertices,
+            closeShape=closeShape,
             pos=pos,
             size=size,
             anchor=anchor,
@@ -649,18 +655,13 @@ class ShapeStim(BaseShapeStim):
             lineColorSpace=lineColorSpace
         )
 
-        self.closeShape = closeShape
-        self.windingRule = windingRule
-        self.vertices = vertices
-        self.border = vertices
-
         # remove deprecated params (from ShapeStim.__init__):
         self._initParams = self._initParamsOrig
 
         # set autoLog now that params have been initialised
         wantLog = autoLog or autoLog is None and self.win.autoLog
         self.__dict__['autoLog'] = wantLog
-        if self.autoLog:
+        if self.autoLog and logging.isEnabledFor(logging.EXP):
             logging.exp("Created %s = %s" % (self.name, str(self)))
 
     def _legacyTesselate(self, newVertices):
@@ -670,9 +671,7 @@ class ShapeStim(BaseShapeStim):
         # likely requires changes in ContainerMixin to iterate over each
         # border loop
         from psychopy.contrib import tesselate
-        import copy
 
-        self.border = copy.deepcopy(newVertices)
         tessVertices = []  # define to keep the linter happy
         if self.closeShape:
             # convert original vertices to triangles (= tesselation) if
@@ -711,6 +710,9 @@ class ShapeStim(BaseShapeStim):
             Nx2 array of points (eg., `[[-0.5, 0], [0, 0.5], [0.5, 0]`).
 
         """
+        # the outline, as the vertices are before tesselating (while a shape
+        # has one, `contains` tests against its outline, so holes count)
+        self.border = copy.deepcopy(newVertices)
         if USE_LEGACY_GL:
             self._legacyTesselate(newVertices)
             return
@@ -854,6 +856,8 @@ class ShapeStim(BaseShapeStim):
 
         _prog = self.win._progSignedFrag  # shader program handle
         gt.useProgram(_prog)
+        # (looked up once per program, see `Window._getUniformLocation`)
+        uColor = self.win._getUniformLocation(_prog, b'uColor')
 
         if self.interpolate:
             gt.enable('GL_LINE_SMOOTH')
@@ -862,22 +866,24 @@ class ShapeStim(BaseShapeStim):
             gt.disable('GL_LINE_SMOOTH')
             gt.disable('GL_MULTISAMPLE')
 
+        # the fill and border are drawn in the same frame
+        gt.setUniformMatrix(
+            _prog,
+            self.win._getUniformLocation(_prog, b'uProjectionMatrix'),
+            win._projectionMatrix,
+            transpose=True)
+        gt.setUniformMatrix(
+            _prog,
+            self.win._getUniformLocation(_prog, b'uModelViewMatrix'),
+            win._getPixViewMatrix(),
+            transpose=True)
+
         # fill interior triangles if there are any
         if (self.closeShape and
                 self.verticesPix.shape[0] > 2 and
                 self._fillColor != None):
             gt.setUniformValue(
-                _prog, b'uColor', self._fillColor.render('rgba1'))
-            gt.setUniformMatrix(
-                _prog, 
-                b'uProjectionMatrix', 
-                win._projectionMatrix, 
-                transpose=True)
-            gt.setUniformMatrix(
-                _prog, 
-                b'uModelViewMatrix', 
-                win._getPixViewMatrix(), 
-                transpose=True)
+                _prog, uColor, self._fillColor.render('rgba1'))
             gt.drawClientArrays(
                 {'gl_Vertex': self.verticesPix},
                 'GL_TRIANGLES')
@@ -886,17 +892,7 @@ class ShapeStim(BaseShapeStim):
         if self._borderColor != None and self.lineWidth:
             GL.glLineWidth(self.lineWidth * self.win.pixScaleFactor)
             gt.setUniformValue(
-                _prog, b'uColor', self._borderColor.render('rgba1'))
-            gt.setUniformMatrix(
-                _prog, 
-                b'uProjectionMatrix', 
-                win._projectionMatrix, 
-                transpose=True)
-            gt.setUniformMatrix(
-                _prog, 
-                b'uModelViewMatrix', 
-                win._getPixViewMatrix(), 
-                transpose=True)
+                _prog, uColor, self._borderColor.render('rgba1'))
             gt.drawClientArrays(
                 {'gl_Vertex': self._borderPix},
                 'GL_LINE_LOOP' if self.closeShape else 'GL_LINE_STRIP')

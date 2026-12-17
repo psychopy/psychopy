@@ -4,6 +4,8 @@ py.test -k polygon --cov-report term-missing --cov visual/helpers.py
 """
 from pathlib import Path
 
+import pytest
+
 from psychopy import visual, monitors, layout
 from psychopy.tests import utils
 from psychopy.visual import helpers
@@ -224,6 +226,24 @@ def test_border_contains():
     s.border = thingVert
     for p in hole_pts:
         assert (not s.contains(p))
+
+
+@pytest.mark.parametrize("legacyGL", [True, False])
+def test_border_is_outline(legacyGL, monkeypatch):
+    # .border is the outline (the vertices, untesselated), however the vertices
+    # are given (a named shape or a number of edges too) and after they change
+    from psychopy.visual import shape
+    import numpy as np
+    monkeypatch.setattr(shape, "USE_LEGACY_GL", legacyGL)
+    win.units = 'height'
+    for vertices in ('circle', 'cross', 5, [(0, 0), (.1, 0), (0, .1)]):
+        s = visual.ShapeStim(win, vertices=vertices)
+        for change in (None, [(-.1, -.1), (.1, -.1), (.1, .1), (-.2, 0)], 'star7'):
+            if change is not None:
+                s.vertices = change
+            label = f"vertices={vertices!r}, then {change!r}"
+            assert not isinstance(s.border, (str, int)), f"{label}: border is {s.border!r}"
+            assert np.allclose(s.border, s.vertices), f"{label}: border isn't the vertices"
 
 
 def test_line_overlaps():

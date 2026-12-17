@@ -208,6 +208,10 @@ def logAttrib(obj, log, attrib, value=None):
     """
     # Default to autoLog if log isn't set explicitly
     if log or log is None and obj.autoLog == True:
+        # describing the value and the object can be slow (e.g. a Slider's
+        # repr is its whole str), so don't for a message no log would keep
+        if not logging.isEnabledFor(logging.EXP):
+            return
         if value is None:
             value = getattr(obj, attrib)
 

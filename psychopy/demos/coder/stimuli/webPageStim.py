@@ -2,9 +2,9 @@
 # -*- coding: utf-8 -*-
 
 """
-Demo of WebBrowserStim
+Demo of WebPageStim
 
-WebBrowserStim shows a web page in the window, which can be used with the mouse
+WebPageStim shows a web page in the window, which can be used with the mouse
 and keyboard. This page is a short form; when it is submitted, the page sends
 the answers to the experiment with `psychopy.send()`, which `getMessages()`
 returns. Pages can be loaded from the internet by giving their address
@@ -54,7 +54,7 @@ instructions = visual.TextStim(
     pos=(0, 0.45), height=0.03)
 
 # the page is laid out at the size it is drawn on screen
-page = visual.WebBrowserStim(
+page = visual.WebPageStim(
     win, source=FORM, size=(1.0, 0.75), pos=(0, 0), waitForLoad=True)
 page.focus()  # so typing goes to it straight away
 

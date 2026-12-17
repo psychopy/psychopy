@@ -371,6 +371,23 @@ class Color:
         # Store requested colour and space (or defaults, if none given)
         self._requested = color
         self._requestedSpace = space
+        # Named colours (and None or "", which mean "none") are the most common,
+        # and parsing them is most of the cost of making a colour, so set them
+        # directly, as `validate` and the `named` setter would (a name sets the
+        # space to "named", whatever space is given). "None" is left to
+        # `validate`, as it reads it as the value None rather than as a name.
+        if color is None or isinstance(color, str) and (
+                color == "" or color != "None" and color.lower() in colorNames):
+            name = color or "none"
+            key = name.lower()
+            self.valid = True
+            # (a copy, so the table of named colours can't be changed through it)
+            self._franca = colorNames[key][:3].copy()
+            if key in ('none', 'transparent'):
+                self._alpha = np.float64(0)  # as `self.alpha = 0` would store
+            self._cache = {'named': name}
+            self._renderCache = {}
+            return
         # Validate and prepare values
         color, space = self.validate(color, space)
         # Convert to lingua franca
@@ -498,11 +515,32 @@ class Color:
     def __copy__(self):
         return self.__deepcopy__()
 
-    def __deepcopy__(self):
-        dupe = self.__class__(
-            self._requested, self._requestedSpace, self.contrast)
-        dupe.rgba = self.rgba
+    def __deepcopy__(self, memo=None):
+        # Copy the values this color holds directly, rather than making a new
+        # color from the value originally requested then overwriting it with
+        # them: parsing that value again took most of the time, and colors are
+        # copied by every operator and every uncached `render`
+        dupe = self.__class__.__new__(self.__class__)
+        dupe._cache = {}
+        dupe._renderCache = {}
+        contrast = self.contrast
+        dupe.contrast = contrast if isinstance(contrast, (int, float)) else 1
+        dupe.conematrix = self.conematrix
+        dupe._requested = self._requested
+        dupe._requestedSpace = self._requestedSpace
         dupe.valid = self.valid
+        alpha = self.alpha
+        if hasattr(self, '_franca'):
+            # same type as when the copy was made from `rgba`, i.e. with alpha
+            # appended (so an int color only stays int if its alpha is too)
+            dupe._franca = np.array(
+                self._franca, dtype=np.result_type(self._franca, alpha))
+            dupe._cache['rgb'] = dupe._franca
+            # likewise an array of colors gets an alpha for each
+            if dupe._franca.ndim > 1 and np.ndim(alpha) == 0:
+                alpha = np.full(len(dupe._franca), alpha)
+        dupe.alpha = alpha
+
         return dupe
 
     def getReadable(self, contrast=4.5/21):

@@ -461,6 +461,67 @@ def test_glFont_rasterScale_atlas():
     assert GLFont(path, 200, rasterScale=2.).atlas.width == 4096
 
 
+@pytest.mark.parametrize('size, wholeSize, rasterScale', [
+    (12.5, 12, 1.), (19.8, 19, 1.), (25.7, 25, 1.),
+    # rendered at 39.6 texels, whole size below is 39 (19.5 * 2)
+    (19.8, 19.5, 2.), (12.7, 12.5, 2.),
+])
+def test_glFont_fractional_size(size, wholeSize, rasterScale):
+    # sizes in other units rarely come out to whole pixels, and glyphs are
+    # rendered at the size given, not the whole number of pixels below it
+    import freetype as ft
+    import string
+    from psychopy.tools.fontmanager import GLFont
+
+    path = _fontPath()
+    chars = string.ascii_letters
+    font = GLFont(path, size, rasterScale=rasterScale)
+    smaller = GLFont(path, wholeSize, rasterScale=rasterScale)
+
+    def advance(font):
+        return sum(font[c].advance[0] for c in chars)
+
+    def texels(font):
+        return sum((font[c].texcoords[2] - font[c].texcoords[0])
+                   * font.atlas.width for c in chars)
+
+    # glyphs are hinted to whole pixels, so are compared over many glyphs
+    assert texels(font) > texels(smaller)
+    if rasterScale == 1:
+        # (advances are measured at `size` whatever the resolution)
+        assert advance(font) > advance(smaller)
+    # text is as wide as the font's design says
+    face = ft.Face(str(path))
+    design = 0
+    for c in chars:
+        face.load_char(c, ft.FT_LOAD_NO_SCALE)
+        design += face.glyph.advance.x / face.units_per_EM
+    assert advance(font) == pytest.approx(design * size, rel=0.015)
+
+
+@pytest.mark.parametrize('size', [12.8, 30, 100])
+def test_glFont_capheight(size):
+    # capheight is how high the font's capitals reach, as designed, not the
+    # em size less the descender
+    import freetype as ft
+    from psychopy.tools.fontmanager import GLFont
+
+    path = _fontPath()
+    font = GLFont(path, size)
+    face = ft.Face(str(path))
+    face.load_char('H', ft.FT_LOAD_NO_SCALE)
+    design = face.glyph.outline.get_bbox().yMax / face.units_per_EM * size
+    assert font.capheight == pytest.approx(design)
+    # where the 'H' is drawn up to (hinted to whole pixels)
+    assert font['H'].offset[1] == pytest.approx(font.capheight, abs=1.5)
+    # measuring it doesn't change the glyphs fetched after
+    assert font['o'].size == GLFont(path, size)['o'].size
+    # setting it sets the size capitals are that tall at
+    font.capheight = design * 2
+    assert font.size == pytest.approx(size * 2)
+    assert font.capheight == pytest.approx(design * 2)
+
+
 def test_fontManager_rasterScale():
     # fonts rendered at different resolutions are kept separately
     from psychopy.tools.fontmanager import FontManager
@@ -499,3 +560,120 @@ def test_cursorToRay(scaledWin):
         assert np.allclose(ray, scaledWin.coordToRay(rightEdge))
     finally:
         scaledWin.setDefaultView()
+
+
+def _atlasBitmap(font, glyph):
+    """The texels of a glyph in its font's texture."""
+    u0, v0, u1, v1 = glyph.texcoords
+    width, height = font.atlas.width, font.atlas.height
+    return font.atlas.data[round(v0 * height):round(v1 * height),
+                           round(u0 * width):round(u1 * width)]
+
+
+@pytest.mark.parametrize('rasterScale', [1., 2.])
+def test_glFont_glyphByIndex(rasterScale):
+    # glyphs got by their index in the font (as text shaping gives them) are
+    # the same glyphs as those got by character, rendered the same way (so
+    # shaped text looks as other text does), but are kept apart from them
+    from psychopy.tools.fontmanager import GLFont
+
+    font = GLFont(_fontPath(), 30, rasterScale=rasterScale)
+    for char in 'Ag.-\u00b7':
+        index = font.hbFont.get_nominal_glyph(ord(char))
+        glyph = font.glyphByIndex(index)
+        # fetched once, then kept
+        assert font.glyphByIndex(index) is glyph
+        assert index not in font.glyphs
+        assert glyph.charcode == index
+        # in the texture
+        u0, v0, u1, v1 = glyph.texcoords
+        assert 0 <= u0 < u1 <= 1 and 0 <= v0 < v1 <= 1, char
+        # rendered as the glyph got by character is
+        byChar = font[char]
+        assert glyph.size == byChar.size, char
+        assert glyph.offset == byChar.offset, char
+        assert glyph.advance == byChar.advance, char
+        assert np.array_equal(
+            _atlasBitmap(font, glyph), _atlasBitmap(font, byChar)), char
+        # and got by character for shaped text by its index
+        assert font.glyphForChar(char) is glyph
+
+
+def test_glFont_glyphByIndex_light_hinting():
+    # glyphs got by index are hinted lightly: fitted to the pixel grid
+    # vertically, so a flat top or bottom (here, of an 'H') is sharp, but
+    # not horizontally, so they're as wide as designed and where shaping
+    # puts them (e.g. a mark over a letter) is right
+    import freetype as ft
+    from psychopy.tools.fontmanager import GLFont
+
+    path = _fontPath()
+    size = 30
+    font = GLFont(path, size)
+    face = ft.Face(str(path))
+    face.set_char_size(int(size * 64))
+    face.load_char('H', ft.FT_LOAD_RENDER | ft.FT_LOAD_NO_HINTING |
+                   ft.FT_LOAD_TARGET_LCD)
+    unhinted = np.array(face.glyph.bitmap.buffer, dtype=float).reshape(
+        face.glyph.bitmap.rows, face.glyph.bitmap.pitch)
+    unhintedWidth = face.glyph.bitmap.width
+    glyph = font.glyphForChar('H')
+    bitmap = _atlasBitmap(font, glyph).astype(float)
+    # as wide as unhinted, in the same place
+    assert glyph.size[0] == unhintedWidth
+    assert glyph.offset[0] == face.glyph.bitmap_left
+    # its stems are solid in its top row (an unhinted 'H' at this size has
+    # its top edge part way through a pixel, so its top row is partly
+    # covered)
+    assert unhinted[0].max() < 255
+    assert bitmap[0].max() == 255
+
+
+def test_glFont_hbFont():
+    # shaping with the font's HarfBuzz font gives positions in 1/64ths of a
+    # pixel at the font's size (as FreeType's are), whatever it's set to
+    import freetype as ft
+    import uharfbuzz as hb
+    from psychopy.tools.fontmanager import GLFont
+
+    path = _fontPath()
+    face = ft.Face(str(path))
+    text = 'Hello'
+    design = 0
+    for char in text:
+        face.load_char(char, ft.FT_LOAD_NO_SCALE)
+        design += face.glyph.advance.x / face.units_per_EM
+
+    font = GLFont(path, 30)
+    for size in (30, 12.8):
+        font.size = size
+        buf = hb.Buffer()
+        buf.add_str(text)
+        buf.guess_segment_properties()
+        # (no kerning, to compare with the advances of each glyph)
+        hb.shape(font.hbFont, buf, {'kern': False})
+        advance = sum(pos.x_advance for pos in buf.glyph_positions) / 64
+        assert advance == pytest.approx(design * size, abs=len(text) / 64)
+    # (the same HarfBuzz font, rescaled)
+    assert font.hbFont is font.hbFont
+
+
+def test_glFont_glyphByIndex_ligature():
+    # shaping Arabic gives glyphs which have no character of their own (here
+    # the lam-alef ligature), which are got by index
+    import uharfbuzz as hb
+    from psychopy.tools.fontmanager import GLFont
+
+    font = GLFont(_fontPath(), 30)
+    if not font.hbFont.get_nominal_glyph(ord('\u0644')):
+        pytest.skip("font has no Arabic glyphs")
+    buf = hb.Buffer()
+    buf.add_str('\u0644\u0627')  # lam, alef
+    buf.guess_segment_properties()
+    hb.shape(font.hbFont, buf)
+    assert len(buf.glyph_infos) == 1
+    index = buf.glyph_infos[0].codepoint
+    assert index not in (font.hbFont.get_nominal_glyph(ord('\u0644')),
+                         font.hbFont.get_nominal_glyph(ord('\u0627')))
+    glyph = font.glyphByIndex(index)
+    assert glyph.size[0] > 0 and glyph.size[1] > 0

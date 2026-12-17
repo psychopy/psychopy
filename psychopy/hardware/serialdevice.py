@@ -80,27 +80,24 @@ class SerialOut(AttributeGetSetMixin):
                 raise ValueError(_translate(
                     "Could not find device named '{device}', make sure it has been set up "
                     "in DeviceManager."
-                ).format(device))
+                ).format(device=device))
         # set an initial status
         self.status = NOT_STARTED
         # set autolog
         self.autolog = autolog
     
     def __getattr__(self, name):
-        try:
-            # try as normal first
-            return getattr(self, name)
-        except AttributeError as err:
-            if hasattr(self.device, name):
-                # if this instance doesn't have the attribute but the device does, warn and use that
-                logging.warn(
-                    f"SerialOut has no attribute {name}, but SerialDevice does, so using "
-                    f"SerialDevice.{name}. To silence this message, use `.device.{name}` instead."
-                )
-                return getattr(self.device, name)
-            else:
-                # if it just doesn't have the attribute, fail as normal
-                raise err
+        device = self.__dict__.get("device")
+        if device is not None and hasattr(device, name):
+            # if this instance doesn't have the attribute but the device does, warn and use that
+            logging.warn(
+                f"SerialOut has no attribute {name}, but SerialDevice does, so using "
+                f"SerialDevice.{name}. To silence this message, use `.device.{name}` instead."
+            )
+            return getattr(device, name)
+        raise AttributeError(
+            f"'{type(self).__name__}' object has no attribute '{name}'"
+        )
     
     @property
     def com(self):
@@ -130,7 +127,6 @@ class SerialOut(AttributeGetSetMixin):
 
     def awaitResponse(self, multiline=False, timeout=None):
         return self.device.awaitResponse(
-            self,
             multiline=multiline,
             timeout=timeout
         )
@@ -139,7 +135,8 @@ class SerialOut(AttributeGetSetMixin):
         return self.device.isAwake()
     
     def isOpen(self):
-        return self.device.isOpen()
+        is_open = self.device.isOpen
+        return is_open() if callable(is_open) else is_open
 
 
 class SerialDevice(BaseDevice, AttributeGetSetMixin):
@@ -157,9 +154,10 @@ class SerialDevice(BaseDevice, AttributeGetSetMixin):
     def __new__(cls, *args, **kwargs):
         import inspect
         # convert args to kwargs
-        argNames = inspect.getfullargspec(cls.__init__).args
+        argNames = inspect.getfullargspec(cls.__init__).args[1:]
         for i, arg in enumerate(args):
-            kwargs[argNames[i]] = arg
+            if i < len(argNames):
+                kwargs[argNames[i]] = arg
         # iterate through existing devices
         for other in ports.values():
             # skip None

@@ -670,6 +670,34 @@ class TestPygletDegFlatPos(_baseVisualTest):
 #
 
 
+def test_several_apertures():
+    """Check that each of several apertures used in the same frame masks with
+    its own shape, on every frame (the stencil buffer holds one aperture's
+    mask at a time)."""
+    win = visual.Window((200, 100), units='pix', color='black', allowGUI=False,
+                        allowStencil=True, autoLog=False)
+    try:
+        apertures = [visual.Aperture(win, size=40, pos=(x, 0), shape='square')
+                     for x in (-50, 50)]
+        fill = visual.Rect(win, size=(200, 100), fillColor='white',
+                           lineColor=None)
+        for frame in range(2):
+            win.clearBuffer()
+            for aperture in apertures:
+                aperture.enable()
+                fill.draw()
+                aperture.disable()
+            img = numpy.array(win._getFrame(buffer='back'))
+            win.flip()
+            # image rows go down from the top, so the centre row is 50
+            for x in (-50, 50):
+                assert img[50, 100 + x].min() > 200, (
+                    f"frame {frame}: nothing drawn in the aperture at x={x}")
+            assert img[50, 100].max() < 100, f"frame {frame}: drawn outside"
+    finally:
+        win.close()
+
+
 if __name__ == '__main__':
     cls = TestPygletDegFlatPos()
     cls.setup_class()

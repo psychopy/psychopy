@@ -159,7 +159,7 @@ class ElementArrayStim(MinimalStim, TextureMixin, ColorMixin):
         # set autoLog now that params have been initialised
         wantLog = autoLog is None and self.win.autoLog
         self.__dict__['autoLog'] = autoLog or wantLog
-        if self.autoLog:
+        if self.autoLog and logging.isEnabledFor(logging.EXP):
             logging.exp("Created %s = %s" % (self.name, str(self)))
 
     def _selectWindow(self, win):
@@ -240,19 +240,15 @@ class ElementArrayStim(MinimalStim, TextureMixin, ColorMixin):
                 self.__dict__['xys'][:, 0] = xxx - (fsz[0] / 2)
                 self.__dict__['xys'][:, 1] = yyy - (fsz[1] / 2)
             elif self.fieldShape == 'circle':
-                # take twice as many elements as we need (and cull the ones
-                # outside the circle)
-                # initialise a random array of X,Y
-                xys = rand(self.nElements * 2, 2) * fsz - (fsz / 2)
-                # gone outside the square
-                xys[:, 0] = ((xys[:, 0] + (fsz[0] / 2)) % fsz[0]) - (fsz[0] / 2)
-                xys[:, 1] = ((xys[:, 1] + (fsz[1] / 2)) % fsz[1]) - (fsz[1] / 2)
-                # use a circular envelope and flips dot to opposite edge
-                # if they fall beyond radius.
-                # NB always circular - uses fieldSize in X only
-                normxy = xys / (fsz / 2.0)
-                dotDist = numpy.sqrt((normxy[:, 0]**2.0 + normxy[:, 1]**2.0))
-                self.__dict__['xys'] = xys[dotDist < 1.0, :][0:self.nElements]
+                # Sample uniformly over the unit disk (r = sqrt(U)) and scale
+                # to the elliptical field defined by fieldSize so exactly
+                # nElements positions are always generated.
+                r = numpy.sqrt(rand(self.nElements))
+                theta = rand(self.nElements) * (2.0 * numpy.pi)
+                self.__dict__['xys'] = numpy.column_stack((
+                    r * numpy.cos(theta),
+                    r * numpy.sin(theta),
+                )) * (numpy.asarray(fsz, dtype=float) / 2.0)
         else:
             self.__dict__['xys'] = self._makeNx2(value, ['Nx2'])
         # to keep a record if we are to alter things later.
@@ -655,10 +651,13 @@ class ElementArrayStim(MinimalStim, TextureMixin, ColorMixin):
         # so we can do matrix rotation of coords we need shape=[n*4,3]
         # but we'll convert to [n,4,3] after matrix math
         verts = numpy.zeros([self.nElements * 4, 3], 'd')
-        wx = -self.sizes[:, 0] * numpy.cos(self.oris[:] * radians) / 2
-        wy = self.sizes[:, 0] * numpy.sin(self.oris[:] * radians) / 2
-        hx = self.sizes[:, 1] * numpy.sin(self.oris[:] * radians) / 2
-        hy = self.sizes[:, 1] * numpy.cos(self.oris[:] * radians) / 2
+        rad = self.oris[:] * radians
+        cosOris = numpy.cos(rad)
+        sinOris = numpy.sin(rad)
+        wx = -self.sizes[:, 0] * cosOris / 2
+        wy = self.sizes[:, 0] * sinOris / 2
+        hx = self.sizes[:, 1] * sinOris / 2
+        hy = self.sizes[:, 1] * cosOris / 2
 
         # X vals of each vertex relative to the element's centroid
         verts[0::4, 0] = -wx - hx
@@ -700,8 +699,8 @@ class ElementArrayStim(MinimalStim, TextureMixin, ColorMixin):
         each vertex of each element.
         """
         N = self.nElements
-        _RGBAs = numpy.zeros([len(self.verticesPix), 4], 'd')
-        _RGBAs[:,:] = self._colors.render('rgba1')
+        _RGBAs = numpy.empty([len(self.verticesPix), 4], 'd')
+        _RGBAs[:, :] = self._colors.render('rgba1')
         _RGBAs[:, -1] = self.opacities.reshape([N, ])
         self._RGBAs = _RGBAs.reshape([len(self.verticesPix), 1, 4]).repeat(4, 1)
         self._needColorUpdate = False
@@ -711,9 +710,10 @@ class ElementArrayStim(MinimalStim, TextureMixin, ColorMixin):
         """
 
         N = self.nElements
-        self._maskCoords = numpy.array([[1, 0], [0, 0], [0, 1], [1, 1]],
-                                       'd').reshape([1, 4, 2])
-        self._maskCoords = self._maskCoords.repeat(N, 0)
+        if getattr(self, '_maskCoords', None) is None or self._maskCoords.shape[0] != N:
+            self._maskCoords = numpy.array(
+                [[1, 0], [0, 0], [0, 1], [1, 1]], 'd'
+            ).reshape([1, 4, 2]).repeat(N, 0)
 
         # for the main texture
         # sf is dependent on size (openGL default)
@@ -733,11 +733,16 @@ class ElementArrayStim(MinimalStim, TextureMixin, ColorMixin):
             B = (-self.sfs[:, 1] * self.sizes[:, 1] / 2
                  - self.phases[:, 1] + 0.5)
 
-        # self._texCoords=numpy.array([[1,1],[1,0],[0,0],[0,1]],
-        #           'd').reshape([1,4,2])
-        self._texCoords = (numpy.concatenate([[R, B], [L, B], [L, T], [R, T]])
-            .transpose().reshape([N, 4, 2]).astype('d'))
-        self._texCoords = numpy.ascontiguousarray(self._texCoords)
+        texCoords = numpy.empty((N, 4, 2), dtype='d')
+        texCoords[:, 0, 0] = R
+        texCoords[:, 0, 1] = B
+        texCoords[:, 1, 0] = L
+        texCoords[:, 1, 1] = B
+        texCoords[:, 2, 0] = L
+        texCoords[:, 2, 1] = T
+        texCoords[:, 3, 0] = R
+        texCoords[:, 3, 1] = T
+        self._texCoords = texCoords
         self._needTexCoordUpdate = False
 
     @attributeSetter

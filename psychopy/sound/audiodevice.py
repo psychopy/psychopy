@@ -687,7 +687,7 @@ class AudioDeviceStatus:
         the first sound was captured.
 
         """
-        return self._startTime
+        return self._captureStartTime
 
     @captureStartTime.setter
     def captureStartTime(self, value):
@@ -705,7 +705,7 @@ class AudioDeviceStatus:
     @property
     def estimatedStopTime(self):
         """Estimated stop time given `requestedStopTime` (`float`)."""
-        return self._requestedStopTime
+        return self._estimatedStopTime
 
     @estimatedStopTime.setter
     def estimatedStopTime(self, value):
@@ -797,11 +797,11 @@ class AudioDeviceStatus:
     @property
     def totalCalls(self):
         """**Debug** - Used for debugging the audio engine (`int`)."""
-        return self._xRuns
+        return self._totalCalls
 
     @totalCalls.setter
     def totalCalls(self, value):
-        self._xRuns = int(value)
+        self._totalCalls = int(value)
 
     @property
     def timeFailed(self):

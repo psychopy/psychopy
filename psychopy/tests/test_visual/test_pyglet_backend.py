@@ -1,4 +1,6 @@
 """Tests for the pyglet window backend."""
+import sys
+
 from psychopy.tests import skip_under_vm
 import numpy as np
 import pytest
@@ -84,6 +86,74 @@ def test_pyglet_resize_two_windows():
         assert _glViewport(second) == (0, 0, 10, 10)
     finally:
         second.close()
+        first.close()
+
+
+def test_pyglet_x_displays_shared(monkeypatch):
+    """On Linux, windows of an X screen share one pyglet display (an X server
+    connection, which pyglet never closes), and a missing X screen (e.g. with
+    Xinerama) falls back to X screen 0's display without being tried again."""
+    import types
+    from psychopy.visual.backends import pygletbackend
+
+    class NoSuchDisplayException(Exception):
+        pass
+
+    opened = []
+
+    class FakeDisplay:
+        def __init__(self, x_screen=0):
+            opened.append(x_screen)
+            if x_screen > 1:  # only X screens 0 and 1 exist
+                raise NoSuchDisplayException(x_screen)
+            self.x_screen = x_screen
+
+    default = FakeDisplay(x_screen=0)
+    opened.clear()
+    fakeModule = types.SimpleNamespace(
+        Display=FakeDisplay,
+        xlib=types.SimpleNamespace(NoSuchDisplayException=NoSuchDisplayException))
+    monkeypatch.setattr(pygletbackend, 'pyglet_display', fakeModule)
+    monkeypatch.setattr(pygletbackend, '_default_display_', default)
+    monkeypatch.setattr(pygletbackend, '_xDisplays', {})
+
+    # X screen 0 is the default display's
+    assert pygletbackend._getXDisplay(0) == (default, True)
+    # another X screen gets its own display, once
+    second, isOwn = pygletbackend._getXDisplay(1)
+    assert isOwn and second.x_screen == 1
+    assert pygletbackend._getXDisplay(1)[0] is second
+    # a missing X screen uses X screen 0's display, tried once
+    assert pygletbackend._getXDisplay(2) == (default, False)
+    assert pygletbackend._getXDisplay(2) == (default, False)
+    assert opened == [1, 2], "a display was opened more than needed"
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'),
+                    reason="X displays are only used on Linux")
+def test_pyglet_windows_open_no_x_displays():
+    """Windows don't each open a pyglet display (an X server connection, which
+    pyglet never closes, so would be leaked until the X server refuses more
+    connections), but share that of their X screen."""
+    from psychopy import visual
+    from psychopy.visual.backends import pygletbackend
+
+    displays = pygletbackend.pyglet_display._displays
+    first = visual.Window((200, 150), winType='pyglet', allowGUI=False,
+                          autoLog=False)
+    before = len(displays)
+    try:
+        for i in range(3):
+            visual.Window((200, 150), winType='pyglet', allowGUI=False,
+                          autoLog=False).close()
+        second = visual.Window((200, 150), winType='pyglet', allowGUI=False,
+                               autoLog=False)
+        try:
+            assert second.winHandle.display is first.winHandle.display
+        finally:
+            second.close()
+        assert len(displays) == before, "windows opened pyglet displays"
+    finally:
         first.close()
 
 

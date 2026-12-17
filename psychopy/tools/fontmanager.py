@@ -418,6 +418,12 @@ class GLFont:
         self.face = ft.Face(str(filename))  # ft.Face doesn't support Pathlib yet
         self.size = size
         self.glyphs = {}
+        # glyphs by their index in the font, as text shaping gives them (see
+        # `glyphByIndex`), kept apart from `glyphs` as those are by character
+        self._glyphsByIndex = {}
+        self._glyphsForChars = {}  # (see `glyphForChar`)
+        self._indexFace = None  # face glyphs are rendered by index in
+        self._hbFont = None  # (see `hbFont`)
         self.info = FontInfo(filename, self.face)
         self._dirty = False
         # Get metrics
@@ -464,18 +470,33 @@ class GLFont:
     @property
     def capheight(self):
         """
-        Position of the top of capital letters relative to the base line.
+        Position of the top of capital letters relative to the base line: how
+        high the font's 'H' reaches, as designed (glyphs are drawn hinted to
+        the pixel grid, so may reach up to about a pixel higher or lower). For
+        a font without an 'H', this is the `ascender`.
         """
-        return self.descender + self.size
+        return self._capFraction() * self.size
 
     @capheight.setter
     def capheight(self, value):
-        self.size = value - self.descender
+        self.size = value / self._capFraction()
+
+    def _capFraction(self):
+        """How high capitals reach (see `capheight`), as a fraction of the em
+        size."""
+        if not self.face.get_char_index('H'):
+            return self.ascender / self.size
+        # in the font's own units (`fetch` loads glyphs into a face of its
+        # own, so loading one into this face to measure it doesn't change them)
+        self.face.load_char('H', ft.FT_LOAD_NO_SCALE)
+        return self.face.glyph.outline.get_bbox().yMax / self.face.units_per_EM
 
     @property
     def size(self):
         """
-        Distance from the descender line to the capheight line.
+        The font's em size (the size it's set at, as given by `letterHeight`
+        in `TextBox2`), in pixels. Letters are smaller than this: in most
+        Latin fonts capitals are about 0.7 of it tall.
         """
         if hasattr(self, "_size"):
             return self._size
@@ -546,26 +567,14 @@ class GLFont:
         possibleBlank = None
         nBlanks = 0
 
+        flags = ft.FT_LOAD_RENDER | ft.FT_LOAD_FORCE_AUTOHINT
+        flags |= ft.FT_LOAD_TARGET_LCD
         for charcode in charcodes:
             if charcode in self.glyphs:
                 continue
-            face.set_pixel_sizes(int(self.size), int(self.size))
-
             self._dirty = True
-            flags = ft.FT_LOAD_RENDER | ft.FT_LOAD_FORCE_AUTOHINT
-            flags |= ft.FT_LOAD_TARGET_LCD
-
-            face.load_char(charcode, flags)
-            # How far the next glyph is along is always from the glyph at
-            # `size`, so text is laid out (e.g. wrapped) the same whatever
-            # resolution it's rendered at. Hinted at a higher resolution, the
-            # advances would add up differently along a line.
-            advance = (face.glyph.advance.x / self.scale,
-                       face.glyph.advance.y / self.scale)
-            if self.rasterScale != 1:
-                rasterSize = int(self.size * self.rasterScale)
-                face.set_pixel_sizes(rasterSize, rasterSize)
-                face.load_char(charcode, flags)
+            advance = self._loadGlyph(
+                face, lambda: face.load_char(charcode, flags))
             bitmap = face.glyph.bitmap
             # check if this looks like a blank (same as a prev glyph)
             if bitmap.buffer == lastGlyph:
@@ -574,44 +583,7 @@ class GLFont:
                 nBlanks += 1
                 continue
             lastGlyph = bitmap.buffer
-            left = face.glyph.bitmap_left
-            top = face.glyph.bitmap_top
-            width = face.glyph.bitmap.width
-            rows = face.glyph.bitmap.rows
-            pitch = face.glyph.bitmap.pitch
-
-            if self.format == 'rgb':
-                x, y, w, h = self.atlas.get_region(width / 5, rows + 2)
-            else:
-                x, y, w, h = self.atlas.get_region(width + 2, rows + 2)
-
-            if x < 0:
-                msg = ("Failed to fit char into font texture ({} at size {}px)"
-                       .format(face.family_name, self.size))
-                raise RuntimeError(msg)
-
-            x, y = x + 1, y + 1
-            w, h = w - 2, h - 2
-
-            data = np.array(bitmap.buffer).reshape(rows, pitch)
-            data = data[:h, :w]
-
-            if self.format == 'rgb':
-                Z = (((data / 255.0) ** 1.5) * 255).astype(np.ubyte)
-            self.atlas.set_region((x, y, w, h), data)
-
-            # Build glyph, measured at `size` (rather than in texels, which
-            # there are `rasterScale` of to each unit)
-            size = w / self.rasterScale, h / self.rasterScale
-            offset = left / self.rasterScale, top / self.rasterScale
-
-            u0 = (x + 0.0) / float(self.atlas.width)
-            v0 = (y + 0.0) / float(self.atlas.height)
-            u1 = (x + w - 0.0) / float(self.atlas.width)
-            v1 = (y + h - 0.0) / float(self.atlas.height)
-            texcoords = (u0, v0, u1, v1)
-            glyph = TextureGlyph(charcode, size, offset, advance, texcoords)
-            self.glyphs[charcode] = glyph
+            self.glyphs[charcode] = self._addToAtlas(face, charcode, advance)
 
             # Generate kerning
             # for g in self.glyphs.values():
@@ -627,6 +599,187 @@ class GLFont:
 
         logging.debug("TextBox2 loaded {} chars with {} blanks and {} valid"
                      .format(len(charcodes), nBlanks, len(charcodes) - nBlanks))
+
+    def glyphByIndex(self, index):
+        """Get the glyph with this index in the font, fetching it the first
+        time it's asked for.
+
+        Text shaping (see `hbFont`) gives glyphs by index rather than by
+        character, as what's drawn for a character depends on those around
+        it (e.g. joined forms and ligatures in Arabic), and some glyphs (e.g.
+        those forms) have no character of their own.
+
+        These glyphs are rendered as those got by character are (see
+        `fetch`), with light hinting: outlines are fitted to the pixel grid
+        vertically only, so glyphs are sharp but keep the widths and side
+        bearings they're designed with, which the positions shaping gives
+        (e.g. of a diacritic on the letter it's on) are for. Their advances
+        are from FreeType at `size` (rounded to whole pixels by hinting), but
+        text which is shaped is laid out by the advances shaping gives.
+
+        Parameters
+        ----------
+        index : int
+            Index of the glyph in the font (as `hb.GlyphInfo.codepoint`).
+
+        Returns
+        -------
+        TextureGlyph
+            The glyph (with `charcode` being its index).
+        """
+        glyph = self._glyphsByIndex.get(index)
+        if glyph is None:
+            if self._indexFace is None:
+                # (a face of its own, as `face` is the one the font's metrics
+                # are from, and loading a glyph sets the size of the face)
+                self._indexFace = ft.Face(str(self.filename))
+            face = self._indexFace
+            # (as `fetch`; the LCD target is a kind of light hinting)
+            flags = ft.FT_LOAD_RENDER | ft.FT_LOAD_FORCE_AUTOHINT
+            flags |= ft.FT_LOAD_TARGET_LCD
+            advance = self._loadGlyph(
+                face, lambda: face.load_glyph(index, flags))
+            glyph = self._addToAtlas(face, index, advance)
+            self._glyphsByIndex[index] = glyph
+            self._dirty = True
+
+        return glyph
+
+    def glyphForChar(self, char):
+        """Get the glyph the font has for a character, by its index (see
+        `glyphByIndex`), as text which is shaped is drawn with, rather than
+        by character (see `__getitem__`).
+
+        Parameters
+        ----------
+        char : str
+            The character.
+
+        Returns
+        -------
+        TextureGlyph
+            The glyph (the font's glyph for a missing character, index 0, if
+            it has none).
+        """
+        glyph = self._glyphsForChars.get(char)
+        if glyph is None:
+            glyph = self._glyphsForChars[char] = self.glyphByIndex(
+                self.face.get_char_index(char))
+        return glyph
+
+    @property
+    def hbFont(self):
+        """HarfBuzz font of the same font file, for shaping text (`hb.Font`).
+
+        Its scale is set so that the positions and advances it gives when
+        shaping are in 1/64ths of a pixel at `size` (as FreeType's are), and
+        is kept up to date with `size`. Glyphs it gives are got from
+        `glyphByIndex`.
+        """
+        import uharfbuzz as hb
+
+        if self._hbFont is None:
+            blob = hb.Blob.from_file_path(str(self.filename))
+            self._hbFont = hb.Font(hb.Face(blob))
+        scale = int(self.size * self.scale)
+        if self._hbFont.scale != (scale, scale):
+            self._hbFont.scale = (scale, scale)
+
+        return self._hbFont
+
+    def _loadGlyph(self, face, load):
+        """Load a glyph into `face`, rendered at the resolution of the font
+        (`size` times `rasterScale`).
+
+        Parameters
+        ----------
+        face : freetype.Face
+            Face to load the glyph into.
+        load : callable
+            Loads the glyph into `face` (called with no arguments) at the size
+            `face` is set to, e.g. ``lambda: face.load_char(char, flags)``.
+
+        Returns
+        -------
+        tuple
+            How far along (x, y) the glyph takes the next one, at `size`.
+        """
+        # set in 26.6 fixed point (as for the metrics in `size`), as
+        # `set_pixel_sizes` only takes whole pixels, so would draw a
+        # fractional size (e.g. from 'height' units) a size smaller
+        face.set_char_size(int(self.size * self.scale))
+        load()
+        # How far the next glyph is along is always from the glyph at
+        # `size`, so text is laid out (e.g. wrapped) the same whatever
+        # resolution it's rendered at. Hinted at a higher resolution, the
+        # advances would add up differently along a line.
+        advance = (face.glyph.advance.x / self.scale,
+                   face.glyph.advance.y / self.scale)
+        if self.rasterScale != 1:
+            face.set_char_size(
+                int(self.size * self.rasterScale * self.scale))
+            load()
+
+        return advance
+
+    def _addToAtlas(self, face, charcode, advance):
+        """Put the glyph loaded into `face` (see `_loadGlyph`) into the
+        texture, and make a `TextureGlyph` of it.
+
+        Parameters
+        ----------
+        face : freetype.Face
+            Face the glyph is loaded into.
+        charcode : str or int
+            Character (or glyph index) the glyph is for.
+        advance : tuple
+            How far along (x, y) the glyph takes the next one, at `size`.
+
+        Returns
+        -------
+        TextureGlyph
+            The glyph, measured at `size`.
+        """
+        bitmap = face.glyph.bitmap
+        left = face.glyph.bitmap_left
+        top = face.glyph.bitmap_top
+        width = face.glyph.bitmap.width
+        rows = face.glyph.bitmap.rows
+        pitch = face.glyph.bitmap.pitch
+
+        if self.format == 'rgb':
+            x, y, w, h = self.atlas.get_region(width / 5, rows + 2)
+        else:
+            x, y, w, h = self.atlas.get_region(width + 2, rows + 2)
+
+        if x < 0:
+            msg = ("Failed to fit char into font texture ({} at size {}px)"
+                   .format(face.family_name, self.size))
+            raise RuntimeError(msg)
+
+        x, y = x + 1, y + 1
+        w, h = w - 2, h - 2
+
+        data = np.array(bitmap.buffer).reshape(rows, pitch)
+        data = data[:h, :w]
+
+        if self.format == 'rgb':
+            Z = (((data / 255.0) ** 1.5) * 255).astype(np.ubyte)
+        self.atlas.set_region((x, y, w, h), data)
+
+        # Build glyph, measured at `size` (rather than in texels, which
+        # there are `rasterScale` of to each unit)
+        size = w / self.rasterScale, h / self.rasterScale
+        offset = left / self.rasterScale, top / self.rasterScale
+
+        u0 = (x + 0.0) / float(self.atlas.width)
+        v0 = (y + 0.0) / float(self.atlas.height)
+        u1 = (x + w - 0.0) / float(self.atlas.width)
+        v1 = (y + h - 0.0) / float(self.atlas.height)
+        texcoords = (u0, v0, u1, v1)
+        glyph = TextureGlyph(charcode, size, offset, advance, texcoords)
+
+        return glyph
 
     def saveToCache(self):
         """Store the current font texture as an image file.
@@ -699,8 +852,16 @@ class TextureGlyph:
             return 0
 
 
+def _pathKey(fp):
+    """Compare paths of font files by this, which is the same for different
+    spellings of the same path (relative, or in another case on Windows)."""
+    return os.path.normcase(os.path.abspath(str(fp)))
+
+
 def findFontFiles(folders=(), recursive=True, currentDir=Path(".")):
-    """Search for font files in the folder (or system folders)
+    """Search for font files in the folder (or system folders), and in the
+    app's fonts, the user's fonts folder and the fonts folders of
+    `currentDir`.
 
     Parameters
     ----------
@@ -714,6 +875,10 @@ def findFontFiles(folders=(), recursive=True, currentDir=Path(".")):
     Returns
     -------
     list of pathlib.Path objects
+        Ordered from the least to the most specific folder (`folders` or the
+        system's, the app's, the user's, then `currentDir`'s), and by path
+        within each, so that adding them in order (see
+        `FontManager.addFontFile`) uses the most specific copy of a font.
     """
     searchPaths = folders
     if searchPaths is None or len(searchPaths)==0:
@@ -730,9 +895,12 @@ def findFontFiles(folders=(), recursive=True, currentDir=Path(".")):
             searchPaths = _OSXFontDirectories
         elif sys.platform.startswith('linux'):
             searchPaths = _X11FontDirectories
-    # make sure font paths is a list
-    if isinstance(searchPaths, tuple):
-        searchPaths = list(searchPaths)
+    # copy, so the lists given (or the ones above) aren't added to
+    searchPaths = list(searchPaths or [])
+    # always look inside the app
+    searchPaths.append(Path(prefs.paths['assets']) / "fonts")
+    # always look in the user folder (where Google fonts are saved)
+    searchPaths.append(prefs.paths['fonts'])
     # if local directory has a /fonts or /assets subdirectory, search those
     for localSubdir in (
         currentDir / "fonts",
@@ -740,16 +908,13 @@ def findFontFiles(folders=(), recursive=True, currentDir=Path(".")):
     ):
         if localSubdir.is_dir():
             searchPaths.append(localSubdir.absolute())
-    # always look inside the app
-    searchPaths.append(Path(prefs.paths['assets']) / "fonts")
-    # always look in the user folder
-    searchPaths.append(prefs.paths['fonts'])
     # search those folders
     fontPaths = []
     for thisFolder in searchPaths:
-        for file in FontFinder.getFolderFontFiles(thisFolder, recursive=recursive):
-            fontPaths.append(file)
-    
+        fontPaths.extend(sorted(
+            FontFinder.getFolderFontFiles(thisFolder, recursive=recursive),
+            key=str))
+
     return fontPaths
 
 
@@ -795,11 +960,8 @@ class FontManager():
 
     def __str__(self):
         S = "Loaded:\n"
-        # fonts are cached for each group of contexts sharing objects
-        names = sorted({name for glFonts in self._glFonts.values()
-                        for name in glFonts})
-        if names:
-            for name in names:
+        if len(self._glFonts):
+            for name in self._glFonts:
                 S += "  {}\n".format(name)
         else:
             S += "None\n"
@@ -926,6 +1088,9 @@ class FontManager():
     def addGoogleFont(self, fontName):
         """Add a font directly from the Google Font repository, saving it to the user prefs folder.
 
+        It's used rather than other copies of the font, e.g. one installed on
+        the system (see `addFontFile`).
+
         If the font has already been saved there, that copy is used. It
         can't be replaced while it's in use anyway: on Windows, a font file
         loaded by FreeType can't be written to.
@@ -966,6 +1131,11 @@ class FontManager():
 
         If monospaceOnly is True, the font file will only be added if it is a
         monospace font.
+
+        If there's another copy of the font (a file with the same family and
+        style), the one added last is used, e.g. a font from
+        `addGoogleFont` rather than one installed on the system. Adding a file
+        again makes it the one used.
 
         Adding a Font to the FontManager is not persistent across runs of
         the script, so any extra font paths need to be added each time the
@@ -1022,31 +1192,29 @@ class FontManager():
         a monospace font (as only monospace fonts are currently supported by
         TextBox).
 
+        Fonts in fontDir are used rather than other copies of them which are
+        known already (see `addFontFile`).
+
         Adding fonts to the FontManager is not persistent across runs of
         the script, so any extra font paths need to be added each time the
         script starts.
         """
-        fontPaths = findFontFiles([fontDir], recursive=recursive)
-        return self.addFontFiles(fontPaths)
+        fontPaths = sorted(
+            FontFinder.getFolderFontFiles(fontDir, recursive=recursive),
+            key=str)
+        return self.addFontFiles(fontPaths, monospaceOnly)
 
     # Class methods for FontManager below this comment should not need to be
     # used by user scripts in most situations. Accessing them is okay.
 
     def getFont(self, name, size=32, bold=False, italic=False, lineSpacing=1,
-                monospace=False, rasterScale=1.0, shareGroup=None):
+                monospace=False, rasterScale=1.0):
         """
         Return a FontAtlas object that matches the family name, style info,
         and size provided. FontAtlas objects are cached, so if multiple
         TextBox instances use the same font (with matching font properties)
         then the existing FontAtlas is returned. Otherwise, a new FontAtlas is
         created , added to the cache, and returned.
-
-        A font's atlas texture can only be used in the group of OpenGL
-        contexts it was made in, so fonts are cached for each `shareGroup`
-        (see `BaseBackend.shareGroup`), e.g. a window's
-        ``win.backend.shareGroup``. Otherwise, a window of another backend
-        would draw text with a texture its context doesn't have, so its
-        glyphs would be drawn as solid rectangles.
         """
         fontInfos = self.getFontsMatching(name, bold, italic, fallback=False)
         if not fontInfos:
@@ -1054,18 +1222,18 @@ class FontManager():
             fontInfos = self.getFontsMatching(name, bold, italic, fallback=True)
             if not fontInfos:
                 return False
-        # sort fonts by label so the chosen font isn't dependent on return order
-        fontInfos.sort(key=lambda info : info.label)
-        # make glfont from first of those found
+        # copies of the font are ordered from the one added last (see
+        # `addFontFile`), which is used
         fontInfo = fontInfos[0]
-        identifier = "{}_{}_{}_{}".format(
-            str(fontInfo), size, lineSpacing, float(rasterScale))
-        glFonts = self._glFonts.setdefault(shareGroup, {})
-        glFont = glFonts.get(identifier)
+        # the path tells copies apart, which have the same name
+        identifier = "{}_{}_{}_{}_{}".format(
+            str(fontInfo), fontInfo.path, size, lineSpacing,
+            float(rasterScale))
+        glFont = self._glFonts.get(identifier)
         if glFont is None:
             glFont = GLFont(fontInfo.path, size, lineSpacing=lineSpacing,
                             rasterScale=rasterScale)
-            glFonts[identifier] = glFont
+            self._glFonts[identifier] = glFont
 
         return glFont
 
@@ -1098,7 +1266,10 @@ class FontManager():
         return bold, italic
 
     def _createFontInfo(self, fp, fface):
-        """"""
+        """Make a `FontInfo` for the font file `fp` (opened as `fface`) and
+        put it first among the copies of its font (family and style), so it's
+        the one used. A file already known is moved there rather than added
+        again."""
         fns = (fface.family_name, fface.style_name)
         if fns in self.fontStyles:
             pass
@@ -1109,8 +1280,14 @@ class FontManager():
         styles_for_font_dict = FontManager._fontInfos.setdefault(
             fface.family_name, {})
         fonts_for_style = styles_for_font_dict.setdefault(fface.style_name, [])
+        key = _pathKey(fp)
+        for known in fonts_for_style:
+            if _pathKey(known.path) == key:
+                fonts_for_style.remove(known)
+                fonts_for_style.insert(0, known)
+                return known
         fi = FontInfo(fp, fface)
-        fonts_for_style.append(fi)
+        fonts_for_style.insert(0, fi)
         return fi
 
     def __del__(self):

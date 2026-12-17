@@ -285,8 +285,15 @@ class KeyboardDevice(BaseResponseDevice, aliases=["keyboard"]):
                     # skip if the key doesn't match
                     if resp.value != evt['value']:
                         continue
-                    # apply duration
-                    resp.duration = evt['t'] - self.clock._epochTimeAtLastReset - resp.t
+                    # apply duration and update rt relative to current clock reset
+                    epochDown = getattr(
+                        resp,
+                        '_epochDown',
+                        resp.t + self.clock._epochTimeAtLastReset,
+                    )
+                    resp.duration = evt['t'] - epochDown
+                    resp.t = epochDown - self.clock._epochTimeAtLastReset
+                    break
 
     @staticmethod
     def pynput2str(obj):
@@ -362,11 +369,13 @@ class KeyboardDevice(BaseResponseDevice, aliases=["keyboard"]):
             ).lower()
 
     def parseMessage(self, message):
-        return KeyResponse(
+        resp = KeyResponse(
             code=message['value'],
             tDown=message['t'] - self.clock._epochTimeAtLastReset,
             device=self
         )
+        resp._epochDown = message['t']
+        return resp
 
     @staticmethod
     def getAvailableDevices():
@@ -422,28 +431,31 @@ class KeyboardDevice(BaseResponseDevice, aliases=["keyboard"]):
         keys = []
         toClear = []
         for i, resp in enumerate(self.responses):
-            # start off assuming we want the key
-            wanted = True
-            # if we're waiting on release, only store if it has a duration
+            # check keyList and ignoreKeys filters first
+            matchesFilter = True
+            if keyList and resp.value not in keyList:
+                matchesFilter = False
+            if ignoreKeys and resp.value in ignoreKeys:
+                matchesFilter = False
+            # if we're waiting on release, only store if it has a duration;
+            # otherwise store any press not yet consumed under waitRelease=False
             wasRelease = hasattr(resp, "duration") and resp.duration is not None
+            alreadyReported = getattr(resp, "_pressReported", False)
             if waitRelease:
-                wanted = wanted and wasRelease
+                wanted = matchesFilter and wasRelease
             else:
-                wanted = wanted and not wasRelease
-            # if we're looking for a key list, only store if it's in the list
-            if keyList:
-                if resp.value not in keyList:
-                    wanted = False
-            # if we're ignoring some keys, never store if ignored
-            if ignoreKeys:
-                if resp.value in ignoreKeys:
-                    wanted = False
+                wanted = matchesFilter and not alreadyReported
             # if we got this far and the key is still wanted and not present, add it to output
             if wanted and not any(k is resp for k in keys):
                 keys.append(resp)
-            # if clear=True, mark wanted responses as toClear
-            if wanted and clear:
-                toClear.append(i)
+            # if clear=True, mark wanted responses (or stale already-reported releases) as toClear
+            if clear:
+                if wanted:
+                    if not waitRelease:
+                        resp._pressReported = True
+                    toClear.append(i)
+                elif not waitRelease and matchesFilter and alreadyReported and wasRelease:
+                    toClear.append(i)
         # pop any responses marked as to clear
         for i in sorted(toClear, reverse=True):
             self.responses.pop(i)

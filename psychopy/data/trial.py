@@ -1389,11 +1389,21 @@ class TrialHandler2(_BaseTrialHandler, FileSaveMixin):
         """
         Get trials as a list of dicts, similar to entries in ExperimentHandler, for data saving
         """
-        # get all trials, including this one
-        entries = self.elapsedTrials or [] 
-        if self.thisTrial:
+        # get all trials, including this one, without mutating elapsedTrials
+        entries = list(self.elapsedTrials or [])
+        if self.thisTrial is not None:
             entries.append(self.thisTrial)
-        # convert to a list of dicts
+        # convert to a list of dicts, attaching extraInfo when provided
+        extra = self.extraInfo if isinstance(self.extraInfo, dict) else None
+        if extra:
+            out = []
+            for trial in entries:
+                entry = dict(trial)
+                for key, val in extra.items():
+                    if key not in entry:
+                        entry[key] = val
+                out.append(entry)
+            return out
         return [
             dict(trial) for trial in entries
         ]
@@ -1503,7 +1513,7 @@ class TrialHandler2(_BaseTrialHandler, FileSaveMixin):
             lines.append(thisLine)
             # first the params for this stim (from self.trialList)
             for heading in stimOut:
-                thisLine.append(self.trialList[stimN][heading])
+                thisLine.append(self.elapsedTrials[stimN][heading])
 
             # then the data for this stim (from self.data)
             for thisDataOut in dataOut:

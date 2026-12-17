@@ -39,3 +39,31 @@ def test_readable():
         # while not event.getKeys():
         #     text.draw()
         #     win.flip()
+
+
+def test_named():
+    """
+    Test that named colours (and None, which is "none") give their values from
+    the table of named colours, whatever space is given, and that changing a
+    colour made from a name doesn't change the name's value for later colours.
+    """
+    import numpy as np
+
+    for space in (None, 'rgb', 'named', 'hsv'):
+        for name, value in colors.colorNames.items():
+            for given in (name, name.upper()):
+                col = colors.Color(given, space=space)
+                assert col.valid
+                assert np.array_equal(col.rgb, value[:3]), (given, space)
+                transparent = name in ('none', 'transparent')
+                assert col.alpha == (0 if transparent else 1), (given, space)
+                assert col.named == given  # (as given)
+        for given in (None, ""):
+            col = colors.Color(given, space=space)
+            assert col.valid
+            assert col.alpha == 0
+            assert col.named == 'none'
+    # changing a colour made from a name leaves the name's value as it was
+    col = colors.Color('red')
+    col.rgb[1] = 1
+    assert np.array_equal(colors.Color('red').rgb, (1, -1, -1))

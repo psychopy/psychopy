@@ -117,6 +117,14 @@ class ScopeReplacer():
         obj = object.__getattribute__(self, '_resolve')()
         return obj(*args, **kwargs)
 
+    def __instancecheck__(self, instance):
+        obj = object.__getattribute__(self, '_resolve')()
+        return isinstance(instance, obj)
+
+    def __subclasscheck__(self, subclass):
+        obj = object.__getattribute__(self, '_resolve')()
+        return issubclass(subclass, obj)
+
 
 def disallow_proxying():
     """Disallow lazily imported modules to be used as proxies.

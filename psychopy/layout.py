@@ -113,7 +113,9 @@ class Vector:
             self._requested = value._requested
             self._requestedUnits = value._requestedUnits
             self.valid = value.valid
-            self.pix = value.pix
+            # (its pix value has been validated already, so is copied rather
+            # than validated again)
+            self._cache = {'pix': value.pix.copy()}
             if win is None:
                 self.win = value.win
 
@@ -125,7 +127,44 @@ class Vector:
         # Set values
         self._requested = value
         self._requestedUnits = units
-        setattr(self, self._requestedUnits, self._requested)
+        # (as validated, so not validated again as it's converted to pix;
+        # copied, so the pix value isn't the requested one, if in pix)
+        if units == 'pix':
+            self._cache = {'pix': value.copy()}
+        else:
+            self._setValidated(value, units)
+
+    def _setValidated(self, value, units):
+        """Set the value from one in `units` which has been validated (see
+        `validate`), converting it to pix without validating it again (as
+        validating runs every time a position or size is set, it's worth not
+        doing more than once).
+        """
+        if units == 'pix':
+            self._cache = {'pix': value}
+        elif units in ('deg', 'degFlat', 'degFlatPos'):
+            self._cache = {'pix': tools.deg2pix(value, self.monitor)}
+        elif units == 'cm':
+            self._cache = {'pix': tools.cm2pix(value, self.monitor)}
+        elif units == 'pt':
+            self._setValidated(value * (2.54 / 72), 'cm')
+        elif units == 'norm':
+            buffer = np.ndarray(value.shape, dtype=float)
+            u = self.win.pixScaleFactor
+            # (one value, or a row of values each)
+            if value.ndim > 1:
+                for i in range(value.shape[1]):
+                    buffer[:, i] = value[:, i] * (self.win.size[i] / u) / 2
+            else:
+                for i in range(len(value)):
+                    buffer[i] = value[i] * (self.win.size[i] / u) / 2
+            self._cache = {'pix': buffer}
+        elif units == 'height':
+            self._cache = {
+                'pix': value * (self.win.size[1] / self.win.pixScaleFactor)}
+        else:
+            # (units a subclass adds)
+            setattr(self, units, value)
 
     def validate(self, value, units):
         """Validate input values.
@@ -398,9 +437,7 @@ class Vector:
         # Validate
         value, units = self.validate(value, 'pix')
         # Clear cache and set
-        self._cache = {
-            'pix': value
-        }
+        self._setValidated(value, 'pix')
 
     @property
     def deg(self):
@@ -419,7 +456,7 @@ class Vector:
         # Validate
         value, units = self.validate(value, 'deg')
         # Convert and set
-        self.pix = tools.deg2pix(value, self.monitor)
+        self._setValidated(value, 'deg')
 
     @property
     def degFlat(self):
@@ -467,7 +504,7 @@ class Vector:
         # Validate
         value, units = self.validate(value, 'cm')
         # Convert and set
-        self.pix = tools.cm2pix(value, self.monitor)
+        self._setValidated(value, 'cm')
 
     @property
     def pt(self):
@@ -489,7 +526,7 @@ class Vector:
         # Validate
         value, units = self.validate(value, 'height')
         # Convert and set
-        self.cm = value * (2.54 / 72)
+        self._setValidated(value, 'pt')
 
     @property
     def norm(self):
@@ -515,17 +552,8 @@ class Vector:
     def norm(self, value):
         # Validate
         value, units = self.validate(value, 'norm')
-
         # Convert and set
-        buffer = np.ndarray(value.shape, dtype=float)
-        for i in range(self.dimensions):
-            u = self.win.pixScaleFactor
-            if len(self) > 1:
-                buffer[:, i] = value[:, i] * (self.win.size[i] / u) / 2
-            else:
-                buffer[i] = value[i] * (self.win.size[i] / u) / 2
-
-        self.pix = buffer
+        self._setValidated(value, 'norm')
 
     @property
     def height(self):
@@ -545,7 +573,7 @@ class Vector:
         # Validate
         value, units = self.validate(value, 'height')
         # Convert and set
-        self.pix = value * (self.win.size[1] / self.win.pixScaleFactor)
+        self._setValidated(value, 'height')
 
 
 class Position(Vector):

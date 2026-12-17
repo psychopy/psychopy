@@ -27,13 +27,13 @@ from . import _geometry, _glext, _gpushare, _host, _protocol
 from ._shm import FrameRing
 from ._texture import StreamingTexture
 
-__all__ = ['WebBrowserStim']
+__all__ = ['WebPageStim']
 
 # page size when neither `size` nor `resolution` give one
 DEFAULT_RESOLUTION = (1024, 768)
 
-# ways `WebBrowserStim` can read its `source`
-SOURCE_TYPES = ('auto', 'url', 'html', 'folder')
+# ways `WebPageStim` can read its `source`
+SOURCE_TYPES = ('auto', 'url', 'html', 'file', 'folder')
 
 # page shown when there is no `source`, as the server shows
 _BLANK_HTML = '<!doctype html><html><body></body></html>'
@@ -132,13 +132,25 @@ def _folderUrl(path):
     return index.resolve().as_uri()
 
 
+def _fileUrl(path):
+    """The ``file://`` address of a file, raising an error if the file is
+    missing."""
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError("File {} doesn't exist".format(path))
+    if path.is_dir():
+        raise IsADirectoryError(
+            "{} is a folder, use sourceType='folder' to show it".format(path))
+    return path.resolve().as_uri()
+
+
 def _resolveSource(source, sourceType='auto'):
-    """Work out what to load for a `WebBrowserStim` `source`.
+    """Work out what to load for a `WebPageStim` `source`.
 
     Parameters
     ----------
     source : str, path-like or None
-        The source, as given to `WebBrowserStim`.
+        The source, as given to `WebPageStim`.
     sourceType : str or None
         How to read `source`, one of `SOURCE_TYPES`, `None` for `'auto'`.
 
@@ -160,6 +172,8 @@ def _resolveSource(source, sourceType='auto'):
         return 'url', str(source)
     if sourceType == 'html':
         return 'html', str(source)
+    if sourceType == 'file':
+        return 'url', _fileUrl(os.fspath(source))
     if sourceType == 'folder':
         return 'url', _folderUrl(os.fspath(source))
     # 'auto', checking for HTML first so it isn't looked for as a file
@@ -173,12 +187,12 @@ def _resolveSource(source, sourceType='auto'):
     return 'url', str(path)
 
 
-class WebBrowserStim(BaseVisualStim, ContainerMixin):
+class WebPageStim(BaseVisualStim, ContainerMixin):
     """A web page drawn as a stimulus, which participants can use with the
     mouse and keyboard.
 
     Pages are rendered with Chromium (Qt WebEngine) in a separate process,
-    started when the first `WebBrowserStim` is made, and copied into the window
+    started when the first `WebPageStim` is made, and copied into the window
     each time they change. Install it with ``pip install psychopy[web]``.
 
     When `interactive`, mouse input over the stimulus is passed to the page,
@@ -214,10 +228,11 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         Page to show, read as `sourceType` says. `None` shows a blank page.
     sourceType : str or None
         How to read `source`: `'url'` as the address of a page, `'html'` as
-        the HTML of a page, `'folder'` as a folder whose ``index.html`` is
-        shown (so it can load images, scripts etc. from the folder), and
-        `'auto'` (or `None`) as a folder if it is one, a local file if it is
-        one, HTML if it starts with ``<``, and an address otherwise.
+        the HTML of a page, `'file'` as the path of a local file, `'folder'`
+        as a folder whose ``index.html`` is shown (so it can load images,
+        scripts etc. from the folder), and `'auto'` (or `None`) as a folder
+        if it is one, a local file if it is one, HTML if it starts with ``<``,
+        and an address otherwise.
     baseUrl : str or None
         Address relative links are relative to when `source` is HTML, e.g. a
         ``file://`` folder to load local images from (see `setHtml`).
@@ -298,7 +313,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
     --------
     Show a questionnaire, and wait for it to send its answers::
 
-        page = visual.WebBrowserStim(win, source='https://example.org/form',
+        page = visual.WebPageStim(win, source='https://example.org/form',
                                      size=(1.6, 0.9), units='height')
         answers = None
         while answers is None:
@@ -344,7 +359,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         self._initParams = dir()
         self._initParams.remove('self')
 
-        super(WebBrowserStim, self).__init__(
+        super(WebPageStim, self).__init__(
             win, units=units, name=name, autoLog=False)
 
         sourceKind, sourceValue = _resolveSource(source, sourceType)
@@ -471,7 +486,7 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         # set autoLog now that params have been initialised
         wantLog = autoLog is None and self.win.autoLog
         self.__dict__['autoLog'] = autoLog or wantLog
-        if self.autoLog:
+        if self.autoLog and logging.isEnabledFor(logging.EXP):
             logging.exp("Created {} = {}".format(self.name, self))
 
         if waitForLoad:
@@ -643,10 +658,10 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
             page.
         sourceType : str or None
             How to read `source`: `'url'` as the address of a page, `'html'`
-            as the HTML of a page, `'folder'` as a folder whose ``index.html``
-            is shown, and `'auto'` (or `None`) as a folder if it is one, a
-            local file if it is one, HTML if it starts with ``<``, and an
-            address otherwise.
+            as the HTML of a page, `'file'` as the path of a local file,
+            `'folder'` as a folder whose ``index.html`` is shown, and `'auto'`
+            (or `None`) as a folder if it is one, a local file if it is one,
+            HTML if it starts with ``<``, and an address otherwise.
         baseUrl : str or None
             Address relative links are relative to when `source` is HTML (see
             `setHtml`).
@@ -717,6 +732,26 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         if log or (log is None and self.autoLog):
             self.win.logOnFlip(
                 "Set {} html ({} characters)".format(self.name, len(html)),
+                level=logging.EXP, obj=self)
+
+    def setFile(self, file, log=None):
+        """Show a page from a local file, e.g. an ``.html`` file.
+
+        The file is gone to at its ``file://`` address, so images, scripts
+        etc. beside it load, and `url` is its address.
+
+        Parameters
+        ----------
+        file : str or path-like
+            Path of the file.
+        log : bool or None
+            Whether to log the change, `autoLog` if `None`.
+
+        """
+        self.setUrl(_fileUrl(file), log=False)
+        if log or (log is None and self.autoLog):
+            self.win.logOnFlip(
+                "Set {} file={}".format(self.name, os.fspath(file)),
                 level=logging.EXP, obj=self)
 
     def back(self):
@@ -1216,6 +1251,9 @@ class WebBrowserStim(BaseVisualStim, ContainerMixin):
         """
         if win is None:
             win = self.win
+        if self._interactive and win is self.win:
+            # so the window knows it's on screen (to be clicked)
+            win._drawnEditable(self)
         self._selectWindow(win)
         self._lastDrawTime = core.getTime()
         self._pumpGL()
