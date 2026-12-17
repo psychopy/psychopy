@@ -166,7 +166,7 @@ class MouseComponent(BaseComponent):
                 code += (
                     f"    %(name)s.clicked_{paramName}.append(None)\n"
                 )
-        buff.writeIndentedLines(code % self.params)
+            buff.writeIndentedLines(code % self.params)
 
     def _writeCorrectAnsCode(self, buff):
         code = (
@@ -249,7 +249,7 @@ class MouseComponent(BaseComponent):
                     f"    %(name)s.clicked_{paramName}.push(null);\n"
                 )
             code += "}\n"
-        buff.writeIndentedLines(code % self.params)
+            buff.writeIndentedLines(code % self.params)
 
     def writeInitCode(self, buff):
         code = ("%(name)s = event.Mouse(win=win)\n"
@@ -278,7 +278,7 @@ class MouseComponent(BaseComponent):
                      "%(name)s.midButton = []\n"
                      "%(name)s.rightButton = []\n"
                      "%(name)s.time = []\n")
-        if self.params['storeCorrect']:
+        if self.params['storeCorrect'] or self.params['forceEndRoutineOnPress'] == 'correct click':
             code += (
                 "%(name)s.corr = []\n"
             )
@@ -405,19 +405,24 @@ class MouseComponent(BaseComponent):
 
             return buff, dedent
 
-        # No mouse tracking, end routine on any or valid click
+        # No mouse tracking, end routine on any, valid, or correct click
         if self.params['saveMouseState'].val in ['never', 'final'] and forceEnd != "never":
             buff, dedentAtEnd = _buttonPressCode(buff, dedentAtEnd)
 
             if forceEnd == 'valid click':
-                    # does valid response end the trial?
-                    code = ("if gotValidClick:  \n"
-                            "    continueRoutine = False  # end routine on response\n")
-                    buff.writeIndentedLines(code)
-                    buff.setIndentLevel(-dedentAtEnd, relative=True)
+                # does valid response end the trial?
+                code = ("if gotValidClick:  \n"
+                        "    continueRoutine = False  # end routine on response\n")
+                buff.writeIndentedLines(code)
+            elif forceEnd == 'correct click':
+                code = (
+                    "if %(name)s.corr and %(name)s.corr[-1]:\n"
+                    "    continueRoutine = False  # end routine on response\n"
+                )
+                buff.writeIndentedLines(code % self.params)
             else:
-                buff.writeIndented('continueRoutine = False  # end routine on response')
-                buff.setIndentLevel(-dedentAtEnd, relative=True)
+                buff.writeIndented('continueRoutine = False  # end routine on response\n')
+            buff.setIndentLevel(-dedentAtEnd, relative=True)
 
         elif self.params['saveMouseState'].val != 'never':
             mouseCode = ("x, y = {name}.getPos()\n"
@@ -479,6 +484,7 @@ class MouseComponent(BaseComponent):
                         "if %(name)s.corr and %(name)s.corr[-1]:\n"
                         "    continueRoutine = False  # end routine on response\n"
                     )
+                    buff.writeIndentedLines(code % self.params)
                 else:
                     pass # forceEnd == 'never'
                 # 'if' statement of the time test and button check
