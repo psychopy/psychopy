@@ -48,18 +48,18 @@ def cart2sph(z, y, x):
     azimuth, radius). Output is in degrees.
 
     usage:
-        array3xN[el,az,rad] = cart2sph(array3xN[x,y,z])
+        elevation, azimuth, radius = cart2sph(z, y, x)
         OR
-        elevation, azimuth, radius = cart2sph(x,y,z)
+        array3xN[el,az,rad] = cart2sph(array1xN[z], array1xN[y], array1xN[x])
+
+        The arguments are given in the order z, y, x.
+
+        For scalar input the result has the shape (3,) and for 1-D input of
+        length N the shape (3, N). For 2-D input of shape (M, N) the result
+        has the shape (M, N, 3).
 
         If working in DKL space, z = Luminance, y = S and x = LM
     """
-    width = len(z)
-
-    elevation = numpy.empty([width, width])
-    radius = numpy.empty([width, width])
-    azimuth = numpy.empty([width, width])
-
     radius = numpy.sqrt(x**2 + y**2 + z**2)
     azimuth = numpy.arctan2(y, x)
     # Calculating the elevation from x,y up
@@ -69,8 +69,9 @@ def cart2sph(z, y, x):
     azimuth *= 180.0 / numpy.pi
     elevation *= 180.0 / numpy.pi
 
-    sphere = numpy.array([elevation, azimuth, radius])
-    sphere = numpy.rollaxis(sphere, 0, 3)
+    sphere = numpy.array(numpy.broadcast_arrays(elevation, azimuth, radius))
+    if sphere.ndim > 2:
+        sphere = numpy.rollaxis(sphere, 0, 3)
 
     return sphere
 
