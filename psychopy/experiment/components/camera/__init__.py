@@ -339,15 +339,18 @@ class BaseCameraDeviceBackend(DeviceBackend):
         return f"{module}:{name}"
 
     def writeDeviceCode(self, buff):
+        # Convert blank or None values via getInitVals so frameRate/frameSize
+        # emit `None` instead of invalid syntax (`frameRate=,`) or `[None]`.
+        inits = getInitVals(self.params)
         # write base setup
         self.writeBaseDeviceCode(buff, close=False)
         # add params
         code = (
             "    frameRate=%(frameRate)s,\n"
             "    frameSize=%(frameSize)s\n"
-            ")"
+            ")\n"
         )
-        buff.writeIndentedLines(code % self.params)
+        buff.writeIndentedLines(code % inits)
     
     def getParams(self):
         order = [
