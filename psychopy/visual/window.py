@@ -2267,7 +2267,8 @@ class Window():
         'pix' units are window coordinates (points) rather than framebuffer
         pixels, so this is the content scale factor of the window, e.g. 2.0 on
         high DPI (Retina) displays and 1.0 when the framebuffer is the same
-        size as the window (as it is when created with `useRetina=False`).
+        size as the window (e.g. with the 'glfw' backend and
+        `useRetina=False`).
 
         See Also
         --------
