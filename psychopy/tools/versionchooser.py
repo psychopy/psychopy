@@ -81,10 +81,14 @@ def parseVersionSafely(version, fallback=Version("0")):
         return Version(version)
     # if dev number, use value up to it
     if "dev" in version:
-        version = version[:version.find("dev")]
+        version = version[:version.find("dev")].rstrip(".")
     # try stripping all but numbers, dots and keywords
     cleaned = "".join(
-        re.findall(r"\d|\.|a|b|c|rc|alpha|beta|pre|preview|post|rev|r|dev", version)
+        re.findall(
+            r"\d|\.|(?<![a-zA-Z])(?:alpha|beta|preview|pre|post|rev|rc|dev|[abcr])(?![a-zA-Z])",
+            version,
+            re.IGNORECASE,
+        )
     )
     if _versionPatternRe.fullmatch(cleaned):
         return Version(cleaned)
