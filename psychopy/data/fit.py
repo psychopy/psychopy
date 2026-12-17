@@ -83,6 +83,8 @@ class _baseFunctionFit():
         if params is None:
             # so the user can set params for this particular inv
             params = self.params
+        global _chance
+        _chance = self.expectedMin
         xx = self._inverse(yy, *params)
         return xx
 
@@ -156,7 +158,7 @@ class FitNakaRushton(_baseFunctionFit):
     def _inverse(yy, c50, n, rMin, rMax):
         yScaled = (yy - rMin) / (rMax - rMin)  # remove baseline and scale
         # do we need to shift while fitting?
-        yScaled[yScaled < 0] = 0
+        yScaled = np.maximum(yScaled, 0)
         xx = (yScaled * c50**n / (1 - yScaled))**(1 / n)
         return xx
 
