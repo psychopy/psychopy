@@ -219,7 +219,7 @@ class FormComponent(BaseVisualComponent):
         # save data, according to row/col format
         buff.writeIndented("{name}.addDataToExp(thisExp, {Data Format})\n"
                            .format(**self.params))
-        buff.writeIndented("{name}.autodraw = False\n"
+        buff.writeIndented("{name}.autoDraw = False\n"
                            .format(**self.params))
 
     def writeRoutineEndCodeJS(self, buff):
