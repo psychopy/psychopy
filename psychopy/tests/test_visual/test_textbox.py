@@ -2340,6 +2340,45 @@ class Test_textbox(_TestColorMixin, _TestUnitsMixin, _TestBoilerplateMixin, _Tes
         self.textbox._onText('र')
         assert (self.textbox._text, self.textbox.caret.index) == ("क्रष", 3)
 
+    @pytest.mark.parametrize('text, index, expected', [
+        ("abc", 1, "ac"),
+        # a letter and the vowel sign on it (which would otherwise go onto
+        # the letter before, or be left on its own)
+        ("हिन", 0, "न"),
+        ("कहि", 1, "क"),
+        # consonants joined by a virama, and marks with no width
+        ("क्षम", 0, "म"),
+        ("में", 0, ""),
+        ("بَت", 0, "ت"),  # (beh, fatha, teh)
+        # from inside a grapheme (after a virama), the rest of it
+        ("क्षम", 2, "क्म"),
+    ])
+    def test_delete_removes_grapheme(self, text, index, expected):
+        # Delete removes the grapheme after the caret (a character with its
+        # marks, or consonants joined by a virama), the caret staying where
+        # it is, while Backspace removes one character
+        self._layOutLTR(text, font="Noto Sans Devanagari", editable=True)
+        self.textbox.caret.index = index
+        self.textbox._onCursorKeys('MOTION_DELETE')
+        assert (self.textbox._text, self.textbox.caret.index) == (
+            expected, index)
+        self._layOutLTR("हि", font="Noto Sans Devanagari", editable=True)
+        self.textbox.caret.index = 2
+        self.textbox._onCursorKeys('MOTION_BACKSPACE')
+        assert (self.textbox._text, self.textbox.caret.index) == ("ह", 1)
+
+    def test_delete_beside_markup(self):
+        # Delete removes the character after the caret, not styling markup
+        # before it, and Backspace the one before it
+        self._layOutLTR("a[color=red]bc[/color]d", editable=True)
+        self.textbox.caret.index = 1
+        self.textbox._onCursorKeys('MOTION_DELETE')
+        assert self.textbox.rawText == "a[color=red]c[/color]d"
+        assert self.textbox._text == "acd"
+        self.textbox.caret.index = 2
+        self.textbox._onCursorKeys('MOTION_BACKSPACE')
+        assert self.textbox.rawText == "a[color=red][/color]d"
+
     @pytest.mark.parametrize('languageStyle', ['LTR', 'Arabic'])
     @pytest.mark.parametrize('ori, flipHoriz, flipVert', [
         (30, False, False), (90, False, False), (200, False, False),

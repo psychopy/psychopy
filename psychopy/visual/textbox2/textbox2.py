@@ -1323,7 +1323,9 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
         self.caret.index = index + 1
 
     def deleteCaretLeft(self):
-        """Deletes 1 character to the left of the caret"""
+        """Deletes 1 character to the left of the caret (one code point, e.g.
+        just the vowel sign of हि, or the last letter typed of consonants
+        joined by a virama, so as to take back what's just been typed)"""
         index = self._caretIndex()
         if index > 0:
             # get raw text
@@ -1338,18 +1340,37 @@ class TextBox2(BaseVisualStim, PointerMixin, DraggingMixin, ContainerMixin, Colo
             self.caret.index = index - 1
 
     def deleteCaretRight(self):
-        """Deletes 1 character to the right of the caret"""
+        """Deletes the grapheme to the right of the caret: the character as
+        it's seen, with any marks on it (e.g. हि, ha and the vowel sign i, or
+        بَ, beh and a fatha) or consonants joined by a virama (e.g. क्ष), so
+        none of it is left without the rest (e.g. a vowel sign without its
+        letter, which would go onto the letter before), see
+        `shaping.graphemeStarts`. From inside a grapheme (e.g. after a virama
+        just typed), the rest of it."""
         index = self._caretIndex()
         if index < len(self._text):
-            # get raw text
+            end = self._graphemeEnd(index)
             rawText = self.rawText
-            # get index of caret within raw text
-            i = self._stylingObj.visible2raw(index)
-            # remove char to right of caret
-            rawText = rawText[:i] + rawText[i+1:]
+            # remove each character where it is in the raw text (after any
+            # styling markup before it), the last first, so the others stay
+            # where they are
+            origins = self._stylingObj._visibleOrigins()
+            for k in range(end - 1, index - 1, -1):
+                i = origins[k]
+                rawText = rawText[:i] + rawText[i + 1:]
             # set text (the caret staying where it is)
             self._setText(rawText)
             self.caret.index = index
+
+    def _graphemeEnd(self, index):
+        """Index after the grapheme the character at `index` is in: where the
+        next grapheme starts (see `_caretStops`)."""
+        self._ensureLayout()
+        stops = self.__dict__.get('_caretStops')
+        if stops is None:
+            return index + 1
+        # (one starts at the end of the text, so there's always a next)
+        return index + 1 + int(np.argmax(stops[index + 1:]))
         
     @property
     def _glyphColor(self):
