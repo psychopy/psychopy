@@ -106,50 +106,64 @@ class VariableComponent(BaseComponent):
     def writeFrameCode(self, buff):
         """Write the code that will be called at the start of the frame."""
         if not self.params['startFrameValue'] == '':
-            # Create dict for hold start and end types and converting them from types to variables
-            timeTypeDict = {'time (s)': 't', 'frame N': 'frameN', 'condition': self.params['startVal'].val,
-                            'duration (s)': 't','duration (frames)': 'frameN'}
+            params = self.params.copy()
+            # Map timing modes to the corresponding runtime variable names
+            timeTypeDict = {
+                'time (s)': 't',
+                'frame N': 'frameN',
+                'condition': params['startVal'].val,
+                'duration (s)': 't',
+                'duration (frames)': 'frameN',
+            }
             # Useful values for string creation
-            startType = timeTypeDict[self.params['startType'].val]
-            endType = timeTypeDict[self.params['stopType'].val]
+            startType = timeTypeDict[params['startType'].val]
+            endType = timeTypeDict[params['stopType'].val]
             code = ''
             # Create default string
-            frameCode = ("%(name)s = %(startFrameValue)s  # Set frame start values for %(name)s\n" % self.params)
-            if not self.params['saveFrameValue'] == 'Never':
-                frameCode += ("%(name)sContainer.append(%(name)s)  # Save frame values\n" % self.params)
+            frameCode = ("%(name)s = %(startFrameValue)s  # Set frame start values for %(name)s\n" % params)
+            if str(params['saveFrameValue'].val).lower() != 'never':
+                frameCode += ("%(name)sContainer.append(%(name)s)  # Save frame values\n" % params)
+
+            startVal = params['startVal'].val
+            stopVal = params['stopVal'].val
+            startBlank = startVal is None or (isinstance(startVal, str) and not startVal.strip())
+            stopBlank = stopVal is None or (isinstance(stopVal, str) and not stopVal.strip())
+
             # Check for start or end values, and commence conditional timing string creation
-            if self.params['startVal'].val or self.params['stopVal'].val:
-                if self.params['startType'].val == 'time (s)':
-                    # if startVal is an empty string then set to be 0.0
-                    if (isinstance(self.params['startVal'].val, str) and
-                            not self.params['startVal'].val.strip()):
-                        self.params['startVal'].val = '0.0'
+            if not startBlank or not stopBlank:
+                if startBlank:
+                    params['startVal'] = params['startVal'].copy()
+                    if params['startType'].val == 'time (s)':
+                        params['startVal'].val = '0.0'
+                    elif params['startType'].val == 'frame N':
+                        params['startVal'].val = '0'
+                    elif params['startType'].val == 'condition':
+                        params['startVal'].val = 'True'
 
                 # Begin string construction for start values
-                if startType == 't':
-                    code = (('if ' + startType + ' >= %(startVal)s') % self.params)
-                elif startType == 'frameN':
-                    code = (('if ' + startType + ' >= %(startVal)s') % self.params)
-                elif self.params['startType'].val == 'condition':
-                    code = ('if bool(%(startVal)s)' % self.params)
+                if params['startType'].val == 'condition':
+                    code = ('if bool(%(startVal)s)' % params)
+                elif startType in ('t', 'frameN'):
+                    code = (('if ' + startType + ' >= %(startVal)s') % params)
 
                 # Begin string construction for end values
-                if not self.params['stopVal'].val:
-                    code += (':\n' % self.params)
+                if stopBlank:
+                    code += ':\n'
+                elif params['stopType'].val == 'condition':
+                    code += (' and not bool(%(stopVal)s):\n' % params)
                 # Duration types must be calculated
-                elif u'duration' in self.params['stopType'].val:
-                    if 'frame' in self.params['startType'].val and 'frame' in self.params['stopType'].val \
-                            or '(s)' in self.params['startType'].val and '(s)' in self.params['stopType'].val:
-                        endTime = str((float(self.params['startVal'].val) + float(self.params['stopVal'].val)))
+                elif 'duration' in params['stopType'].val:
+                    if ('frame' in params['startType'].val and 'frame' in params['stopType'].val
+                            or '(s)' in params['startType'].val and '(s)' in params['stopType'].val):
+                        try:
+                            endTime = str(float(params['startVal'].val) + float(params['stopVal'].val))
+                        except (ValueError, TypeError):
+                            endTime = f"({params['startVal']} + {params['stopVal']})"
                     else:  # do not add mismatching value types
-                        endTime = self.params['stopVal'].val
-                    code += (' and ' + endType + ' <= ' + endTime + ':\n' % (self.params))
-                elif endType == 't' :
-                    code += (' and ' + endType + ' <= %(stopVal)s:\n' % (self.params))
-                elif endType == 'frameN' :
-                    code += (' and ' + endType + ' <= %(stopVal)s:\n' % (self.params))
-                elif self.params['stopType'].val == 'condition':
-                    code += (' and bool(%(stopVal)s):\n' % self.params)
+                        endTime = str(params['stopVal'])
+                    code += f' and {endType} <= {endTime}:\n'
+                elif endType in ('t', 'frameN'):
+                    code += (' and ' + endType + ' <= %(stopVal)s:\n' % params)
                 code += ''.join(['    ' + lines + '\n' for lines in frameCode.splitlines()])
             else:
                 code = frameCode
