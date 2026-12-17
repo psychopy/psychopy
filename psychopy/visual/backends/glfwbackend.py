@@ -397,6 +397,8 @@ class GLFWBackend(BaseBackend):
     """
     GL = GL
     winTypeName = 'glfw'
+    # GLFW can make a window with or without a retina framebuffer
+    supportsUseRetina = True
     _nextHwHandle = 1  # fallback handle IDs when a native one is unavailable
 
     @closeOnInitError

@@ -29,6 +29,8 @@ class PygameBackend(BaseBackend):
     """
     GL = GL
     winTypeName = 'pygame'
+    # pygame doesn't ask SDL for a high DPI (retina) framebuffer
+    supportsUseRetina = False
 
     @closeOnInitError
     def __init__(self, win, backendConf=None):
@@ -67,7 +69,6 @@ class PygameBackend(BaseBackend):
             pygame.display.set_icon(icon)
         except Exception:
             pass  # doesn't matter
-        win.useRetina = False
         # these are ints stored in pygame.locals
         winSettings = pygame.OPENGL | pygame.DOUBLEBUF
         if win._isFullScr:
@@ -96,6 +97,7 @@ class PygameBackend(BaseBackend):
         self.winHandle = pygame.display.set_mode(win.size.astype('i'),
                                                  winSettings)
         self._frameBufferSize = win.clientSize
+        win.useRetina = False  # the framebuffer is the size of the window
         pygame.display.set_gamma(1.0)  # this will be set appropriately later
         # This is causing segfault although it used to be for pyglet only anyway
         # pygame under mac is not syncing to refresh although docs say it should

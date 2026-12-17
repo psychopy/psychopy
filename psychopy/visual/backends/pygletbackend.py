@@ -200,6 +200,8 @@ class PygletBackend(BaseBackend):
 
     GL = GL
     winTypeName = 'pyglet'
+    # pyglet always makes a retina framebuffer on displays that support one
+    supportsUseRetina = False
 
     @closeOnInitError
     def __init__(self, win, backendConf=None):
@@ -256,15 +258,6 @@ class PygletBackend(BaseBackend):
                 'A stereo window was requested but the graphics '
                 'card does not appear to support GL_STEREO')
             win.stereo = False
-
-        if sys.platform == 'darwin' and not win.useRetina and pyglet.version >= "1.3":
-            logging.warn(
-                "As of PsychoPy 1.85.3 OSX windows should all be set to "
-                "`useRetina=True` (or remove the argument). Pyglet 1.3 appears "
-                "to be forcing us to use retina on any retina-capable screen "
-                "so setting to False has no effect."
-            )
-            win.useRetina = True
 
         # window framebuffer configuration
         bpc = backendConf.get('bpc', (8, 8, 8))
@@ -408,13 +401,11 @@ class PygletBackend(BaseBackend):
 
             self._frameBufferSize = np.array(win.clientSize)
         elif sys.platform == 'darwin':
-            if win.useRetina:
-                self._retinaContext = self.winHandle.context._nscontext
-                self._frameBufferSize = np.array(self._getWindowSizes()[1])
-                if win.clientSize[0] == self._frameBufferSize[0]:
-                    win.useRetina = False  # the screen is not a retina display
-            else:
-                self._frameBufferSize = np.array(win.clientSize)
+            self._retinaContext = self.winHandle.context._nscontext
+            self._frameBufferSize = np.array(self._getWindowSizes()[1])
+            # retina unless the screen is not a high DPI one
+            win.useRetina = bool(
+                win.clientSize[0] != self._frameBufferSize[0])
             try:
                 # python 32bit (1.4. or 1.2 pyglet)
                 win._hw_handle = self.winHandle._window.value
