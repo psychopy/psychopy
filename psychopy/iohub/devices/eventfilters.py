@@ -157,9 +157,11 @@ class MovingWindowFilter():
             if knot_pos == 'center':
                 self._active_index = length // 2
             elif knot_pos == 'latest':
-                self._active_index = 0
-            elif knot_pos == 'oldest':
+                # Events are appended on the right of the deque, so the newest is last.
                 self._active_index = length - 1
+            elif knot_pos == 'oldest':
+                # Oldest remaining event sits at the left end of the deque (index 0).
+                self._active_index = 0
             else:
                 raise ValueError(
                     "MovingWindow knot_pos must be an index between 0 - length-1, or a string constantin ['center','latest','oldest']")
@@ -299,7 +301,9 @@ class StampFilter(MovingWindowFilter):
     """
 
     def __init__(self, **kwargs):
-        level = kwargs.get('level')
+        level = kwargs.get('level', 1)
+        if level is None:
+            level = 1
         self._level = level
         kwargs['knot_pos'] = 'center'
         kwargs['length'] = 3
@@ -316,9 +320,11 @@ class StampFilter(MovingWindowFilter):
             return self.sub_filter.filteredValue()
 
         e1, e2, e3 = self._filtering_buffer[0:3]
-        if not(e1 < e2 and e2 < e3) or not (e3 < e2 and e2 < e1):
-            return (e1 + e3) / 2.0
-        return e2
+        # Keep monotonic triples unchanged (non-decreasing or non-increasing);
+        # replace strict local spikes (peaks or troughs) with the neighbor mean.
+        if (e1 <= e2 <= e3) or (e3 <= e2 <= e1):
+            return e2
+        return (e1 + e3) / 2.0
 
     def add(self, event):
         if self.sub_filter:
