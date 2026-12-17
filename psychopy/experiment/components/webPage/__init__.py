@@ -400,14 +400,30 @@ class WebPageComponent(BaseVisualComponent):
         )
         buff.writeIndentedLines(code % inits)
         # handle data storage
-        if (self.params['saveData'] == "all"):
+        if self.params['saveData'] == "all":
             code = (
-                "%(name)s.data = []"
+                "%(name)s.data = []\n"
             )
-        elif (self.params['saveData'] in ["first", "last"]):
+            buff.writeIndentedLines(code % inits)
+        elif self.params['saveData'] in ["first", "last"]:
             code = (
-                "%(name)s.data = None"
+                "%(name)s.data = None\n"
             )
+            buff.writeIndentedLines(code % inits)
+
+    def writeRoutineStartCode(self, buff):
+        super().writeRoutineStartCode(buff)
+        # reset stored page messages at the start of each routine repeat
+        if self.params['saveData'] == "all":
+            code = (
+                "%(name)s.data = []\n"
+            )
+            buff.writeIndentedLines(code % self.params)
+        elif self.params['saveData'] in ["first", "last"]:
+            code = (
+                "%(name)s.data = None\n"
+            )
+            buff.writeIndentedLines(code % self.params)
 
     def writeFrameCode(self, buff):
         code = (
