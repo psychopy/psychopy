@@ -159,6 +159,7 @@ def _makeSoundDeviceDevice():
     device._absLastBlockEndTime = float('-inf')
     device._stream = types.SimpleNamespace(active=True)
     device._resetBlockClock()
+    device._getTime = lambda: DEVICE_NOW
     tNextBlock = [None]
 
     def giveBlock(samples, tBlock):
@@ -194,6 +195,9 @@ def _makePsychtoolboxDevice():
     device._tLastRead = None
     device._blockSecs = None
     device._resetClockDrift()
+    # the real clock is Psychtoolbox's `GetSecs`, which isn't there when
+    # Psychtoolbox isn't installed
+    device._getTime = lambda: DEVICE_NOW
     pending = []
 
     def getAudioData():
@@ -240,7 +244,6 @@ def backendMic(request, tmp_path):
         device, giveBlock = _makePsychtoolboxDevice()
     device._sampleRateHz = SAMPLE_RATE
     device._clients = []
-    device._getTime = lambda: DEVICE_NOW
     DeviceManager.devices[DEVICE_NAME] = device
 
     mic = Microphone(device=DEVICE_NAME, recordingFolder=tmp_path)
@@ -360,7 +363,6 @@ def soundDeviceDevice():
     device, giveBlock = _makeSoundDeviceDevice()
     device._sampleRateHz = SAMPLE_RATE
     device._clients = []
-    device._getTime = lambda: DEVICE_NOW
 
     return device
 
@@ -910,7 +912,6 @@ def test_waitForSamplesPollsPsychtoolboxTail():
     device, giveBlock = _makePsychtoolboxDevice()
     device._sampleRateHz = SAMPLE_RATE
     device._clients = []
-    device._getTime = lambda: DEVICE_NOW
     client = _ClientStandIn(DEVICE_NOW, DEVICE_NOW + 0.150)
     device.bind(client)
 
@@ -927,7 +928,6 @@ def test_waitForSamplesWaitsForSoundDeviceCallback():
     device, giveBlock = _makeSoundDeviceDevice()
     device._sampleRateHz = SAMPLE_RATE
     device._clients = []
-    device._getTime = lambda: DEVICE_NOW
     client = _ClientStandIn(DEVICE_NOW, DEVICE_NOW + 0.150)
     device.bind(client)
 
@@ -1084,7 +1084,6 @@ def test_cameraAudioHasTheEndOfTheRecording():
     device, giveBlock = _makePsychtoolboxDevice()
     device._sampleRateHz = SAMPLE_RATE
     device._clients = []
-    device._getTime = lambda: DEVICE_NOW
     cam = _makeCameraClient(device, DEVICE_NOW, DEVICE_NOW + 0.150)
 
     giveBlock(_blockSamples(DEVICE_NOW), DEVICE_NOW)
@@ -1149,7 +1148,6 @@ def _makeStreamingDevice(backend):
         device, giveBlock = _makePsychtoolboxDevice()
     device._sampleRateHz = SAMPLE_RATE
     device._clients = []
-    device._getTime = lambda: DEVICE_NOW
 
     return device, giveBlock
 
