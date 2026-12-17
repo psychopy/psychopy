@@ -56,10 +56,10 @@ class TrackerData:
         self._thePose = mt.RigidBodyPose(pos, ori, dtype=float)
 
         # IMU data
-        self._angularVelocity = np.asarray(angularVelocity, dtype=float)
-        self._linearVelocity = np.asarray(linearVelocity, dtype=float)
-        self._angularAcceleration = np.asarray(linearAcceleration, dtype=float)
-        self._linearAcceleration = np.asarray(angularAcceleration, dtype=float)
+        self._angularVelocity = np.array(angularVelocity, dtype=float)
+        self._linearVelocity = np.array(linearVelocity, dtype=float)
+        self._angularAcceleration = np.array(angularAcceleration, dtype=float)
+        self._linearAcceleration = np.array(linearAcceleration, dtype=float)
         self._compassHeading = float(compassHeading)
 
     @property
@@ -91,11 +91,11 @@ class TrackerData:
             The position of the tracker.
 
         """
-        return self._trackerPose.getPos()
+        return self._thePose.pos
     
     @pos.setter
     def pos(self, value):
-        self._trackerPose.setPos(value)
+        self._thePose.pos = value
 
     @property
     def ori(self):
@@ -107,11 +107,11 @@ class TrackerData:
             The orientation of the tracker.
 
         """
-        return self._trackerPose.getOri()
+        return self._thePose.ori
 
     @ori.setter
     def ori(self, value):
-        self._trackerPose.setOri(value)
+        self._thePose.ori = value
 
     @property
     def posOri(self):
@@ -123,11 +123,11 @@ class TrackerData:
             The position and orientation of the tracker.
 
         """
-        return self._trackerPose.getPosOri()
+        return self._thePose.posOri
 
     @posOri.setter
     def posOri(self, value):
-        self._trackerPose.setPosOri(value)
+        self._thePose.posOri = value
 
     @property
     def absSampleTime(self):
@@ -223,7 +223,7 @@ class TrackerData:
     
     @compassHeading.setter
     def compassHeading(self, value):
-        self._compassHeading = value
+        self._compassHeading = float(value)
 
 
 if __name__ == "__main__":
