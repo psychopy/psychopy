@@ -285,8 +285,15 @@ class KeyboardDevice(BaseResponseDevice, aliases=["keyboard"]):
                     # skip if the key doesn't match
                     if resp.value != evt['value']:
                         continue
-                    # apply duration
-                    resp.duration = evt['t'] - self.clock._epochTimeAtLastReset - resp.t
+                    # apply duration and update rt relative to current clock reset
+                    epochDown = getattr(
+                        resp,
+                        '_epochDown',
+                        resp.t + self.clock._epochTimeAtLastReset,
+                    )
+                    resp.duration = evt['t'] - epochDown
+                    resp.t = epochDown - self.clock._epochTimeAtLastReset
+                    break
 
     @staticmethod
     def pynput2str(obj):
@@ -362,11 +369,13 @@ class KeyboardDevice(BaseResponseDevice, aliases=["keyboard"]):
             ).lower()
 
     def parseMessage(self, message):
-        return KeyResponse(
+        resp = KeyResponse(
             code=message['value'],
             tDown=message['t'] - self.clock._epochTimeAtLastReset,
             device=self
         )
+        resp._epochDown = message['t']
+        return resp
 
     @staticmethod
     def getAvailableDevices():

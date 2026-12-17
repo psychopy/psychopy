@@ -491,6 +491,8 @@ class FileSaveMixin:
             - LOW (0): Columns unlikely to be important which are at the end of the data file
             - EXCLUDE (-10): Always at the end of the data file, actively marked as unimportant
         """
+        if 'columnPriority' not in self.__dict__:
+            self.columnPriority = dict(self.columnPriority)
         if name not in self.columnPriority:
             # store priority if not specified already
             self.columnPriority[name] = self._guessPriority(name)
@@ -550,6 +552,8 @@ class FileSaveMixin:
             - LOW (0): Columns unlikely to be important which are at the end of the data file
             - EXCLUDE (-10): Always at the end of the data file, actively marked as unimportant
         """
+        if 'columnPriority' not in self.__dict__:
+            self.columnPriority = dict(self.columnPriority)
         self.columnPriority[name] = value
 
     def queueNextCollision(self, fileCollisionMethod, fileName=None):
@@ -573,6 +577,8 @@ class FileSaveMixin:
         # make filename iterable
         if not isinstance(fileName, (list, tuple)):
             fileName = [fileName]
+        if '_nextSaveCollision' not in self.__dict__:
+            self._nextSaveCollision = dict(self._nextSaveCollision)
         # queue collision
         for thisFileName in fileName:
             self._nextSaveCollision[thisFileName] = fileCollisionMethod
@@ -669,16 +675,17 @@ class FileSaveMixin:
             columns=self.getDataNames()
         )
         # sort names as requested
-        if sortColumns in ("alphabetical", "alpha", "a", True):
-            # sort alphabetically
-            data.columns = data.columns.sort()
-        elif sortColumns in ("priority", "pr" or "p"):
-            # map names to their priority
-            priorityMap = []
-            for name in data.columns:
-                priority = self.columnPriority.get(name, self._guessPriority(name))
-                priorityMap.append((priority, name))
-            data.columns = [name for priority, name in sorted(priorityMap, reverse=True)]
+        if sortColumns is True or sortColumns in ("alphabetical", "alpha", "a"):
+            # reorder columns alphabetically
+            data = data[sorted(data.columns)]
+        elif sortColumns in ("priority", "pr", "p"):
+            # reorder columns by descending priority, preserving order on ties
+            orderedCols = sorted(
+                data.columns,
+                key=lambda name: self.columnPriority.get(name, self._guessPriority(name)),
+                reverse=True,
+            )
+            data = data[orderedCols]
         # open file
         f = openOutputFile(
             fileName, 
