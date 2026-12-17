@@ -403,9 +403,6 @@ class PygletBackend(BaseBackend):
         elif sys.platform == 'darwin':
             self._retinaContext = self.winHandle.context._nscontext
             self._frameBufferSize = np.array(self._getWindowSizes()[1])
-            # retina unless the screen is not a high DPI one
-            win.useRetina = bool(
-                win.clientSize[0] != self._frameBufferSize[0])
             try:
                 # python 32bit (1.4. or 1.2 pyglet)
                 win._hw_handle = self.winHandle._window.value

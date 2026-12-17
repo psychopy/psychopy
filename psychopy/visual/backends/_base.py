@@ -80,8 +80,7 @@ class BaseBackend(ABC):
     # e.g. winTypeName = 'custom'
 
     # whether the backend can make a window with or without a retina
-    # framebuffer on macOS as `useRetina` requests (see `_setRetina`), those
-    # that can't must set `win.useRetina` to what they made
+    # framebuffer on macOS as `useRetina` requests (see `_setRetina`)
     supportsUseRetina = True
 
     def __init__(self, win):
@@ -101,29 +100,25 @@ class BaseBackend(ABC):
         super().__init__()
 
     def _setRetina(self):
-        """Set `win.useRetina` to the value to request of the native window,
-        before the backend makes it.
+        """Set `_useRetina`, whether to request a retina framebuffer of the
+        native window, from the `useRetina` value the window was made with.
+        Called before the backend makes its native window.
 
         `useRetina` only applies to macOS, elsewhere it is always `False`. On
         macOS a value of `None` means `True` if the backend `supportsUseRetina`
-        and `False` otherwise.
-
-        Backends should set `win.useRetina` again once the window is made, so
-        it reflects the framebuffer they got (e.g. `False` if the display isn't
-        a high DPI one, or `True` for a backend that doesn't support
-        `useRetina` but made a retina framebuffer anyway).
+        and `False` otherwise. What the window got is reported by
+        `Window.useRetina` once it is made.
 
         """
-        win = self.win
         if sys.platform != 'darwin':
-            win.useRetina = False
+            self._useRetina = False
             return
 
-        requested = getattr(win, '_requestedRetina', True)
+        requested = getattr(self.win, '_requestedRetina', True)
         if requested is None:
-            win.useRetina = bool(self.supportsUseRetina)
+            self._useRetina = bool(self.supportsUseRetina)
         else:
-            win.useRetina = bool(requested)
+            self._useRetina = bool(requested)
 
     def _logRetina(self):
         """Log the `useRetina` value the window ended up with once it is made,

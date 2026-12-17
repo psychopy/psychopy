@@ -97,7 +97,6 @@ class PygameBackend(BaseBackend):
         self.winHandle = pygame.display.set_mode(win.size.astype('i'),
                                                  winSettings)
         self._frameBufferSize = win.clientSize
-        win.useRetina = False  # the framebuffer is the size of the window
         pygame.display.set_gamma(1.0)  # this will be set appropriately later
         # This is causing segfault although it used to be for pyglet only anyway
         # pygame under mac is not syncing to refresh although docs say it should

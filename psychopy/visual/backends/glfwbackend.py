@@ -521,7 +521,7 @@ class GLFWBackend(BaseBackend):
         glfw.window_hint(glfw.AUTO_ICONIFY, glfw.FALSE)  # for multi-display
         if sys.platform == 'darwin':
             glfw.window_hint(
-                glfw.COCOA_RETINA_FRAMEBUFFER, int(bool(win.useRetina)))
+                glfw.COCOA_RETINA_FRAMEBUFFER, int(self._useRetina))
 
         # create the window
         winWidth, winHeight = win.clientSize
@@ -573,7 +573,7 @@ class GLFWBackend(BaseBackend):
         # is resized to match the window some time after it's shown, until
         # then its size is for a retina framebuffer
         glfw.poll_events()
-        if sys.platform == 'darwin' and not win.useRetina:
+        if sys.platform == 'darwin' and not self._useRetina:
             timeout = core.getTime() + 1.0
             while (glfw.get_framebuffer_size(handle)[0] !=
                    glfw.get_window_size(handle)[0] and
@@ -583,16 +583,11 @@ class GLFWBackend(BaseBackend):
         win.clientSize[:] = glfw.get_window_size(handle)
         self._frameBufferSize = np.array(
             glfw.get_framebuffer_size(handle), dtype=int)
-        if sys.platform == 'darwin':
-            # `useRetina` must match the framebuffer we got
-            isRetina = self._frameBufferSize[0] != win.clientSize[0]
-            if win.useRetina and not isRetina:
-                win.useRetina = False  # the screen is not a retina display
-            elif not win.useRetina and isRetina:
+        if sys.platform == 'darwin' and not self._useRetina:
+            if self._frameBufferSize[0] != win.clientSize[0]:
                 logging.warn(
                     "Failed to create a window without retina scaling, "
                     "using `useRetina=True`.")
-                win.useRetina = True
 
         # check the number of MSAA samples we actually got
         if msaaSamples:
