@@ -137,3 +137,42 @@ class TestVector:
                     f"Vector of {obj._requested} in {obj._requestedUnits} should return {ans[space]} in {space} units, "
                     f"but instead returned {val}"
                 )
+
+    def test_setters(self):
+        """
+        Check that setting a Vector's value in each unit space gives the intended value in pix, for one value and for
+        rows of values.
+        """
+        cases = [
+            ((1, 1), {'pix': (1, 1), 'height': (64, 64), 'norm': (64, 32), 'cm': (64/1.875, 64/1.875)}),
+            (((1, 1), (-0.5, 2)), {
+                'pix': ((1, 1), (-0.5, 2)),
+                'height': ((64, 64), (-32, 128)),
+                'norm': ((64, 32), (-32, 64)),
+                'cm': ((64/1.875, 64/1.875), (-32/1.875, 128/1.875)),
+            }),
+        ]
+        for value, ans in cases:
+            for space, pix in ans.items():
+                vec = layout.Vector((0, 0), 'pix', self.win)
+                setattr(vec, space, value)
+                assert numpy.allclose(vec.pix, pix), (
+                    f"Setting {value} in {space} units should give {pix} in pix, but gave {vec.pix}"
+                )
+        # pt is a 72nd of an inch
+        vec = layout.Vector((0, 0), 'pix', self.win)
+        vec.pt = (72, 36)
+        assert numpy.allclose(vec.cm, (2.54, 1.27))
+
+    def test_values_not_shared(self):
+        """
+        Check that a Vector's pix value isn't the array of the value it was made from, nor that of a Vector it's copied
+        from, so changing it in place changes nothing else.
+        """
+        vec = layout.Vector((1, 2), 'pix', self.win)
+        vec.pix[0] = 5
+        assert numpy.array_equal(vec._requested, (1, 2))
+        copied = layout.Vector(vec, None, self.win)
+        copied.pix[1] = 7
+        assert numpy.array_equal(vec.pix, (5, 2))
+        assert numpy.array_equal(copied.pix, (5, 7))

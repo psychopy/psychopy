@@ -63,6 +63,7 @@ dependencies = [
     "pyyaml",
     # for text formatting
     "freetype-py",
+    "uharfbuzz",  # shaping complex scripts (e.g. Arabic) in TextBox2
     "python-bidi",
     "arabic-reshaper",
     "websockets",  # new in 2023.2 for session.py
