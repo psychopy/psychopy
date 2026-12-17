@@ -117,7 +117,8 @@ class VersionRange:
     @first.setter
     def first(self, value):
         self._first = value
-        if self._first is not None:
+        # Only parse non-Version inputs; Version(Version(...)) raises TypeError.
+        if self._first is not None and not isinstance(self._first, Version):
             self._first = Version(self._first)
 
     @property
@@ -127,7 +128,8 @@ class VersionRange:
     @last.setter
     def last(self, value):
         self._last = value
-        if self._last is not None:
+        # Only parse non-Version inputs; Version(Version(...)) raises TypeError.
+        if self._last is not None and not isinstance(self._last, Version):
             self._last = Version(self._last)
 
     def __contains__(self, item):
@@ -256,10 +258,8 @@ def useVersion(requestedVersion):
                          "PsychoPy modules. (Found: {})")
         raise RuntimeError(msg.format(imported))
 
-    # make sure PsychoPy and Python versions match
-    ensurePythonCompatibility(requestedVersion)
-
-    # Get a proper full-version tag from a partial tag:
+    # Expand 'latest' or a partial tag into a concrete version first so
+    # Python compatibility is checked against the actual target release.
     reqdMajorMinorPatch = fullVersion(requestedVersion)
     logging.exp('Requested: useVersion({}) = {}'.format(requestedVersion,
                                                         reqdMajorMinorPatch))
@@ -267,8 +267,11 @@ def useVersion(requestedVersion):
         msg = _translate('Unknown version `{}`')
         raise ValueError(msg.format(requestedVersion))
 
+    # make sure PsychoPy and Python versions match
+    ensurePythonCompatibility(reqdMajorMinorPatch)
+
     if not os.path.isdir(VERSIONSDIR):
-        _clone(requestedVersion)  # Allow the versions subdirectory to be built
+        _clone(reqdMajorMinorPatch)  # Allow the versions subdirectory to be built
 
     if psychopy.__version__ != reqdMajorMinorPatch:
         # Switching required, so make sure `git` is available.
@@ -304,7 +307,11 @@ def ensurePythonCompatibility(requestedVersion):
     requestedVersion : str
         PsychoPy version being requested (e.g. "2023.2.0")
     """
-    requestedVersion = Version(requestedVersion)
+    # Expand special names like 'latest' before parsing, and accept Version instances directly.
+    if requestedVersion in ('', 'latest', None):
+        requestedVersion = latestVersion()
+    if not isinstance(requestedVersion, Version):
+        requestedVersion = Version(requestedVersion)
 
     # get Python version
     pyVersion = Version(".".join(
@@ -378,8 +385,8 @@ def _switchToVersion(requestedVersion):
             _clone(requestedVersion)
     except (CalledProcessError, OSError) as e:
         if 'did not match any file(s) known to git' in str(e):
-            msg = _translate("'{}' is not a valid PsychoPy version.")
-            logging.error(msg.format(requestedVersion))
+            msg = _translate("'{}' is not a valid PsychoPy version.").format(requestedVersion)
+            logging.error(msg)
             raise RuntimeError(msg)
         else:
             raise
@@ -566,7 +573,7 @@ def _checkout(requestedVersion):
             'Error: process exited with code {}, check log for '
             'output.'.format(out.returncode))
 
-    logging.exp('Success:  ' + ' '.join(f"git checkout {requestedVersion}"))
+    logging.exp(f"Success:  git checkout {requestedVersion}")
 
     return requestedVersion
 
