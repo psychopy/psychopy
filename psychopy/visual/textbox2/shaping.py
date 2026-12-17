@@ -32,6 +32,7 @@ Positions are in pixels at the size of the HarfBuzz font given (see
 `psychopy.tools.fontmanager.GLFont.hbFont`).
 """
 
+import re
 import unicodedata
 from collections import namedtuple
 from itertools import repeat
@@ -225,28 +226,43 @@ def graphemeStarts(text):
         (so `len(text) + 1` values), or None if one starts at every index (as
         in most text, with no marks).
     """
-    kinds = set(map(_graphemeKind, set(text)))
-    if not kinds & _CONTINUING:
+    distinct = set(text)
+    continuing = [char for char in distinct
+                  if _graphemeKind(char) in _CONTINUING]
+    if not continuing:
         return None
-    starts = [True] * (len(text) + 1)
-    previous = 'control'  # (as at the start of the text)
-    conjunct = 0  # (1 after a consonant, 2 after a consonant and a virama)
-    flags = 0  # (regional indicators in a row)
-    for i, char in enumerate(text):
-        kind = _graphemeKinds[char]
-        if previous != 'control' and (
-                kind in ('extend', 'spacing', 'linker')
-                or kind == 'consonant' and conjunct == 2
-                or kind == 'ri' and flags % 2):
-            starts[i] = False
-        if kind == 'consonant':
-            conjunct = 1
-        elif kind == 'linker':
-            conjunct = 2 if conjunct else 0
-        elif kind != 'extend':
-            conjunct = 0
-        flags = flags + 1 if kind == 'ri' else 0
-        previous = kind
+    kinds = _graphemeKinds
+    n = len(text)
+    starts = [True] * (n + 1)
+    # each run of characters which can continue a grapheme (marks, viramas
+    # and regional indicators): any other character starts one, other than a
+    # consonant after a virama joining it to a consonant before it. A run
+    # starts as the character before it leaves things, as those between runs
+    # are consonants, controls and others, each of which does so on its own.
+    runs = re.compile('[{}]+'.format(re.escape(''.join(sorted(continuing)))))
+    for match in runs.finditer(text):
+        start, end = match.span()
+        if start:
+            previous = kinds[text[start - 1]]
+        else:
+            previous = 'control'  # (as at the start of the text)
+        # (1 after a consonant, 2 after a consonant and a virama)
+        conjunct = 1 if previous == 'consonant' else 0
+        flags = 0  # (regional indicators in a row)
+        for i in range(start, end):
+            kind = kinds[text[i]]
+            # (a mark after a control, e.g. at the start of a line, or the
+            # first of a pair of regional indicators, starts one)
+            if previous != 'control' and (kind != 'ri' or flags % 2):
+                starts[i] = False
+            if kind == 'linker':
+                conjunct = 2 if conjunct else 0
+            elif kind != 'extend':
+                conjunct = 0
+            flags = flags + 1 if kind == 'ri' else 0
+            previous = kind
+        if conjunct == 2 and end < n and kinds[text[end]] == 'consonant':
+            starts[end] = False
     return starts
 
 
