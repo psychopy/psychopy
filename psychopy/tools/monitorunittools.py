@@ -130,6 +130,10 @@ def addUnitTypeConversion(unitLabel, mappingFunc):
 
 def cm2deg(cm, monitor, correctFlat=False):
     """Convert size in cm to size in degrees for a given Monitor object
+
+    If `correctFlat == True` and `cm` has the shape (2,) or (N, 2), the rows
+    are read as (x, y) positions on a flat screen and the result inverts
+    `deg2cm` with `correctFlat == True`. Other shapes are converted per axis.
     """
     # check we have a monitor
     if not isinstance(monitor, monitors.Monitor):
@@ -143,6 +147,21 @@ def cm2deg(cm, monitor, correctFlat=False):
         msg = "Monitor %s has no known distance (SEE MONITOR CENTER)"
         raise ValueError(msg % monitor.name)
     if correctFlat:
+        xy = np.asarray(cm, dtype=float)
+        if xy.shape == (2,) or (xy.ndim == 2 and xy.shape[1] == 2):
+            # invert deg2cm, which couples the axes:
+            #    X = hypot(d, d*tan(y)) * tan(x)
+            #    Y = hypot(d, d*tan(x)) * tan(y)
+            # with a = (X/d)**2, b = (Y/d)**2 and p = tan(x)**2 * tan(y)**2
+            # follows tan(x)**2 = a - p and tan(y)**2 = b - p, where p is the
+            # smaller root of p**2 - (a + b + 1) * p + a * b = 0
+            a = (xy[..., 0] / dist) ** 2
+            b = (xy[..., 1] / dist) ** 2
+            s = a + b + 1
+            p = 2 * a * b / (s + np.sqrt(s * s - 4 * a * b))
+            tanX = np.copysign(np.sqrt(np.clip(a - p, 0, None)), xy[..., 0])
+            tanY = np.copysign(np.sqrt(np.clip(b - p, 0, None)), xy[..., 1])
+            return np.degrees(np.arctan(np.stack([tanX, tanY], axis=-1)))
         return np.degrees(np.arctan(cm / dist))
     else:
         return cm / (dist * 0.017455)
@@ -262,6 +281,10 @@ def deg2pix(degrees, monitor, correctFlat=False):
 
 def pix2deg(pixels, monitor, correctFlat=False):
     """Convert size in pixels to size in degrees for a given Monitor object
+
+    If `correctFlat == True` and `pixels` has the shape (2,) or (N, 2), the
+    rows are read as (x, y) positions on a flat screen and the result inverts
+    `deg2pix` with `correctFlat == True`. Other shapes are converted per axis.
     """
     # get monitor params and raise error if necess
     scrWidthCm = monitor.getWidth()
