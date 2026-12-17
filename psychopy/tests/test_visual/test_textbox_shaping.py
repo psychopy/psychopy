@@ -449,3 +449,68 @@ def test_shaped_features_numbers_in_arabic(hbFont):
     assert sum(shaped.advances[slice(*number)]) == pytest.approx(unkerned)
     shaped = ShapedText(hbFont, text, baseDir='R', rtlFeatures={'kern': False})
     assert sum(shaped.advances[slice(*number)]) == pytest.approx(kerned)
+
+
+# --- scripts -----------------------------------------------------------------
+
+# 'vigyan' (science) in Devanagari: its vowel sign i (ि) is typed after va (व)
+# but drawn before it, and ja + virama + nya (ज्ञ) is a conjunct
+VIGYAN = 'विज्ञान'
+DANDA = '।'
+
+
+@pytest.mark.parametrize('text, start, end, expected', [
+    # all in one script, or none
+    ('abc def', 0, 7, [(0, 7, 'Latn')]),
+    ('12, 3.', 0, 6, [(0, 6, None)]),
+    (VIGYAN + DANDA, 0, 8, [(0, 8, 'Deva')]),
+    # characters in no script of their own go with the run before them...
+    ('Py ' + VIGYAN + DANDA, 0, 11, [(0, 3, 'Latn'), (3, 11, 'Deva')]),
+    # ...or the one after them, at the start
+    ('1. ' + VIGYAN + ' Py', 0, 13, [(0, 11, 'Deva'), (11, 13, 'Latn')]),
+    # combining marks go with the letter they're on
+    ('e\u0301 ' + VIGYAN, 0, 10, [(0, 3, 'Latn'), (3, 10, 'Deva')]),
+    # scripts read the same way (so at the same level) are split too
+    (HE_ALEF + HE_BET + ' ' + BEH + TEH, 0, 5,
+     [(0, 3, 'Hebr'), (3, 5, 'Arab')]),
+    # only the characters asked about
+    ('Py ' + VIGYAN + DANDA, 3, 11, [(3, 11, 'Deva')]),
+    ('Py ' + VIGYAN + DANDA, 1, 5, [(1, 3, 'Latn'), (3, 5, 'Deva')]),
+])
+def test_scriptRuns(text, start, end, expected):
+    assert shaping._scriptRuns(text, start, end) == expected
+
+
+@pytest.fixture(scope='module')
+def devanagariFont():
+    """HarfBuzz font with Devanagari glyphs at 40 pixels, of one of a few
+    fonts which have them, or the test is skipped."""
+    from psychopy.tools.fontmanager import FontManager, GLFont
+
+    fonts = FontManager()
+    for name in ('Noto Sans Devanagari', 'Nirmala UI', 'Kohinoor Devanagari',
+                 'Devanagari Sangam MN', 'Lohit Devanagari', 'Mangal'):
+        # (a font which isn't there gives another, which may have none)
+        for font in fonts.getFontsMatching(name):
+            hbFont = GLFont(font.path, 40).hbFont
+            if all(hbFont.get_nominal_glyph(ord(char)) for char in VIGYAN):
+                return hbFont
+    pytest.skip("no font with Devanagari glyphs")
+
+
+def test_shaped_script_after_latin(devanagariFont):
+    # Devanagari after a Latin word (in one run read left to right) is shaped
+    # as Devanagari, as it is on its own, not as Latin
+    alone = ShapedText(devanagariFont, VIGYAN)
+    if len(_glyphsOf(alone, 0, 7)) == 7:
+        pytest.skip("font has no Devanagari conjuncts")
+    shaped = ShapedText(devanagariFont, 'Py ' + VIGYAN)
+    assert shaped.levels == [0] * 10
+    assert _glyphsOf(shaped, 3, 10) == _glyphsOf(alone, 0, 7)
+    assert shaped.clusterStart[3:] == [i + 3 for i in alone.clusterStart]
+    assert shaped.advances[3:] == alone.advances
+    # Latin is shaped as Latin, as it is on its own
+    assert shaped.glyphs[:3] == ShapedText(devanagariFont, 'Py ').glyphs
+    # and still when shaped again (as a line broken after the Latin word is)
+    shaped.reshape(0, 10)
+    assert _glyphsOf(shaped, 3, 10) == _glyphsOf(alone, 0, 7)

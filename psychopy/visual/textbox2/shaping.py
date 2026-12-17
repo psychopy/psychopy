@@ -88,6 +88,62 @@ xOffset, yOffset : float
 """
 
 
+def _charScript(char):
+    """The script a character is in, as HarfBuzz has it: its ISO 15924 tag
+    (e.g. 'Latn', 'Deva', 'Arab'), or None for one used with any script
+    (spaces, digits, punctuation, ZWJ...: Unicode's Common script) or which
+    takes the script of the character before it (combining marks: Inherited).
+    """
+    try:
+        return _charScripts[char]
+    except KeyError:
+        buf = hb.Buffer()
+        buf.add_str(char)
+        buf.guess_segment_properties()
+        script = _charScripts[char] = buf.script
+        return script
+
+
+# script of each character asked about (see `_charScript`)
+_charScripts = {}
+
+
+def _scriptRuns(text, start, end):
+    """Split characters `start` to `end` (excluded) of the text into runs of
+    one script each, which HarfBuzz shapes as that script (e.g. Devanagari
+    after a Latin word, which shaped as Latin wouldn't have its conjuncts or
+    its vowel signs moved).
+
+    Characters in no script of their own (see `_charScript`) go with the run
+    before them, or with the one after them at the start, so a run is in no
+    script only if none of its characters are.
+
+    Returns
+    -------
+    list[tuple]
+        Start, end (excluded) and script (`str` or None) of each run, in
+        order.
+    """
+    scripts = set(map(_charScript, set(text[start:end])))
+    scripts.discard(None)
+    if len(scripts) <= 1:
+        # (all in one script, as most text is)
+        return [(start, end, scripts.pop() if scripts else None)]
+    runs = []
+    runStart = start
+    current = None
+    for i in range(start, end):
+        script = _charScript(text[i])
+        if script is None or script == current:
+            continue
+        if current is not None:
+            runs.append((runStart, i, current))
+            runStart = i
+        current = script
+    runs.append((runStart, end, current))
+    return runs
+
+
 def _paragraphs(text):
     """Start and end (excluding the '\\n') of each paragraph of the text."""
     start = 0
@@ -388,8 +444,9 @@ def reorderLine(text, levels, baseLevel, start=0, end=None):
 class ShapedText:
     """Text shaped by HarfBuzz, character by character in logical order.
 
-    Each run of characters at the same embedding level (see `bidiLevels`) in
-    each paragraph is shaped in its direction. Characters are grouped into
+    Each run of characters at the same embedding level (see `bidiLevels`) and
+    in the same script (see `_scriptRuns`) in each paragraph is shaped in its
+    direction, as that script. Characters are grouped into
     *clusters*: usually a cluster is one character (diacritics included, which
     are clusters of their own), but characters drawn as one glyph (e.g. the
     lam-alef ligature) are one cluster. The glyphs of each cluster, and how
@@ -459,13 +516,13 @@ class ShapedText:
             if levels[start:end].count(levels[start]) == end - start:
                 # (a paragraph all at one level, e.g. all left to right, is
                 # one run)
-                self._shape(start, end)
+                self._shapeRuns(start, end)
                 continue
             # each run of characters at the same level
             runStart = start
             for i in range(start + 1, end + 1):
                 if i == end or levels[i] != levels[runStart]:
-                    self._shape(runStart, i)
+                    self._shapeRuns(runStart, i)
                     runStart = i
 
     def __len__(self):
@@ -490,15 +547,25 @@ class ShapedText:
 
         return other
 
-    def _shape(self, start, end):
-        """Shape characters `start` to `end` (excluded), all at the same level,
-        as text on their own (so what's either side of them doesn't change
-        how they're drawn), and store their clusters."""
+    def _shapeRuns(self, start, end):
+        """Shape characters `start` to `end` (excluded), all at the same
+        level, each run of them in one script on its own (see
+        `_scriptRuns`)."""
+        for runStart, runEnd, script in _scriptRuns(self.text, start, end):
+            self._shape(runStart, runEnd, script)
+
+    def _shape(self, start, end, script=None):
+        """Shape characters `start` to `end` (excluded), all at the same level
+        and in one script (`script`, an ISO 15924 tag, or None for HarfBuzz to
+        guess), as text on their own (so what's either side of them doesn't
+        change how they're drawn), and store their clusters."""
         if start >= end:
             return
         buf = hb.Buffer()
         buf.add_str(self.text[start:end])
         buf.guess_segment_properties()
+        if script is not None:
+            buf.script = script
         rtl = self.levels[start] % 2
         buf.direction = 'rtl' if rtl else 'ltr'
         if self.language is not None:
@@ -574,7 +641,7 @@ class ShapedText:
             if (i == end or self.text[i] == '\n'
                     or self.levels[i] != self.levels[runStart]):
                 if self.text[runStart] != '\n':
-                    self._shape(runStart, i)
+                    self._shapeRuns(runStart, i)
                 runStart = i
 
     @property
