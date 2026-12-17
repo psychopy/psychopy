@@ -1,14 +1,14 @@
 from . import shape
 from psychopy.tools.attributetools import attributeSetter, setAttribute
 
-# Aliases for directions
+# Aliases for directions (string keys must be lowercase to match _sanitizeDirection)
 _directionAliases = {
         # Horizontal
         "horizontal": "horizontal",
         "horiz": "horizontal",
         "x": "horizontal",
         "0": "horizontal",
-        "False": "horizontal",
+        "false": "horizontal",
         0: "horizontal",
         False: "horizontal",
         # Vertical
@@ -16,7 +16,7 @@ _directionAliases = {
         "vert": "vertical",
         "y": "vertical",
         "1": "vertical",
-        "True": "vertical",
+        "true": "vertical",
         1: "vertical",
         True: "vertical",
     }
