@@ -110,9 +110,22 @@ def getPhotometerByName(name):
         we were unable to find it.
 
     """
+    if not isinstance(name, str) or not name:
+        return None
+    target = name.lower()
     for thisName, photom in getAllPhotometers().items():
-        # longName is used from the GUI and driverFor is for coders
-        if name.lower() == thisName:
+        # Match class name keys as well as legacy driverFor and longName metadata.
+        if target == thisName.lower():
+            return photom
+        driverFor = getattr(photom, "driverFor", None)
+        if isinstance(driverFor, str):
+            driverFor = (driverFor,)
+        if isinstance(driverFor, Iterable) and target in (
+            d.lower() for d in driverFor if isinstance(d, str) and d
+        ):
+            return photom
+        longName = getattr(photom, "longName", None)
+        if isinstance(longName, str) and longName and target == longName.lower():
             return photom
 
 
