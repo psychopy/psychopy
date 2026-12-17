@@ -227,9 +227,9 @@ class ButtonBoxComponent(BaseDeviceComponent):
                 "        %(name)s.corr = 0\n"
                     )
             elif self.params['store'] == "first":
-                # if storing first, replace but only if empty
+                # if storing first, replace only before any button (including channel 0) is recorded
                 code += (
-                "    if not %(name)s.buttons:\n"
+                "    if %(name)s.buttons in (None, []):\n"
                 "        %(name)s.buttons = _thisResp.channel\n"
                 "        %(name)s.rt = _thisResp.t\n"
                 )
@@ -271,7 +271,7 @@ class ButtonBoxComponent(BaseDeviceComponent):
         code = (
             "# store data from %(name)s\n"
             "thisExp.addData('%(name)s.buttons', %(name)s.buttons)\n"
-            "thisExp.addData('%(name)s.rt', %(name)s.times)\n"
+            "thisExp.addData('%(name)s.rt', %(name)s.rt)\n"
             "thisExp.addData('%(name)s.corr', %(name)s.corr)\n"
         )
         buff.writeIndentedLines(code % params)
