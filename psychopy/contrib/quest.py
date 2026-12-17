@@ -209,10 +209,11 @@ class QuestObject():
 
         This was converted from the Psychtoolbox's QuestP function.
         """
+        # Clamp out-of-range intensities to the endpoint probabilities in self.p2
         if x < self.x2[0]:
-            return self.x2[0]
+            return self.p2[0]
         if x > self.x2[-1]:
-            return self.x2[-1]
+            return self.p2[-1]
         return num.interp(x,self.x2,self.p2)
 
     def pdf_at(self,t):
@@ -220,9 +221,10 @@ class QuestObject():
 
         This was converted from the Psychtoolbox's QuestPdf function.
         """
-        i=int(round((t-self.tGuess)/self.grain))+1+self.dim/2
-        i=min(len(self.pdf),max(1,i))-1
-        p=self.pdf[i]
+        # Use integer division so the index into self.pdf remains an int
+        i = int(round((t - self.tGuess) / self.grain)) + 1 + int(self.dim) // 2
+        i = min(len(self.pdf), max(1, i)) - 1
+        p = self.pdf[i]
         return p
 
     def quantile(self,quantileOrder=None):
@@ -335,7 +337,7 @@ class QuestObject():
             raise RuntimeError('prior pdf is not finite')
 
         # recompute the pdf from the historical record of trials
-        for intensity, response in zip(self.intensity, self.response):
+        for k, (intensity, response) in enumerate(zip(self.intensity, self.response)):
             inten = max(-1e10,min(1e10, intensity)) # make intensity finite
             ii = len(self.pdf) + self.i-round((inten-self.tGuess)/self.grain)-1
             if ii[0]<0:
@@ -346,7 +348,8 @@ class QuestObject():
             if not num.allclose(ii,iii):
                 raise ValueError('truncation error')
             self.pdf = self.pdf*self.s2[response,iii]
-            if self.normalizePdf and ii % 100 == 0:
+            # Periodically normalize by trial index k to prevent floating-point underflow
+            if self.normalizePdf and k % 100 == 0:
                 self.pdf = self.pdf/num.sum(self.pdf) # avoid underflow; keep the pdf normalized
         if self.normalizePdf:
             self.pdf = self.pdf/num.sum(self.pdf) # avoid underflow; keep the pdf normalized
@@ -364,12 +367,14 @@ class QuestObject():
 
         This was converted from the Psychtoolbox's QuestUpdate function."""
 
-        if response < 0 or response > self.s2.shape[0]:
-            raise RuntimeError('response %g out of range 0 to %d'%(response,self.s2.shape[0]))
+        # Valid response indices are 0 .. self.s2.shape[0] - 1
+        if response < 0 or response >= self.s2.shape[0]:
+            raise RuntimeError('response %g out of range 0 to %d'%(response,self.s2.shape[0]-1))
         if self.updatePdf:
             inten = max(-1e10,min(1e10,intensity)) # make intensity finite
             ii = len(self.pdf) + self.i-round((inten-self.tGuess)/self.grain)-1
-            if ii[0]<0 or ii[-1] > self.s2.shape[1]:
+            # Valid column indices into self.s2 are 0 .. self.s2.shape[1] - 1
+            if ii[0]<0 or ii[-1] >= self.s2.shape[1]:
                 if self.warnPdf:
                     low=(1-len(self.pdf)-self.i[0])*self.grain+self.tGuess
                     high=(self.s2.shape[1]-len(self.pdf)-self.i[-1])*self.grain+self.tGuess
