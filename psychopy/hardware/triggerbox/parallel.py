@@ -80,7 +80,7 @@ class ParallelPortTrigger(BaseTriggerBox):
         parallelPort = None
         if sys.platform.startswith('linux'):
             try:
-                from ._linux import PParallelLinux
+                from psychopy.parallel._linux import PParallelLinux
             except ImportError:
                 raise RuntimeError(
                     "The parallel port driver for Linux is not available. "
@@ -100,9 +100,11 @@ class ParallelPortTrigger(BaseTriggerBox):
             for key, val in drivers.items():
                 driver_name, class_name = val
                 try:
-                    hasattr(windll, key)
+                    if not hasattr(windll, key):
+                        continue
                     parallelPort = getattr(
-                        import_module('.' + driver_name, __name__), class_name)
+                        import_module('.' + driver_name, 'psychopy.parallel'),
+                        class_name)
                     break
                 except (OSError, KeyError, NameError):
                     continue
@@ -129,8 +131,9 @@ class ParallelPortTrigger(BaseTriggerBox):
         parallel ports are closed when the program exits.
 
         """
-        for port in _openParallelPorts.values():
-            port.close()
+        for port in list(_openParallelPorts.values()):
+            if hasattr(port, 'close'):
+                port.close()
         _openParallelPorts.clear()
     
     @staticmethod
@@ -235,9 +238,9 @@ class ParallelPortTrigger(BaseTriggerBox):
     def close(self):
         """Close the parallel port.
         """
-        if self._port is not None:
-            del _openParallelPorts[self.portAddress]
-            self._port = None
+        if self._parallelPort is not None:
+            _openParallelPorts.pop(self.portAddress, None)
+            self._parallelPort = None
 
     @property
     def isOpen(self):
@@ -249,7 +252,7 @@ class ParallelPortTrigger(BaseTriggerBox):
             True if the parallel port is open, False otherwise.
 
         """
-        return self._port is not None
+        return self._parallelPort is not None
 
     def setData(self, data):
         """Set the data to be presented on the parallel port (one ubyte).
