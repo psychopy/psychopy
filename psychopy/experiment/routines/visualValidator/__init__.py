@@ -43,7 +43,9 @@ class VisualValidatorRoutine(BaseValidatorRoutine, PluginDevicesMixin):
         self.exp = exp  # so we can access the experiment if necess
         self.params = {}
         self.depends = []
-        super(VisualValidatorRoutine, self).__init__(exp, name=name)
+        super(VisualValidatorRoutine, self).__init__(
+            exp, name=name, deviceLabel=deviceLabel
+        )
         self.order += []
         self.type = 'VisualValidator'
 
@@ -232,13 +234,14 @@ class VisualValidatorRoutine(BaseValidatorRoutine, PluginDevicesMixin):
         buff.writeIndentedLines(code % self.params)
         # add blank entries for validation results
         if stim.params['saveStartStop']:
-            code += (
-            "thisExp.addData('{name}.%(name)s.started', None)\n"
-            "thisExp.addData('%(name)s.startDelay', None)\n"
-            "thisExp.addData('{name}.%(name)s.stopped', None)\n"
-            "thisExp.addData('{name}.%(name)s.stopDelay', None)\n"
+            # Use a fresh code block so we do not re-emit status/resetTimer above.
+            code = (
+                "thisExp.addData('{name}.%(name)s.started', None)\n"
+                "thisExp.addData('{name}.%(name)s.startDelay', None)\n"
+                "thisExp.addData('{name}.%(name)s.stopped', None)\n"
+                "thisExp.addData('{name}.%(name)s.stopDelay', None)\n"
             )
-        buff.writeIndentedLines(code.format(**stim.params) % self.params)
+            buff.writeIndentedLines(code.format(**stim.params) % self.params)
 
         # return change in indent level
         return buff.indentLevel - startIndent
@@ -280,7 +283,7 @@ class VisualValidatorRoutine(BaseValidatorRoutine, PluginDevicesMixin):
             # save validated start time if stim requested
             code += (
             "        thisExp.addData('{name}.%(name)s.started', %(name)s.tStart)\n"
-            "        thisExp.addData('%(name)s.startDelay', %(name)s.tStartDelay)\n"
+            "        thisExp.addData('{name}.%(name)s.startDelay', %(name)s.tStartDelay)\n"
             )
         buff.writeIndentedLines(code.format(startAttr=startAttr, **stim.params) % self.params)
 
@@ -370,12 +373,13 @@ class ScreenBufferVisualValidatorBackend(DeviceBackend):
         inits = getInitVals(self.params)
         # write basic code
         self.writeBaseDeviceCode(buff, close=False)
-        # make ButtonGroup object
+        # Write every time (not writeOnce) because writeBaseDeviceCode opened a new
+        # addDevice(...) call per sensor that must always be closed.
         code = (
             "    win=win,\n"
             ")\n"
         )
-        buff.writeOnceIndentedLines(code % inits)
+        buff.writeIndentedLines(code % inits)
 
 
 # register backend with Component
