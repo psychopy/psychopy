@@ -448,7 +448,9 @@ class Window():
             DPI displays if supported. If not, a lower resolution framebuffer is
             used. Note that `units='pix'` will correspond to points rather than 
             pixels on the Retina display. This will ensure that visual stimuli
-            are rendered at the correct size on the Retina display.
+            are rendered at the correct size on the Retina display. Whether the
+            window got a Retina framebuffer is given by
+            :py:attr:`~Window.useRetina` once it is made. Default is `True`.
         gammaErrorPolicy : str
             If `raise`, an error is raised if the gamma table is unable to be
             retrieved or set. If `warn`, a warning is raised instead. If
@@ -529,7 +531,6 @@ class Window():
         self._requestedFBO = useFBO
         # resolved by the backend, which knows what it supports
         self._requestedRetina = useRetina
-        self.useRetina = bool(useRetina) and sys.platform == 'darwin'
 
         if gammaErrorPolicy not in ['raise', 'warn', 'ignore']:
             raise ValueError('Unexpected `gammaErrorPolicy`')
@@ -673,7 +674,6 @@ class Window():
 
         # get the backend, pass the options to it
         self.backend = backends.getBackend(win=self, backendConf=backendConf)
-        self.backend._logRetina()
 
         self.winHandle = self.backend.winHandle
         global GL
@@ -700,6 +700,7 @@ class Window():
         # done before `viewPos` is set, since converting it to framebuffer
         # pixels needs the scaling factor)
         self._contentScaleFactor = None
+        self.backend._logRetina()
 
         # parameters for transforming the overall view
         self.viewScale = val2array(viewScale)
@@ -2238,6 +2239,26 @@ class Window():
 
         """
         return self.getContentScaleFactor()
+
+    @property
+    def useRetina(self):
+        """`True` if the window has a high DPI (e.g. Retina) framebuffer,
+        with more than one pixel per 'pix' unit (`bool`, read-only).
+
+        This is the framebuffer the window got, which may not be what was
+        requested with the `useRetina` argument of the window, e.g. `False` on
+        a display which isn't a high DPI one. It is `False` until the window
+        has been made.
+
+        See Also
+        --------
+        pixScaleFactor
+
+        """
+        if self.backend is None:
+            return False
+
+        return self.pixScaleFactor > 1.0
 
     @property
     def pixScaleFactor(self):
