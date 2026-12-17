@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 
 """
-Demo of text rendering in pyglet, including:
+Demo of text rendering using TextBox2, including:
 - how to specify fonts
 - unicode
 - rotating text
@@ -10,8 +10,22 @@ Demo of text rendering in pyglet, including:
 - bidirectional and reshaped Arabic/Farsi text
 """
 
-from psychopy import visual, core, event
+from psychopy import visual, core, event, logging
+from psychopy.tools.fontmanager import MissingFontError
+from psychopy.visual.textbox2 import allFonts
 from numpy import sin
+
+# Fetch the Google fonts used below (from Google Fonts the first time, then
+# from the PsychoPy fonts folder they're saved in). Without an internet
+# connection, a font which isn't installed is drawn in a similar one that is,
+# which may not have every character (e.g. no Farsi letters).
+for fontName in ("Share Tech Mono", "Indie Flower", "EB Garamond",
+                 "Open Sans", "Josefin Sans", "Cairo"):
+    try:
+        allFonts.addGoogleFont(fontName)
+    except (MissingFontError, OSError) as err:
+        # (requests' connection errors are OSErrors)
+        logging.warning("Couldn't get {}: {}".format(fontName, err))
 
 # Create a window to draw in
 win = visual.Window(units="height", size=(800, 800))
@@ -53,19 +67,19 @@ google = visual.TextBox2(win,
     color="blue",
     font="Josefin Sans", letterHeight=0.03,
     size=(0.4, 0.2), pos=(0.5, 0.5), anchor="top-right")
-## By default, right-to-left languages like Hebrew are often shown in
-## reversed order. Additionally, Arabic-based text by default is shown
-## with characters in their isolated form, rather than flowing correctly
-## into their neighbours. We can use the invisible \u200E left-to-right
-## control character to resolve ambiguous transitions between text 
-## directions (for example, to determine in which directional run a 
-## punctuation character belongs).
-## We correct these issues by setting setting the languageStyle to be
-## 'bidirectional' (sufficient for Hebrew, for example) or 'Arabic'
-## (which additionally does the reshaping of individual characters
-## needed for languages based on the Arabic alphabet):
+## TextBox2 draws text in any language as it should be read: Arabic and
+## Farsi letters are joined to their neighbours, text read right to left
+## (Arabic, Farsi, Hebrew...) is drawn right to left, and numbers within it
+## left to right, whatever the languageStyle. The languageStyle says which
+## way each paragraph is read: 'LTR' (the default, as here, where Farsi is
+## within a paragraph read left to right) or 'RTL' (or 'Arabic', the same),
+## for paragraphs read right to left, which start on the right and are
+## aligned right (see textbox_arabic.py and textbox_hebrew.py). Invisible
+## marks, such as the left-to-right mark \u200E, can decide which way a
+## character read either way (e.g. punctuation between Farsi and English) is
+## read.
 farsi = visual.TextBox2(win,
-    text = u'Farsi text: \n \u200E خوش آمدید 1999',
+    text = u'Farsi text: \n خوش آمدید 1999',
     color = 'FireBrick',
     font="Cairo", letterHeight = 0.03, 
     size=(0.5, 0.1), pos = (-0.5, 0.4), anchor="top-left")
