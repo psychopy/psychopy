@@ -58,7 +58,7 @@ def _stubBackend(winType, requested, platform, monkeypatch):
 def test_set_retina_macos(winType, requested, expected, monkeypatch):
     backend, logged = _stubBackend(winType, requested, 'darwin', monkeypatch)
     BaseBackend._setRetina(backend)
-    assert backend.win.useRetina is expected
+    assert backend._useRetina is expected
     assert not logged
 
 
@@ -70,7 +70,7 @@ def test_set_retina_other_platforms(winType, requested, platform,
     """`useRetina` is always `False` off macOS."""
     backend, logged = _stubBackend(winType, requested, platform, monkeypatch)
     BaseBackend._setRetina(backend)
-    assert backend.win.useRetina is False
+    assert backend._useRetina is False
     assert not logged
 
 
@@ -93,7 +93,7 @@ def test_log_retina(winType, requested, used, warns, monkeypatch):
     """The value used is always logged, with a warning only if
     `useRetina=False` couldn't be honoured."""
     backend, logged = _stubBackend(winType, requested, 'darwin', monkeypatch)
-    backend.win.useRetina = used  # as the backend sets it once window is made
+    backend.win.useRetina = used  # what the window got once made
     BaseBackend._logRetina(backend)
 
     warnings = [msg for level, msg in logged if level == 'warning']
