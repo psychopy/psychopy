@@ -26,6 +26,7 @@ class _MicrophoneStandIn(Microphone):
         self.recordingFolder = Path(recordingFolder)
         self.recordingExt = recordingExt
         self.device = None
+        self._bound = False  # not recording, as `Microphone.__init__` leaves it
         self._recordingBuffer = []
         self.clips = {}
         self.scripts = {}
