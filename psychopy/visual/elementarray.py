@@ -116,7 +116,9 @@ class ElementArrayStim(MinimalStim, TextureMixin, ColorMixin):
         self._RGBAs = None
         self.interpolate = interpolate
         self.__dict__['fieldDepth'] = fieldDepth
-        self.__dict__['depths'] = depths
+        normalizedDepths = self._makeNx1(depths)
+        self.__dict__['depths'] = normalizedDepths
+        self.__dict__['depth'] = normalizedDepths
         if self.win.winType == 'pygame':
             raise TypeError('ElementArrayStim is not supported in a pygame context')
         if not self.win._haveShaders:
@@ -206,7 +208,9 @@ class ElementArrayStim(MinimalStim, TextureMixin, ColorMixin):
         if 'scalar' in acceptedInput and value.shape in [(), (1,)]:
             value = value.repeat(self.nElements)
         elif 'Nx1' in acceptedInput and valShpElem:
-            pass  # all is good
+            # Flatten (N, 1) column inputs to 1D so elementwise math with
+            # (N,) slices does not broadcast to (N, N).
+            value = value.reshape(self.nElements)
         else:
             msg = 'New value should be one of these: '
             raise ValueError(msg + str(acceptedInput))
@@ -383,7 +387,7 @@ class ElementArrayStim(MinimalStim, TextureMixin, ColorMixin):
     def setRgbs(self, value, operation=''):
         """DEPRECATED (as of v1.74.00). Please use setColors() instead.
         """
-        self.setColors(value, operation)
+        self.setColors(value, colorSpace='rgb', operation=operation)
 
     @property
     def colors(self):
@@ -412,7 +416,9 @@ class ElementArrayStim(MinimalStim, TextureMixin, ColorMixin):
         """See ``color`` for more info on the color parameter  and
         ``colorSpace`` for more info in the colorSpace parameter.
         """
-        self.colorSpace = colorSpace
+        # Keep the current colorSpace when the caller leaves it unset.
+        if colorSpace is not None:
+            self.colorSpace = colorSpace
         self.colors = colors
 
     @property
@@ -674,8 +680,9 @@ class ElementArrayStim(MinimalStim, TextureMixin, ColorMixin):
         # set of positions across elements
         positions = self.xys + self.fieldPos
 
-        # depth
-        verts[:, 2] = self.depths + self.fieldDepth
+        # Repeat each element's depth across its four quad vertices.
+        depths = self._makeNx1(self.depths)
+        verts[:, 2] = numpy.repeat(depths, 4) + self.fieldDepth
         # rotate, translate, scale by units
         if positions.shape[0] * 4 == verts.shape[0]:
             positions = positions.repeat(4, 0)
@@ -752,6 +759,7 @@ class ElementArrayStim(MinimalStim, TextureMixin, ColorMixin):
         during time-critical points in your script. Uploading new textures
         to the graphics card can be time-consuming.
         """
+        self.__dict__['elementTex'] = value
         self.__dict__['tex'] = value
         self._createTexture(value, id=self._texID, pixFormat=GL.GL_RGB,
                             stim=self, res=self.texRes,
@@ -771,7 +779,23 @@ class ElementArrayStim(MinimalStim, TextureMixin, ColorMixin):
 
         :ref:`operations <attrib-operations>` are supported.
         """
-        self.__dict__['depth'] = value
+        # Keep depth and depths synchronized as 1D per-element arrays.
+        depths = self._makeNx1(value)
+        self.__dict__['depth'] = depths
+        self.__dict__['depths'] = depths
+        self._updateVertices()
+
+    @attributeSetter
+    def depths(self, value):
+        """(Nx1) list/array or scalar.
+        The depths of the elements, relative to the overall depth
+        of the field (fieldDepth).
+
+        :ref:`operations <attrib-operations>` are supported.
+        """
+        depths = self._makeNx1(value)
+        self.__dict__['depths'] = depths
+        self.__dict__['depth'] = depths
         self._updateVertices()
 
     @attributeSetter
@@ -791,7 +815,14 @@ class ElementArrayStim(MinimalStim, TextureMixin, ColorMixin):
 
         This is just a synonym for ElementArrayStim.mask. See doc there.
         """
+        self.__dict__['elementMask'] = value
         self.mask = value
+
+    def setMask(self, value, log=None):
+        """Usually you can use 'stim.attribute = value' syntax instead,
+        but use this method if you need to suppress the log message.
+        """
+        setAttribute(self, 'elementMask', value, log)
 
     def __del__(self):
         # remove textures from graphics card to prevent OpenGl memory leak, on
