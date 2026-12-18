@@ -1003,8 +1003,18 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         # do nothing if stream is already open
         if self._stream is not None and not self._stream._closed:
             return
-        # set flag that it's mid-open
+        # set flag that it's mid-open, which `poll` checks, so it has to be
+        # cleared again however this returns (or raises)
         self._opening = True
+        try:
+            self._openStream()
+        finally:
+            self._opening = False
+
+    def _openStream(self):
+        """Open the audio stream (see `open`), or use one another device object
+        already has open on the same device.
+        """
         # search for open streams and if there is one, use it
         if self._device.deviceIndex in PsychtoolboxMicrophoneDevice._streams:
             logging.debug(
@@ -1012,7 +1022,6 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
                 f"MicrophoneDevice object."
             )
             self._stream = PsychtoolboxMicrophoneDevice._streams[self._device.deviceIndex]
-            self._opening = False
             return
         
         # if no open streams, make one
@@ -1040,17 +1049,10 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
             'Allocated stream buffer to hold {} seconds of data'.format(
                 self._streamBufferSecs))
 
-        # check if the stream has been
-        if self.isStarted:
-            return None
-
-        if self._stream is None:
-            raise AudioStreamError("Stream not ready.")
-
+        # a new stream always needs starting, even if this device object's last
+        # stream was started (and was closed without it knowing, e.g. by
+        # another device object on the same device)
         self._startStream()
-
-        # set flag that it's done opening
-        self._opening = False
         
     def close(self):
         """Close the audio stream.
@@ -1085,19 +1087,22 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         if self._stream._closed:
             return
         
-        # set flag that it's mid-close
+        # set flag that it's mid-close, which `poll` checks, so it has to be cleared again
+        # however this returns (or raises)
         self._closing = True
+        try:
+            # remove ref to stream
+            if self._device.deviceIndex in PsychtoolboxMicrophoneDevice._streams:
+                PsychtoolboxMicrophoneDevice._streams.pop(self._device.deviceIndex)
 
-        # remove ref to stream
-        if self._device.deviceIndex in PsychtoolboxMicrophoneDevice._streams:
-            PsychtoolboxMicrophoneDevice._streams.pop(self._device.deviceIndex)
-
-        # close stream
-        self._stream.close()
-        logging.debug('Stream closed')
-
-        # set flag that it's done closing
-        self._closing = False
+            # close stream
+            self._stream.close()
+            # a closed stream isn't capturing (`stop`, through `clearListeners`, normally
+            # says so already, but not for a stream another device object had closed)
+            self._isStarted = False
+            logging.debug('Stream closed')
+        finally:
+            self._closing = False
     
     def reopen(self):
         """
