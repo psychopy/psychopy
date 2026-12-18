@@ -153,7 +153,7 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
         if color is not undefined:
             self.foreColor = color
         if foreColor is not undefined:
-            self.foreColor = color
+            self.foreColor = foreColor
 
         self.font = font or "Noto Sans"
 
@@ -280,7 +280,9 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
                 return (field in d and d[field] not in [None, ''])
 
             missingHeaders = []
-            defaultValues = _knownFields
+            # Copy module-level defaults so assigning each row's index does
+            # not mutate _knownFields across calls.
+            defaultValues = _knownFields.copy()
             for index, item in enumerate(items):
                 defaultValues['index'] = index
                 for header in defaultValues:
@@ -1000,7 +1002,8 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
     @scrollbarWidth.setter
     def scrollbarWidth(self, value):
         self._scrollbarWidth = layout.Vector(value, self.units, self.win)
-        self.scrollbar.width[0] = self.scrollbarWidth
+        if hasattr(self, "scrollbar"):
+            self.scrollbar.width = self.scrollbarWidth
 
     @property
     def opacity(self):
@@ -1163,6 +1166,10 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
         # Iterate through each control and append its value to a dict
         out = {}
         for item in self.getData():
+            # Skip items without a response control (such as headings or
+            # descriptions) because getData does not populate a response key.
+            if 'response' not in item or item.get('responseCtrl') is None:
+                continue
             out.update(
                 {item['index']: item['response']}
             )
@@ -1172,7 +1179,10 @@ class Form(BaseVisualStim, ContainerMixin, ColorMixin):
     def values(self, values):
         for item in self.items:
             if item['index'] in values:
-                ctrl = item['responseCtrl']
+                ctrl = item.get('responseCtrl')
+                # Skip items that have no interactive response control.
+                if ctrl is None:
+                    continue
                 # set response if available
                 if hasattr(ctrl, "rating"):
                     ctrl.rating = values[item['index']]
