@@ -6,6 +6,7 @@ Part of the PsychoPy library
 Copyright (C) 2002-2018 Jonathan Peirce (C) 2019-2025 Open Science Tools Ltd.
 Distributed under the terms of the GNU General Public License (GPL).
 """
+import ast
 import copy
 import textwrap
 from pathlib import Path
@@ -453,7 +454,7 @@ class BaseComponent:
                 "if %(name)s.status == NOT_STARTED and %(startVal)s"
             )
         else:
-            msg = f"Not a known startType (%(startVal)s) for %(name)s"
+            msg = "Not a known startType (%(startType)s) for %(name)s"
             raise CodeGenerationException(msg % params)
         # add any other conditions and finish the statement
         if extra and not extra.startswith(" "):
@@ -552,8 +553,8 @@ class BaseComponent:
                 "if ((%(startVal)s) && %(name)s.status === PsychoJS.Status.NOT_STARTED"
             )
         else:
-            msg = f"Not a known startType (%(startVal)s) for %(name)s"
-            raise CodeGenerationException(msg)
+            msg = "Not a known startType (%(startType)s) for %(name)s"
+            raise CodeGenerationException(msg % params)
         # add any other conditions and finish the statement
         if extra and not extra.startswith(" "):
             extra = " " + extra
@@ -663,7 +664,7 @@ class BaseComponent:
             msg = (
                 "Didn't write any stop line for startType=%(startType)s, stopType=%(stopType)s"
             )
-            raise CodeGenerationException(msg)
+            raise CodeGenerationException(msg % params)
         # add any other conditions and finish the statement
         if extra and not extra.startswith(" "):
             extra = " " + extra
@@ -777,7 +778,7 @@ class BaseComponent:
             msg = (
                 "Didn't write any stop line for startType=%(startType)s, stopType=%(stopType)s"
             )
-            raise CodeGenerationException(msg)
+            raise CodeGenerationException(msg % params)
         # add any other conditions and finish the statement
         if extra and not extra.startswith(" "):
             extra = " " + extra
@@ -976,11 +977,17 @@ class BaseComponent:
                     val = val.val
                 raise TypeError(f"Value of parameter {paramName} of component {compName} "
                                 f"could not be converted to JS. Value is {val}")
-            # convert (0,0.5) to [0,0.5] but don't convert "rand()" to "rand[]"
+            # Convert Python tuple literals such as "(0, 0.5)" to JS arrays "[0, 0.5]",
+            # leaving parenthesized expressions such as "(t * 5)" unchanged.
             if valStr.startswith("(") and valStr.endswith(")"):
-                valStr = valStr.replace("(", "[", 1)
-                valStr = valStr[::-1].replace(")", "]", 1)[
-                         ::-1]  # replace from right
+                try:
+                    is_tuple_literal = isinstance(
+                        ast.parse(valStr, mode="eval").body, ast.Tuple
+                    )
+                except SyntaxError:
+                    is_tuple_literal = False
+                if is_tuple_literal:
+                    valStr = "[" + valStr[1:-1] + "]"
         else:
             endStr = ''
 
@@ -1051,7 +1058,7 @@ class BaseComponent:
                 # The marker label and value are set by the variables set in the dialogue
                 pass
             else:
-                buff.writeIndented(f"{compName}.set{paramCaps}({val}{loggingStr}){endStr}\n")
+                buff.writeIndented(f"{compName}.set{paramCaps}({valStr}{loggingStr}){endStr}\n")
 
     def checkNeedToUpdate(self, updateType):
         """Determine whether this component has any parameters set to repeat
@@ -1240,13 +1247,21 @@ class BaseComponent:
         Does this Component end along with the Routine (i.e. on the final frame)?
         """
         # if there's no Routine, then this doesn't apply
-        if self.getRoutine() is None:
+        routine = self.getRoutine()
+        if routine is None:
             return
+        start, dur, _ = self.getStartAndDuration()
+        if dur is None:
+            return False
+        # Compare the component stop time (start plus duration) to the routine end.
+        stopTime = (start or 0) + dur
         # if it has the same stop time as the Routine, then yes it does
-        if self.getStartAndDuration()[1] == self.getRoutine().getMaxTime()[0]:
+        maxTime = routine.getMaxTime()[0]
+        if maxTime is not None and stopTime == maxTime:
             return True
         # if the Routine times out before this Component ends, then yes it does
-        if self.getStartAndDuration()[1] >= self.getRoutine().settings.getDuration()[0]:
+        routineDur = routine.settings.getDuration()[0]
+        if routineDur is not None and stopTime >= routineDur:
             return True
         # otherwise, assume no
         return False
@@ -1647,10 +1662,11 @@ class BaseVisualComponent(BaseComponent):
             units = self.params['units'].val
         else:
             units = None
-        if units == 'use experiment settings':
+        # Resolve default unit aliases used by Builder components and experiment settings.
+        if units in ('from exp settings', 'use experiment settings'):
             units = self.exp.settings.params[
                 'Units'].val  # this 1 uppercase
-        if not units or units == 'use preferences':
+        if not units or units in ('use prefs', 'use preferences'):
             units = prefs.general['units']
 
         # tests for visual stimuli
