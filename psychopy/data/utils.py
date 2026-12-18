@@ -211,24 +211,47 @@ def dictFromString(val):
         val = str(val)
     # strip spaces
     val = val.strip()
-    # make sure we have curly braces
-    if not val.startswith("{") and val.endswith("}"):
-        val = f"{{{val}}}"
-    # try to evaluate with ast (works for simple values)
-    try:
-        iterable = ast.literal_eval(val)
-        assert isinstance(iterable, dict)
-        return iterable
-    except (ValueError, SyntaxError, AssertionError):
-        pass  # e.g. "yes, no" won't work. We'll go on and try another way
-    # try manually if ast fails
-    parsed = {}
-    for item in val[1:-1].split(","):
-        if ":" in item:
-            key, val = item.split(":", maxsplit=1)
-            parsed[key.strip()] = val.strip()
+    # Build a small list of versions of the string to try parsing as a Python dict.
+    # Users often leave off the outer curly braces (e.g. "'a': 1, 'b': 2") or omit
+    # one side (e.g. "'a': 1}" or "{'a': 1"), while inner values can contain their
+    # own braces (e.g. "'a': {'x': 1}"). Trying the raw string first and then adding
+    # missing outer braces lets ast.literal_eval handle nested structures safely.
+    candidates = [val]
+    if not val.startswith("{"):
+        # Wrap both sides first (handles "'a': 1" and "'a': {'x': 1}")
+        candidates.append(f"{{{val}}}")
+        if val.endswith("}"):
+            # Also try adding an opening brace (handles "'a': 1}")
+            candidates.append(f"{{{val}")
+    elif not val.endswith("}") or val.count("{") > val.count("}"):
+        # Add a missing closing brace (handles "{'a': 1" and "{'a': {'x': 1}")
+        candidates.append(f"{val}}}")
 
-    return parsed 
+    # Try each version with ast.literal_eval and return the first valid dict
+    for candidate in candidates:
+        try:
+            iterable = ast.literal_eval(candidate)
+            if isinstance(iterable, dict):
+                return iterable
+        except (ValueError, SyntaxError, TypeError):
+            pass  # e.g. "yes, no" or unquoted keys like "a: 1, b: 2"
+
+    # Fall back to manual comma/colon splitting when ast.literal_eval fails
+    # (for example, unquoted keys like "a: 1, b: 2"). Strip a leading "{" if
+    # present, and strip a trailing "}" when there are more "}" than "{" so
+    # balanced braces inside a value (such as "a: {'x': 1}") stay intact.
+    inner = val
+    if inner.startswith("{"):
+        inner = inner[1:]
+    if inner.endswith("}") and inner.count("}") > inner.count("{"):
+        inner = inner[:-1]
+    parsed = {}
+    for item in inner.split(","):
+        if ":" in item:
+            key, itemVal = item.split(":", maxsplit=1)
+            parsed[key.strip()] = itemVal.strip()
+
+    return parsed
 
 
 def listFromString(val, excludeEmpties=False):
