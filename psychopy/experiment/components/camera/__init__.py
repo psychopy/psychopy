@@ -9,7 +9,9 @@ from psychopy.experiment.components import (
     BaseComponent, BaseDeviceComponent, Param, _translate, getInitVals
 )
 from psychopy.preferences import preferences, prefs
-from psychopy.experiment.components.microphone import MicrophoneDeviceBackend
+from psychopy.experiment.components.microphone import (
+    MicrophoneDeviceBackend, writeMicrophoneBackendCode
+)
 from psychopy.experiment.devices import DeviceBackend
 
 
@@ -141,6 +143,11 @@ class CameraComponent(BaseDeviceComponent):
         # make a code version of mic device name
         inits['micDeviceLabelCode'] = copy.copy(inits['micDeviceLabel'])
         inits['micDeviceLabelCode'].valType = "code"
+
+    def writePreCode(self, buff):
+        # the camera records audio from a microphone, so it should use the
+        # backend from the experiment's "Audio lib" setting
+        writeMicrophoneBackendCode(self.exp, buff)
 
     def writeRoutineStartCode(self, buff):
         pass

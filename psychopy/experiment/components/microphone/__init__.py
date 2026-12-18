@@ -22,6 +22,40 @@ def getAudioCodecs():
     return ["default"] + audiotools.AUDIO_SUPPORTED_CODECS
 
 
+def writeMicrophoneBackendCode(exp, buff):
+    """
+    Write code which sets the microphone backend from the experiment's "Audio
+    lib" setting.
+
+    Any Component which records from a microphone should call this from its
+    `writePreCode`, so that the setting applies to its microphone too. The code
+    is only written once per experiment however many Components call it.
+
+    Parameters
+    ----------
+    exp : psychopy.experiment.Experiment
+        Experiment whose settings to get the backend from.
+    buff : psychopy.experiment.exports.IndentingBuffer
+        Buffer to write the code to.
+    """
+    backend = exp.settings.params['Audio lib'].val
+    # figure out backend
+    if backend == "use prefs":
+        # get from prefs if requested
+        code = (
+            "# set audio backend\n"
+            "hardware.microphone.MicrophoneDevice.backend = prefs.hardware['audioLib']\n"
+        )
+    else:
+        # otherwise use exp settings
+        code = (
+            f"# set audio backend\n"
+            f"hardware.microphone.MicrophoneDevice.backend = '{backend}'\n"
+        )
+    # set backend (only once per exp)
+    buff.writeOnceIndentedLines(code)
+
+
 class MicrophoneComponent(BaseDeviceComponent):
     """An event class for capturing short sound stimuli"""
     categories = ['Responses']
@@ -249,22 +283,7 @@ class MicrophoneComponent(BaseDeviceComponent):
         return {'None': "none", **self.localTranscribers, **self.onlineTranscribers}
 
     def writePreCode(self, buff):
-        backend = self.exp.settings.params['Audio lib'].val
-        # figure out backend
-        if backend == "use prefs":
-            # get from prefs if requested
-            code = (
-                "# set audio backend\n"
-                "hardware.microphone.MicrophoneDevice.backend = prefs.hardware['audioLib']\n"
-            )
-        else:
-            # otherwise use exp settings
-            code = (
-                f"# set audio backend\n"
-                f"hardware.microphone.MicrophoneDevice.backend = '{backend}'\n"
-            )
-        # set backend (only once per exp)
-        buff.writeOnceIndentedLines(code)
+        writeMicrophoneBackendCode(self.exp, buff)
 
     def writeStartCode(self, buff):
         inits = getInitVals(self.params)

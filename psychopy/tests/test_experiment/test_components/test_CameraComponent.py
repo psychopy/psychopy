@@ -1,8 +1,12 @@
-"""Tests for the code CameraComponent's device backend writes for Device Manager."""
+"""Tests for the code CameraComponent and its Device Manager backend write."""
 
 import pytest
 
-from psychopy.experiment.components.camera import CameraDeviceBackend
+from psychopy import experiment
+from psychopy.experiment.components.camera import (
+    CameraComponent, CameraDeviceBackend
+)
+from psychopy.experiment.components.microphone import MicrophoneComponent
 from psychopy.experiment.exports import IndentingBuffer
 
 
@@ -87,3 +91,45 @@ def test_frame_size_written(frameSize):
     code = _writeDeviceCode(None, frameSize)
     compile(code, "<device code>", "exec")
     assert _getArg(code, "frameSize") in ("[1280, 720]", "(1280, 720)")
+
+
+def _compileWith(audioLib, comps):
+    """
+    Compile an experiment with one Routine holding the given Components.
+    """
+    exp = experiment.Experiment()
+    exp.settings.params['Audio lib'].val = audioLib
+    rt = exp.addRoutine(routineName="trial")
+    exp.flow.addRoutine(rt, 0)
+    for cls in comps:
+        rt.append(cls(exp=exp, parentName="trial", name=cls.__name__.lower()))
+
+    return exp.writeScript(target="PsychoPy")
+
+
+backendLine = "hardware.microphone.MicrophoneDevice.backend = "
+
+
+@pytest.mark.parametrize("audioLib, expected", [
+    ("sounddevice", "'sounddevice'"),
+    ("ptb", "'ptb'"),
+    ("use prefs", "prefs.hardware['audioLib']"),
+])
+def test_audio_lib_setting_applies_to_camera(audioLib, expected):
+    """
+    The camera records from a microphone, so an experiment with only a Camera
+    Component should still set the microphone backend from "Audio lib".
+    """
+    script = _compileWith(audioLib, [CameraComponent])
+    assert f"{backendLine}{expected}\n" in script
+    # the backend must be set before the devices are made
+    assert script.index(backendLine) < script.index("def setupDevices(")
+
+
+def test_audio_lib_set_once_with_microphone():
+    """
+    An experiment with a Camera and a Microphone Component should only set the
+    microphone backend once.
+    """
+    script = _compileWith("sounddevice", [CameraComponent, MicrophoneComponent])
+    assert script.count(backendLine) == 1
