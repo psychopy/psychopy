@@ -1812,3 +1812,58 @@ def test_pollWithoutAPollingThread():
     _micOn(device).poll()
 
     assert polls == ["user"]
+
+
+# --- Psychtoolbox volume ---
+#
+# `getCurrentVolume()` used to give up whenever the device's own recording
+# buffer was empty, which it always is since recordings go to the clients, so
+# it always gave 0. And a read of the stream only gives what's arrived since
+# the last one, so the volume is taken from the latest samples kept, over the
+# time frame asked for.
+
+def _psychtoolboxVolumeDevice():
+    device, giveBlock = _makePsychtoolboxDevice()
+    device._sampleRateHz = SAMPLE_RATE
+    device._clients = []
+
+    def giveLevel(level, tBlock):
+        giveBlock(np.full((BLOCK, 1), level, dtype=np.float32), tBlock)
+
+    return device, giveLevel
+
+
+def test_psychtoolboxVolumeFromTheLatestSamples():
+    device, giveLevel = _psychtoolboxVolumeDevice()
+    giveLevel(0.5, DEVICE_NOW)
+    giveLevel(0.1, DEVICE_NOW + 0.1)
+
+    # (each reads the stream again first, which gives nothing new; a mono
+    # device's volume is a single value)
+    assert device.getCurrentVolume(timeframe=0.1) == pytest.approx(1.0, abs=1e-3)
+    assert device.getCurrentVolume(timeframe=0.2) == pytest.approx(
+        np.sqrt((0.5 ** 2 + 0.1 ** 2) / 2) * 10, abs=1e-3)
+
+
+def test_psychtoolboxVolumeBeforeAnySamples():
+    device, _ = _psychtoolboxVolumeDevice()
+
+    assert device.getCurrentVolume() == 0.0
+
+
+def test_psychtoolboxVolumeWhenStopped():
+    device, giveLevel = _psychtoolboxVolumeDevice()
+    giveLevel(0.5, DEVICE_NOW)
+    device._isStarted = False
+
+    assert device.getCurrentVolume() == 0.0
+
+
+def test_psychtoolboxVolumeAfterRestarting():
+    """A restarted stream's volume isn't taken from before it was restarted."""
+    device, giveLevel = _psychtoolboxVolumeDevice()
+    giveLevel(0.5, DEVICE_NOW)
+
+    device._onStreamRestarted(DEVICE_NOW)
+
+    assert device.getCurrentVolume() == 0.0
