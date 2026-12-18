@@ -613,11 +613,6 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
     # 0.9 ms after 60-90 s and 0.5 ms after 90-120 s with it, as times
     # outside a recording are), where short ones keep to the limits.
     _driftSlewGrowSecs = 5.0
-    # How much of the latest audio (s) is kept for `getCurrentVolume()`, and the latest samples
-    # themselves (`None` until any arrive). A read of the stream only gives what's arrived since
-    # the last one, which may be next to nothing.
-    _recentSecs = 2.0
-    _recentSamples = None
 
     def __init__(
             self,
@@ -1885,15 +1880,6 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
 
         return self._sharedStream.read()
 
-    def _keepRecentSamples(self, samples):
-        """Add samples to the latest audio kept for `getCurrentVolume()` (see `_recentSecs`)."""
-        nKeep = max(1, int(self._recentSecs * self._sampleRateHz))
-        recent = self._recentSamples
-        if recent is not None and len(recent):
-            samples = np.concatenate((recent, samples))
-        # (a new array, rather than changed in place, as it's read on other threads)
-        self._recentSamples = samples[-nKeep:]
-
     def _handleBlock(self, audioData, absRecPosition, overflow, cStartTime):
         """Take a block of samples read from the stream, writing them to the recording buffers
         of bound clients (trimmed to their requested start and stop times).
@@ -2054,20 +2040,20 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
     
     def getCurrentVolume(self, timeframe=0.2):
         """
-        Get the current volume measured by the mic.
+        Get the current volume measured by the mic, see
+        `BaseMicrophoneDevice.getCurrentVolume`. The stream is read first, for
+        the latest samples.
 
         Parameters
         ----------
         timeframe : float
-            Time frame (s) over which to take samples from: the latest this
-            long of the audio captured (up to `_recentSecs`). Default is 0.2s.
+            Time frame (s) over which to take samples from. Default is 0.2s.
 
         Returns
         -------
-        float
-            Current volume registered by the mic, will depend on relative volume 
-            of the mic but should mostly be between 0 (total silence) and 1 
-            (very loud).
+        float or ndarray
+            Current volume registered by the mic, for each channel (a `float`
+            for a mono device).
 
         """
         # if mic hasn't started yet, return 0 as it's recorded nothing
@@ -2077,20 +2063,7 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         # read the most recent samples
         self._readStream()
 
-        recent = self._recentSamples
-        if recent is None or not len(recent):
-            return 0.0
-
-        nSamples = max(1, int(round(timeframe * self._sampleRateHz)))
-        clip = AudioClip(recent[-nSamples:], sampleRateHz=self._sampleRateHz)
-
-        # get average volume
-        rms = clip.rms() * 10
-
-        # round
-        rms = np.round(rms.astype(np.float64), decimals=3)
-
-        return rms
+        return super().getCurrentVolume(timeframe=timeframe)
 
     def addListener(self, listener, startLoop=False):
         """

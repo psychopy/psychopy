@@ -634,10 +634,11 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
             logging.warning(f"SoundDevice stream callback returned with status: {status}")
         
         if len(indata):
-            # Keep the most recent block for `getCurrentVolume()`, which is used
-            # for volume meters and sound sensors. This is done for every block,
+            # Keep the latest audio for `getCurrentVolume()`, which is used for
+            # volume meters and sound sensors. This is done for every block,
             # whether or not anything is recording.
             self._rtBuffer = indata.copy()
+            self._keepRecentSamples(self._rtBuffer)
 
         if not len(indata):
             return
@@ -725,6 +726,8 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         # clock found out from its first callbacks
         self._resetBlockClock()
         self._resetStreamClock()
+        # nor is the volume taken from an earlier stream's audio
+        self._recentSamples = None
 
         self._stream.start()
 
@@ -869,27 +872,6 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         """Poll the microphone for new data. 
         """
         pass  # nop
-
-    def getCurrentVolume(self):
-        """Get the current volume level of the microphone input.
-
-        Returns
-        -------
-        float
-            Current volume level, typically in the range [0.0, 1.0].
-
-        """
-        # `_rtBuffer` holds the most recent block from the stream callback, and
-        # is empty until the first one arrives. Recorded audio is not used here:
-        # it belongs to the clients, and volume should be readable whether or
-        # not anything is recording.
-        latestBlock = self._rtBuffer
-
-        if latestBlock is None or not len(latestBlock):
-            return 0.0
-
-        # calculate RMS volume across all channels
-        return float(np.sqrt(np.mean(np.square(latestBlock))))
 
     @staticmethod
     def queryDevices():

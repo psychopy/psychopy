@@ -576,16 +576,23 @@ class Microphone:
             sampleRateHz=self.device.sampleRateHz
             )
 
-    def getCurrentVolume(self):
+    def getCurrentVolume(self, timeframe=0.2):
         """Get the microphone volume.
-        
+
+        Parameters
+        ----------
+        timeframe : float
+            Time frame (s) over which to take samples from: the latest this
+            long of the audio captured. Default is 0.2s.
+
         Returns
         -------
-        float
-            Current microphone volume (0.0 to 1.0).
+        float or ndarray
+            Current microphone volume for each channel (a `float` for a mono
+            microphone), see `BaseMicrophoneDevice.getCurrentVolume`.
 
         """
-        return self.device.getCurrentVolume()
+        return self.device.getCurrentVolume(timeframe=timeframe)
 
 
 if __name__ == "__main__":

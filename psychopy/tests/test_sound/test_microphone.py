@@ -1814,54 +1814,84 @@ def test_pollWithoutAPollingThread():
     assert polls == ["user"]
 
 
-# --- Psychtoolbox volume ---
+# --- Volume ---
 #
-# `getCurrentVolume()` used to give up whenever the device's own recording
-# buffer was empty, which it always is since recordings go to the clients, so
-# it always gave 0. And a read of the stream only gives what's arrived since
-# the last one, so the volume is taken from the latest samples kept, over the
-# time frame asked for.
+# `getCurrentVolume()` on Psychtoolbox used to give up whenever the device's own
+# recording buffer was empty, which it always is since recordings go to the
+# clients, so it always gave 0. On sounddevice it took no time frame (which the
+# sound sensor passes), and gave plain RMS where Psychtoolbox gave RMS times
+# 10. Both now take the latest samples kept, over the time frame asked for, as
+# a block (or a read of the stream) may hold only a few ms of audio.
 
-def _psychtoolboxVolumeDevice():
-    device, giveBlock = _makePsychtoolboxDevice()
-    device._sampleRateHz = SAMPLE_RATE
-    device._clients = []
+def _volumeDevice(backend, channels=1):
+    """A started device of the given backend, and a function giving it a block
+    of samples all at a level (one for each channel, or the same for all)."""
+    device, giveBlock = _makeStreamingDevice(backend)
 
     def giveLevel(level, tBlock):
-        giveBlock(np.full((BLOCK, 1), level, dtype=np.float32), tBlock)
+        samples = np.broadcast_to(
+            np.asarray(level, dtype=np.float32), (BLOCK, channels)).copy()
+        giveBlock(samples, tBlock)
 
     return device, giveLevel
 
 
-def test_psychtoolboxVolumeFromTheLatestSamples():
-    device, giveLevel = _psychtoolboxVolumeDevice()
+@pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
+def test_volumeFromTheLatestSamples(backend):
+    device, giveLevel = _volumeDevice(backend)
     giveLevel(0.5, DEVICE_NOW)
     giveLevel(0.1, DEVICE_NOW + 0.1)
 
-    # (each reads the stream again first, which gives nothing new; a mono
-    # device's volume is a single value)
+    # (Psychtoolbox reads the stream again first, which gives nothing new; a
+    # mono device's volume is a single value)
     assert device.getCurrentVolume(timeframe=0.1) == pytest.approx(1.0, abs=1e-3)
     assert device.getCurrentVolume(timeframe=0.2) == pytest.approx(
         np.sqrt((0.5 ** 2 + 0.1 ** 2) / 2) * 10, abs=1e-3)
 
 
-def test_psychtoolboxVolumeBeforeAnySamples():
-    device, _ = _psychtoolboxVolumeDevice()
+@pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
+def test_volumeForEachChannel(backend):
+    device, giveLevel = _volumeDevice(backend, channels=2)
+    giveLevel([0.1, 0.05], DEVICE_NOW)
+
+    assert device.getCurrentVolume(timeframe=0.1) == pytest.approx([1.0, 0.5], abs=1e-3)
+
+
+@pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
+def test_volumeThroughAMicrophone(backend, tmp_path):
+    """The time frame is passed on from the Microphone (as the sound sensor
+    passes it to the device)."""
+    device, giveLevel = _volumeDevice(backend)
+    giveLevel(0.5, DEVICE_NOW)
+    giveLevel(0.1, DEVICE_NOW + 0.1)
+    mic = _MicrophoneStandIn()
+    mic.device = device
+
+    assert mic.getCurrentVolume(timeframe=0.1) == pytest.approx(1.0, abs=1e-3)
+
+
+@pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
+def test_volumeBeforeAnySamples(backend):
+    device, _ = _volumeDevice(backend)
 
     assert device.getCurrentVolume() == 0.0
 
 
-def test_psychtoolboxVolumeWhenStopped():
-    device, giveLevel = _psychtoolboxVolumeDevice()
+@pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
+def test_volumeWhenNotCapturing(backend):
+    device, giveLevel = _volumeDevice(backend)
     giveLevel(0.5, DEVICE_NOW)
-    device._isStarted = False
+    if backend == "sounddevice":
+        device._stream.active = False
+    else:
+        device._isStarted = False
 
     assert device.getCurrentVolume() == 0.0
 
 
 def test_psychtoolboxVolumeAfterRestarting():
     """A restarted stream's volume isn't taken from before it was restarted."""
-    device, giveLevel = _psychtoolboxVolumeDevice()
+    device, giveLevel = _volumeDevice("ptb")
     giveLevel(0.5, DEVICE_NOW)
 
     device._onStreamRestarted(DEVICE_NOW)

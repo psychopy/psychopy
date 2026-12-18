@@ -14,6 +14,7 @@ __all__ = [
 ]
 
 import time
+import numpy as np
 import psychopy.logging as logging
 from psychopy.preferences import prefs
 from psychopy import logging as logging, prefs, core
@@ -42,6 +43,12 @@ class BaseMicrophoneDevice(BaseDevice):
     to that client.
 
     """
+    # How much of the latest audio (s) is kept for `getCurrentVolume()`, and the latest samples
+    # themselves (`None` until any arrive). A block from the stream (or a read of it) may hold
+    # only a few ms of audio, shorter than the time frame asked for.
+    _recentSecs = 2.0
+    _recentSamples = None
+
     @staticmethod
     def isAvailable():
         """Whether the audio library this backend uses can be loaded.
@@ -447,25 +454,52 @@ class BaseMicrophoneDevice(BaseDevice):
         """
         return self.getCurrentVolume()
 
-    def getCurrentVolume(self):
+    def _keepRecentSamples(self, samples):
+        """Add samples which have arrived from the stream to the latest audio kept for
+        `getCurrentVolume()` (see `_recentSecs`)."""
+        nKeep = max(1, int(self._recentSecs * self._sampleRateHz))
+        recent = self._recentSamples
+        if recent is not None and len(recent):
+            samples = np.concatenate((recent, samples))
+        # (a new array, rather than changed in place, as it's read on other threads)
+        self._recentSamples = samples[-nKeep:]
+
+    def getCurrentVolume(self, timeframe=0.2):
         """Get the current volume level of the microphone input. 
         
         This method is intended to be used for visualizing the input level of 
-        the microphone, e.g. in a volume meter.
+        the microphone, e.g. in a volume meter, or by a sound sensor. It
+        doesn't need anything to be recording.
+
+        Parameters
+        ----------
+        timeframe : float
+            Time frame (s) over which to take samples from: the latest this
+            long of the audio captured (up to `_recentSecs`). Default is 0.2s.
 
         Returns
         -------
-        float
-            The current volume level, normalized to the range [0.0, 100.0].
+        float or ndarray
+            Root mean square of the samples, times 10, for each channel (a
+            `float` for a mono device). This depends on the relative volume of
+            the mic, but should mostly be between 0 (total silence) and 1 (very
+            loud). 0 if the microphone isn't capturing.
 
         """
-        if self._rtBuffer is None:
+        if not self._isCapturing():
             return 0.0
-        
-        # compute the root mean square (RMS) of the samples in the real-time buffer
-        rms = ((self._rtBuffer ** 2).mean() ** 0.5) * 10.0
-       
-        return rms[0] if len(rms) > 1 else rms
+
+        recent = self._recentSamples
+        if recent is None or not len(recent):
+            return 0.0
+
+        nSamples = max(1, int(round(timeframe * self._sampleRateHz)))
+        latest = np.asarray(recent[-nSamples:], dtype=np.float64)
+        rms = np.round(np.sqrt(np.mean(np.square(latest), axis=0)) * 10.0, decimals=3)
+        if rms.size == 1:
+            return float(rms.reshape(-1)[0])
+
+        return rms
     
 
 if __name__ == "__main__":
