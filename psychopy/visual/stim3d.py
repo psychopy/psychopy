@@ -227,6 +227,10 @@ class LightSource:
         self._diffuseColor.contrast = value
         self._specularColor.contrast = value
         self._ambientColor.contrast = value
+        # Update the RGB buffers in place so contrast changes apply immediately.
+        self._diffuseRGB[:3] = self._diffuseColor.render('rgb1')
+        self._specularRGB[:3] = self._specularColor.render('rgb1')
+        self._ambientRGB[:3] = self._ambientColor.render('rgb1')
 
     @property
     def diffuseColor(self):
@@ -251,7 +255,7 @@ class LightSource:
             logging.error(f"'{value}' is not a valid {self.colorSpace} color")
 
         # set the RGB values
-        self._diffuseRGB[:3] = self._diffuseColor.rgb1
+        self._diffuseRGB[:3] = self._diffuseColor.render('rgb1')
         self._diffuseRGB[3] = self._diffuseColor.opacity
 
     def setDiffuseColor(self, color, colorSpace=None, operation='', log=None):
@@ -301,7 +305,7 @@ class LightSource:
             self._specularColor = Color()
             logging.error(f"'{value}' is not a valid {self.colorSpace} color")
 
-        self._specularRGB[:3] = self._specularColor.rgb1
+        self._specularRGB[:3] = self._specularColor.render('rgb1')
         self._specularRGB[3] = self._specularColor.opacity
 
     def setSpecularColor(self, color, colorSpace=None, operation='', log=None):
@@ -357,7 +361,7 @@ class LightSource:
             self._ambientColor = Color()
             logging.error(f"'{value}' is not a valid {self.colorSpace} color")
 
-        self._ambientRGB[:3] = self._ambientColor.rgb1
+        self._ambientRGB[:3] = self._ambientColor.render('rgb1')
         self._ambientRGB[3] = self._ambientColor.opacity
 
     def setAmbientColor(self, color, colorSpace=None, operation='', log=None):
@@ -718,14 +722,16 @@ class BlinnPhongMaterial:
         self._ptrAmbient = np.ctypeslib.as_ctypes(self._ambientRGB)
         self._ptrEmission = np.ctypeslib.as_ctypes(self._emissionRGB)
 
+        # Set colorSpace, opacity, and contrast before parsing initial colors.
+        self.colorSpace = colorSpace
+        self.opacity = opacity
+        self.contrast = contrast
+
         self.diffuseColor = diffuseColor
         self.specularColor = specularColor
         self.ambientColor = ambientColor
         self.emissionColor = emissionColor
 
-        self.colorSpace = colorSpace
-        self.opacity = opacity
-        self.contrast = contrast
         self.face = face
 
         self._diffuseTexture = diffuseTexture
@@ -796,6 +802,11 @@ class BlinnPhongMaterial:
         self._specularColor.contrast = value
         self._ambientColor.contrast = value
         self._emissionColor.contrast = value
+        # Write into the existing arrays in place to keep ctypes pointers valid.
+        self._diffuseRGB[:3] = self._diffuseColor.render('rgb1')
+        self._specularRGB[:3] = self._specularColor.render('rgb1')
+        self._ambientRGB[:3] = self._ambientColor.render('rgb1')
+        self._emissionRGB[:3] = self._emissionColor.render('rgb1')
 
     @property
     def shininess(self):
@@ -875,7 +886,7 @@ class BlinnPhongMaterial:
 
         # compute RGB values for the shader, the diffuse alpha is the opacity of
         # the material
-        self._diffuseRGB[:3] = self._diffuseColor.rgb1
+        self._diffuseRGB[:3] = self._diffuseColor.render('rgb1')
         self._diffuseRGB[3] = self._diffuseColor.opacity * self._opacity
 
     def setDiffuseColor(self, color, colorSpace=None, operation='', log=None):
@@ -927,7 +938,7 @@ class BlinnPhongMaterial:
             self._specularColor = Color()
             logging.error(f"'{value}' is not a valid {self.colorSpace} color")
 
-        self._specularRGB[:3] = self._specularColor.rgb1
+        self._specularRGB[:3] = self._specularColor.render('rgb1')
         self._specularRGB[3] = self._specularColor.opacity
 
     def setSpecularColor(self, color, colorSpace=None, operation='', log=None):
@@ -977,7 +988,7 @@ class BlinnPhongMaterial:
             self._ambientColor = Color()
             logging.error(f"'{value}' is not a valid {self.colorSpace} color")
 
-        self._ambientRGB[:3] = self._ambientColor.rgb1
+        self._ambientRGB[:3] = self._ambientColor.render('rgb1')
         self._ambientRGB[3] = self._ambientColor.opacity
 
     def setAmbientColor(self, color, colorSpace=None, operation='', log=None):
@@ -1029,7 +1040,7 @@ class BlinnPhongMaterial:
             self._emissionColor = Color()
             logging.error(f"'{value}' is not a valid {self.colorSpace} color")
 
-        self._emissionRGB[:3] = self._emissionColor.rgb1
+        self._emissionRGB[:3] = self._emissionColor.render('rgb1')
         self._emissionRGB[3] = self._emissionColor.opacity
 
     def setEmissionColor(self, color, colorSpace=None, operation='', log=None):
@@ -1982,8 +1993,9 @@ class ObjMeshStim(BaseRigidBodyStim):
         # load the OBJ file
         objModel = gt.loadObjFile(objFile)
 
-        # load materials from file if requested
-        if loadMtllib and self.material is None:
+        # Load the MTL file only when requested, no override material was
+        # passed, and the OBJ model actually references an MTL file.
+        if loadMtllib and useMaterial is None and objModel.mtlFile is not None:
             self.material = self._loadMtlLib(objModel.mtlFile)
         else:
             self.material = useMaterial
@@ -2041,26 +2053,26 @@ class ObjMeshStim(BaseRigidBodyStim):
         thisMaterial = 0
         for line in mtlLines:
             line = line.strip()
-            if line.startswith('newmtl '):  # new material
-                thisMaterial = line[7:]
+            if line.startswith(('newmtl ', 'newmtl\t')):  # new material
+                thisMaterial = line[7:].strip()
                 foundMaterials[thisMaterial] = BlinnPhongMaterial(self.win)
-            elif line.startswith('Ns '):  # specular exponent
-                foundMaterials[thisMaterial].shininess = line[3:]
-            elif line.startswith('Ks '):  # specular color
-                specularColor = np.asarray(list(map(float, line[3:].split(' '))))
+            elif line.startswith(('Ns ', 'Ns\t')):  # specular exponent
+                foundMaterials[thisMaterial].shininess = line[3:].strip()
+            elif line.startswith(('Ks ', 'Ks\t')):  # specular color
+                specularColor = np.asarray(list(map(float, line[3:].split())))
                 specularColor = 2.0 * specularColor - 1
                 foundMaterials[thisMaterial].specularColor = specularColor
-            elif line.startswith('Kd '):  # diffuse color
-                diffuseColor = np.asarray(list(map(float, line[3:].split(' '))))
+            elif line.startswith(('Kd ', 'Kd\t')):  # diffuse color
+                diffuseColor = np.asarray(list(map(float, line[3:].split())))
                 diffuseColor = 2.0 * diffuseColor - 1
                 foundMaterials[thisMaterial].diffuseColor = diffuseColor
-            elif line.startswith('Ka '):  # ambient color
-                ambientColor = np.asarray(list(map(float, line[3:].split(' '))))
+            elif line.startswith(('Ka ', 'Ka\t')):  # ambient color
+                ambientColor = np.asarray(list(map(float, line[3:].split())))
                 ambientColor = 2.0 * ambientColor - 1
                 foundMaterials[thisMaterial].ambientColor = ambientColor
-            elif line.startswith('map_Kd '):  # diffuse color map
+            elif line.startswith(('map_Kd ', 'map_Kd\t')):  # diffuse color map
                 # load a diffuse texture from file
-                textureName = line[7:]
+                textureName = line[7:].strip()
                 if textureName not in foundTextures:
                     im = Image.open(
                         os.path.join(os.path.split(mtlFile)[0], textureName))
