@@ -498,6 +498,15 @@ class Computer():
         return procs
 
     @staticmethod
+    def isWaylandSession():
+        """True if running in a Linux Wayland session (where PsychoPy's X11
+        windows run under XWayland)."""
+        if not sys.platform.startswith('linux'):
+            return False
+        return (os.environ.get('XDG_SESSION_TYPE', '').lower() == 'wayland'
+                or bool(os.environ.get('WAYLAND_DISPLAY')))
+
+    @staticmethod
     def getTime():
         """
         Returns the current sec.msec-msec time of the system.

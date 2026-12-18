@@ -426,6 +426,7 @@ class udpServer(DatagramServer):
             for wh in win_hwhds:
                 if wh['handle'] not in self.iohub._psychopy_windows.keys():
                     self.iohub._psychopy_windows[wh['handle']] = wh
+                    wh['registered_time'] = Computer.getTime()
                     wh['size'] = numpy.asarray(wh['size'])
                     wh['pos'] = numpy.asarray(wh['pos'])
                     if wh['monitor']:
@@ -598,6 +599,7 @@ class ioServer():
             Computer.global_clock.getLastResetTime()))
 
         self._hookManager = None
+        self._kbHook = None
         self.dsfile = None
         self.config = config
         self.devices = []
@@ -801,6 +803,19 @@ class ioServer():
                         hookManager.KeyAll = dkeyboard._nativeEventCallback
                         hookManager.HookKeyboard()
 
+            elif (Computer.platform.startswith('linux')
+                    and dev_cls_name == 'Keyboard'
+                    and self._useEvdevKeyboard()):
+                if self._kbHook is None:
+                    from .devices.evdevHook import EvdevKeyboardHook
+                    self._kbHook = EvdevKeyboardHook()
+                    kbcb_func = deviceDict['Keyboard']._nativeEventCallback
+                    self._kbHook.KeyDown = kbcb_func
+                    self._kbHook.KeyUp = kbcb_func
+                    self._kbHook.start()
+                    self.log('Using evdev keyboard hook for devices: '
+                             '{}'.format(self._kbHook.deviceNames))
+
             elif Computer.platform.startswith('linux'):
                 from .devices import pyXHook
                 if hookManager is None:
@@ -845,6 +860,40 @@ class ioServer():
                         self._hookDevice.append('Keyboard')
 
             return [dev_cls_name, dconf['name'], dinstance._getRPCInterface()]
+
+    def _useEvdevKeyboard(self):
+        """Whether the Linux keyboard should be read using evdev.
+
+        Controlled by the 'kb_backend' server setting: 'xrecord' always uses
+        the X11 RECORD extension (pyXHook), 'evdev' uses /dev/input, and
+        'auto' uses evdev when running under Wayland and a keyboard device can
+        be read. Falls back to 'xrecord' if no keyboard device can be read.
+        """
+        backend = str(self.config.get('kb_backend', 'auto')).lower()
+        if backend == 'xrecord':
+            return False
+        if backend not in ('auto', 'evdev'):
+            print2err("WARNING: Unknown iohub kb_backend {!r}; using "
+                      "'auto'.".format(backend))
+            backend = 'auto'
+        if backend == 'auto':
+            if not Computer.isWaylandSession():
+                return False
+
+        from .devices.evdevHook import evdevKeyboardAccess
+        readable, denied = evdevKeyboardAccess()
+        if readable:
+            return True
+        msg = ("WARNING: iohub can not read any keyboard device in /dev/input"
+               "{}, so keyboard events will only be reported while a PsychoPy "
+               "window has focus. To report keyboard events system wide on "
+               "Wayland, give this user read access to /dev/input/event* "
+               "(e.g. 'sudo usermod -aG input $USER', then log in again). See "
+               "the psychopy.iohub.devices.evdevHook module docs for a more "
+               "restrictive udev rule.")
+        print2err(msg.format(' ({} event nodes not readable)'.format(
+            len(denied)) if denied else ''))
+        return False
 
     def addDeviceToMonitor(self, dev_cls_name, dev_conf):
         dev_cls_name = str(dev_cls_name)
@@ -1074,6 +1123,9 @@ class ioServer():
 
         try:
             if Computer.platform.startswith('linux'):
+                if self._kbHook:
+                    self._kbHook.cancel()
+                    self._kbHook = None
                 if self._hookManager:
                     self._hookManager.cancel()
 
