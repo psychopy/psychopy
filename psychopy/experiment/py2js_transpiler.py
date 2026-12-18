@@ -137,6 +137,9 @@ class pythonTransformer(ast.NodeTransformer):
                 # TODO deal with more complicated formats, such as %.3f
                 match = re.search(r'%.', stringFormat)
                 if match is None:
+                    # Keep any literal text remaining after the last placeholder.
+                    if stringFormat:
+                        values.append(ast.Constant(value=stringFormat, kind=None))
                     break
                 values.append(ast.Constant(value=stringFormat[0:match.span(0)[0]], kind=None))
                 values.append(
@@ -370,10 +373,11 @@ class pythonTransformer(ast.NodeTransformer):
         # a = ['This', 'is', 'a', 'test']
         # ' '.join(a) -> a.join(" ");
         # In this case func.value and args need to be switched.
-        elif func.attr == 'join':
-            new_args = [ast.Constant(value=func.value.value, kind=None)]
+        elif func.attr == 'join' and args:
+            # Pass the separator expression directly so literals and variables both work.
+            new_args = [func.value]
             func.value = args[0]
-            
+
             return ast.Call(
                 func=func,
                 args=new_args,
@@ -394,7 +398,9 @@ class pythonTransformer(ast.NodeTransformer):
         # a = [3, 7, 9, 0, 1, 5]
         # a.sort(reverse=True) -> a.reverse()
         # This one only needs adjustment if the reverse=True keyword argument is included.
-        elif func.attr == 'sort' and keywords and keywords[0].arg == 'reverse' and keywords[0].value.value:
+        elif (func.attr == 'sort' and keywords and keywords[0].arg == 'reverse'
+              and isinstance(keywords[0].value, ast.Constant)
+              and keywords[0].value.value):
             func.attr = 'reverse'
             return ast.Call(
                 func=func,
@@ -461,6 +467,8 @@ class pythonAddonVisitor(ast.NodeVisitor):
     def visit_Call(self, node):
         if isinstance(node.func, ast.Name) and node.func.id in self.addonOperations:
             self.addons.append(node.func.id)
+        # Continue visiting child nodes so nested addon calls are detected.
+        self.generic_visit(node)
 
 
 def transformNode(astNode):
@@ -518,7 +526,8 @@ def transformPsychoJsCode(psychoJsCode, addons, namespace=[]):
         include = True
         # remove the initial variable declarations, unless it is for _pj:
         if index == 0 and thisLine.find('var _pj;') == 0:
-            transformedPsychoJSCode = 'var _pj;\n'
+            # Prepend the _pj declaration so previously added addons stay intact.
+            transformedPsychoJSCode = 'var _pj;\n' + transformedPsychoJSCode
             continue
         # Remove var defs if variable is defined earlier in experiment
         if thisLine.startswith("var "):
