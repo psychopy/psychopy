@@ -98,9 +98,16 @@ class TextureAtlas:
         GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
 
     def resize(self, new_height):
-        # np.zeros((self.height, self.width, self.depth),
-        self.data = self.data[:new_height]
- #                              dtype=np.ubyte)
+        if new_height > self.data.shape[0]:
+            # Grow the texture buffer and preserve existing rows at the top.
+            new_data = np.zeros(
+                (new_height, self.width, self.depth),
+                dtype=self.data.dtype,
+            )
+            new_data[:self.data.shape[0]] = self.data
+            self.data = new_data
+        else:
+            self.data = self.data[:new_height]
         self.height = new_height
 
     def set_region(self, region, data):
@@ -177,7 +184,8 @@ class TextureAtlas:
                 break
             i += 1
 
-        self.max_y = region[1] + region[3]
+        # Keep the highest bottom edge across all allocated regions.
+        self.max_y = max(self.max_y, region[1] + region[3])
         self.merge()
         self.used += width * height
         return region
