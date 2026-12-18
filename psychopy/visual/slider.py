@@ -410,13 +410,13 @@ class Slider(MinimalStim, WindowMixin, ColorMixin):
 
     @property
     def foreColor(self):
-        ColorMixin.foreColor.fget(self)
+        return ColorMixin.foreColor.fget(self)
 
     @foreColor.setter
     def foreColor(self, value):
         ColorMixin.foreColor.fset(self, value)
         # Set color of each label
-        if hasattr(self, 'labelObjs'):
+        if getattr(self, 'labelObjs', None):
             for lbl in self.labelObjs:
                 lbl.color = self._foreColor.copy()
 
@@ -433,13 +433,13 @@ class Slider(MinimalStim, WindowMixin, ColorMixin):
 
     @property
     def fillColor(self):
-        ColorMixin.fillColor.fget(self)
+        return ColorMixin.fillColor.fget(self)
 
     @fillColor.setter
     def fillColor(self, value):
         ColorMixin.fillColor.fset(self, value)
         # Set color of marker
-        if hasattr(self, 'marker'):
+        if getattr(self, 'marker', None) is not None:
             self.marker.fillColor = self._fillColor.copy()
 
     @property
@@ -455,19 +455,23 @@ class Slider(MinimalStim, WindowMixin, ColorMixin):
 
     @property
     def borderColor(self):
-        ColorMixin.borderColor.fget(self)
+        return ColorMixin.borderColor.fget(self)
 
     @borderColor.setter
     def borderColor(self, value):
         ColorMixin.borderColor.fset(self, value)
         # Set color of lines
-        if hasattr(self, 'line'):
-            if self.style not in ["scrollbar"]: # Scrollbar doesn't have an outline
+        styles = (
+            self.style if isinstance(self.style, (list, tuple)) else [self.style]
+        )
+        if getattr(self, 'line', None) is not None:
+            if "scrollbar" not in styles:  # Scrollbar doesn't have an outline
                 self.line.color = self._borderColor.copy()
             self.line.fillColor = self._borderColor.copy()
-            if self.style in ["slider", "scrollbar"]: # Slider and scrollbar need translucent fills
+            if any(s in styles for s in ("slider", "scrollbar")):
+                # Slider and scrollbar need translucent fills
                 self.line._fillColor.alpha *= 0.2
-        if hasattr(self, 'tickLines'):
+        if getattr(self, 'tickLines', None) is not None:
             self.tickLines.colors = self._borderColor.copy()
             self.tickLines.opacities = self._borderColor.alpha
 
@@ -976,40 +980,6 @@ class Slider(MinimalStim, WindowMixin, ColorMixin):
                 return None
 
         self._mouseStateXY = xy
-
-    # Overload color setters so they set sub-components
-    @property
-    def foreColor(self):
-        ColorMixin.foreColor.fget(self)
-    @foreColor.setter
-    def foreColor(self, value):
-        ColorMixin.foreColor.fset(self, value)
-        # Set color for all labels
-        if hasattr(self, "labelObjs"):
-            for obj in self.labelObjs:
-                obj.color = self._foreColor.copy()
-
-    @property
-    def fillColor(self):
-        ColorMixin.fillColor.fget(self)
-    @fillColor.setter
-    def fillColor(self, value):
-        ColorMixin.fillColor.fset(self, value)
-        # Set color for marker
-        if hasattr(self, "marker"):
-            self.marker.fillColor = self._fillColor.copy()
-
-    @property
-    def borderColor(self):
-        ColorMixin.borderColor.fget(self)
-    @borderColor.setter
-    def borderColor(self, value):
-        ColorMixin.borderColor.fset(self, value)
-        # Set color for lines
-        if hasattr(self, "line"):
-            self.line.color = self._borderColor.copy()
-        if hasattr(self, "tickLines"):
-            self.tickLines.colors = self._borderColor.copy()
 
     knownStyles = stt.sliderStyles
     legacyStyles = []
