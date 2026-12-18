@@ -22,7 +22,7 @@ import numpy as np
 import psychopy
 from psychopy import core, prefs
 from psychopy.hardware import mouse
-from psychopy import logging, event, platform_specific
+from psychopy import logging, event
 from psychopy.tools.attributetools import attributeSetter
 from psychopy.tools import systemtools
 from .gamma import setGamma, setGammaRamp, getGammaRamp, getGammaRampSize
@@ -56,10 +56,7 @@ else:
     import pyglet.display as pyglet_display
 
 # get the default display
-if pyglet.version < '1.4':
-    _default_display_ = pyglet.window.get_platform().get_default_display()
-else:
-    _default_display_ = pyglet_display.get_display()
+_default_display_ = pyglet_display.get_display()
 
 # On Linux, the pyglet display (X server connection) each requested X screen's
 # windows are made on, with whether it's of that X screen, by requested screen
@@ -200,6 +197,8 @@ class PygletBackend(BaseBackend):
 
     GL = GL
     winTypeName = 'pyglet'
+    # pyglet always makes a retina framebuffer on displays that support one
+    supportsUseRetina = False
 
     @closeOnInitError
     def __init__(self, win, backendConf=None):
@@ -256,15 +255,6 @@ class PygletBackend(BaseBackend):
                 'A stereo window was requested but the graphics '
                 'card does not appear to support GL_STEREO')
             win.stereo = False
-
-        if sys.platform == 'darwin' and not win.useRetina and pyglet.version >= "1.3":
-            logging.warn(
-                "As of PsychoPy 1.85.3 OSX windows should all be set to "
-                "`useRetina=True` (or remove the argument). Pyglet 1.3 appears "
-                "to be forcing us to use retina on any retina-capable screen "
-                "so setting to False has no effect."
-            )
-            win.useRetina = True
 
         # window framebuffer configuration
         bpc = backendConf.get('bpc', (8, 8, 8))
@@ -398,29 +388,12 @@ class PygletBackend(BaseBackend):
             pass
 
         if sys.platform == 'win32':
-            # pyHook window hwnd maps to:
-            # pyglet 1.14 -> window._hwnd
-            # pyglet 1.2a -> window._view_hwnd
-            if pyglet.version > "1.2":
-                win._hw_handle = self.winHandle._view_hwnd
-            else:
-                win._hw_handle = self.winHandle._hwnd
-
+            win._hw_handle = self.winHandle._view_hwnd
             self._frameBufferSize = np.array(win.clientSize)
         elif sys.platform == 'darwin':
-            if win.useRetina:
-                self._retinaContext = self.winHandle.context._nscontext
-                self._frameBufferSize = np.array(self._getWindowSizes()[1])
-                if win.clientSize[0] == self._frameBufferSize[0]:
-                    win.useRetina = False  # the screen is not a retina display
-            else:
-                self._frameBufferSize = np.array(win.clientSize)
-            try:
-                # python 32bit (1.4. or 1.2 pyglet)
-                win._hw_handle = self.winHandle._window.value
-            except Exception:
-                # pyglet 1.2 with 64bit python?
-                win._hw_handle = self.winHandle._nswindow.windowNumber()
+            self._retinaContext = self.winHandle.context._nscontext
+            self._frameBufferSize = np.array(self._getWindowSizes()[1])
+            win._hw_handle = self.winHandle._nswindow.windowNumber()
             # Here we temporarily set the window to the bottom right corner of the
             # requested screen so the correct screen is always detected for NSWindow.
             # The actual location is then set below using the pyglet set_location()
@@ -462,9 +435,6 @@ class PygletBackend(BaseBackend):
                        "GL_ARB_texture_float is not supported. Disabling")
                 logging.warn(msg)
                 win.useFBO = False
-
-        if pyglet.version < "1.2" and sys.platform == 'darwin':
-            platform_specific.syncSwapBuffers(1)
 
         # add these methods to the pyglet window
         self.winHandle.setGamma = setGamma
@@ -603,11 +573,6 @@ class PygletBackend(BaseBackend):
         # this might need to be done even more often than once per frame?
         self.winHandle.dispatch_events()
 
-        # for pyglet 1.1.4 you needed to call media.dispatch for
-        # movie updating
-        if pyglet.version < '1.2':
-            pyglet.media.dispatch_events()  # for sounds to be processed
-    
         if flipThisFrame:
             if self._displayLinkMacOS is not None:
                 self._displayLinkMacOS.flip(self.winHandle.flip)

@@ -14,6 +14,7 @@ and initialize an instance using the attributes of the Window.
 """
 
 import functools
+import sys
 import weakref
 from abc import ABC, abstractmethod
 
@@ -78,6 +79,10 @@ class BaseBackend(ABC):
     # specifying `winType`
     # e.g. winTypeName = 'custom'
 
+    # whether the backend can make a window with or without a retina
+    # framebuffer on macOS as `useRetina` requests (see `_setRetina`)
+    supportsUseRetina = True
+
     def __init__(self, win):
         """Set up the backend window according the params of the PsychoPy win
 
@@ -86,12 +91,53 @@ class BaseBackend(ABC):
         :param: win is a PsychoPy Window (usually not fully created yet)
         """
         self.win = win  # this will use the @property to make/use a weakref
+        self._setRetina()
 
         # callback functions
         self._onMoveCallback = None
         self._onResizeCallback = None
 
         super().__init__()
+
+    def _setRetina(self):
+        """Set `_useRetina`, whether to request a retina framebuffer of the
+        native window, from the `useRetina` value the window was made with.
+        Called before the backend makes its native window.
+
+        `useRetina` only applies to macOS, elsewhere it is always `False`. On
+        macOS a value of `None` means `True` if the backend `supportsUseRetina`
+        and `False` otherwise. What the window got is reported by
+        `Window.useRetina` once it is made.
+
+        """
+        if sys.platform != 'darwin':
+            self._useRetina = False
+            return
+
+        requested = getattr(self.win, '_requestedRetina', True)
+        if requested is None:
+            self._useRetina = bool(self.supportsUseRetina)
+        else:
+            self._useRetina = bool(requested)
+
+    def _logRetina(self):
+        """Log the `useRetina` value the window ended up with once it is made,
+        warning if the backend doesn't support `useRetina` and made a retina
+        framebuffer although `useRetina=False` was requested.
+        """
+        win = self.win
+        requested = getattr(win, '_requestedRetina', True)
+        useRetina = bool(win.useRetina)
+        winType = getattr(self, 'winTypeName', type(self).__name__)
+        if (requested is False and useRetina and
+                not self.supportsUseRetina):
+            logging.warning(
+                "`useRetina=False` is not supported by the '{}' window "
+                "backend, using `useRetina=True`.".format(winType))
+
+        logging.info(
+            "Window using `useRetina={}` (requested `useRetina={}`, '{}' "
+            "window backend).".format(useRetina, requested, winType))
 
     def _closeAfterFailedInit(self):
         """Close the native window, if one had been created, after `__init__`
