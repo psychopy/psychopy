@@ -45,9 +45,9 @@ def makeGrating(res,
     ori *= -numpy.pi / 180.
     phase *= numpy.pi / 180.
     cyclesTwoPi = cycles * 2.0 * numpy.pi
-    xrange, yrange = numpy.mgrid[
-                     0.0:cyclesTwoPi:(cyclesTwoPi / res),
-                     0.0:cyclesTwoPi:(cyclesTwoPi / res)]
+    # Scale an integer grid so the output shape is always (res, res) even when
+    # floating-point steps round inaccurately or cycles is zero.
+    xrange, yrange = numpy.mgrid[0:res, 0:res] * (cyclesTwoPi / res)
 
     sin, cos = numpy.sin, numpy.cos
     if gratType == "none":
@@ -94,7 +94,7 @@ def maskMatrix(matrix, shape='circle', radius=1.0, center=(0.0, 0.0)):
     """
     # NB makeMask now returns a value -1:1
     alphaMask = makeMask(matrix.shape[0], shape, radius,
-                         center=(0.0, 0.0), range=[0, 1])
+                         center=center, range=[0, 1])
     return matrix * alphaMask
 
 
@@ -133,29 +133,33 @@ def makeMask(matrixSize, shape='circle', radius=1.0, center=(0.0, 0.0),
         fringeProportion = fringeWidth  # This one affects the proportion of
         # the stimulus diameter that is devoted to the raised cosine.
 
-        rad = makeRadialMatrix(matrixSize, center, radius)
         outArray = numpy.zeros_like(rad)
         outArray[numpy.where(rad < 1)] = 1
         raisedCosIdx = numpy.where(
             [numpy.logical_and(rad <= 1, rad >= 1 - fringeProportion)])[1:]
 
-        # Make a raised_cos (half a hamming window):
-        raisedCos = numpy.hamming(hammingLen)[:hammingLen//2]
-        raisedCos -= numpy.min(raisedCos)
-        raisedCos /= numpy.max(raisedCos)
+        # Skip the fringe taper when no pixels fall inside the fringe band or
+        # every matching pixel sits at zero distance from the inner edge.
+        if raisedCosIdx[0].size > 0:
+            # Measure the distance from the edge - this is your index into the
+            # hamming window:
+            dFromEdge = numpy.abs((1 - fringeProportion) - rad[raisedCosIdx])
+            maxDist = numpy.max(dFromEdge)
+            if maxDist > 0:
+                # Make a raised_cos (half a hamming window):
+                raisedCos = numpy.hamming(hammingLen)[:hammingLen//2]
+                raisedCos -= numpy.min(raisedCos)
+                raisedCos /= numpy.max(raisedCos)
 
-        # Measure the distance from the edge - this is your index into the
-        # hamming window:
-        dFromEdge = numpy.abs((1 - fringeProportion) - rad[raisedCosIdx])
-        dFromEdge /= numpy.max(dFromEdge)
-        dFromEdge *= numpy.round(hammingLen/2)
+                dFromEdge /= maxDist
+                dFromEdge *= numpy.round(hammingLen/2)
 
-        # This is the indices into the hamming (larger for small distances
-        # from the edge!):
-        portion_idx = (-1 * dFromEdge).astype(int)
+                # This is the indices into the hamming (larger for small distances
+                # from the edge!):
+                portion_idx = (-1 * dFromEdge).astype(int)
 
-        # Apply the raised cos to this portion:
-        outArray[raisedCosIdx] = raisedCos[portion_idx]
+                # Apply the raised cos to this portion:
+                outArray[raisedCosIdx] = raisedCos[portion_idx]
 
         # Sometimes there are some remaining artifacts from this process, get
         # rid of them:
@@ -197,7 +201,7 @@ def makeRadialMatrix(matrixSize, center=(0.0, 0.0), radius=1.0):
         `size == (matrixSize, matrixSize)`.
 
     """
-    if type(radius) in [int, float]:
+    if isinstance(radius, (int, float, numpy.number)):
         radius = [radius, radius]
 
     try:
@@ -319,7 +323,8 @@ def butter2d_lp(size, cutoff, n=3):
     if not 0 < cutoff <= 1.0:
         raise ValueError('Cutoff frequency must be between 0 and 1.0')
 
-    if not isinstance(n, int):
+    # Reject booleans (which subclass int) and filter orders below 1.
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
         raise ValueError('n must be an integer >= 1')
 
     rows, cols = size
