@@ -220,14 +220,28 @@ class TextboxComponent(BaseVisualComponent):
             label=_translate("Auto log"))
 
     def writeInitCode(self, buff):
-        # alert for font not found
-        from psychopy.tools.fontmanager import FontManager
-        fontFound = FontManager().getFontsMatching(
+        from psychopy.tools.fontmanager import FontManager, FontFinder
+        # look for installed fonts
+        fontManager = FontManager()
+        fontFound = fontManager.getFontsMatching(
             self.params['font'].val,
             bold=bool(self.params['bold']),
             italic=bool(self.params['italic']),
             fallback=False
         )
+        # look for fonts in experiment folder too
+        try:
+            for font in FontFinder.getFolderFonts(
+                folder=Path(self.exp.filename).parent / "fonts"
+            ).get(self.params['font'].val, []):
+                if fontManager.booleansFromStyleName(font.style) == (
+                    700 if self.params['bold'] else 400,
+                    bool(self.params['italic'])
+                ):
+                    fontFound = font
+        except:
+            pass
+        # alert for font not found
         if not fontFound:
             alert(4325, self, {
                 'font': self.params['font'].val,
