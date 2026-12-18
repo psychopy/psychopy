@@ -51,8 +51,8 @@ vshdModels = {
             4:  {'vfov': 30.42, 'dist': -0.25},
             5:  {'vfov': 30.46, 'dist': -0.2},
         },
-        'scrHeightM': 9.6 * 1200. / 1e-6,  # screen height in meters
-        'scrWidthM': 9.6 * 1920. / 1e-6,  # screen width in meters
+        'scrHeightM': 9.6 * 1200. * 1e-6,  # screen height in meters
+        'scrWidthM': 9.6 * 1920. * 1e-6,  # screen width in meters
         'distCoef': -0.02,  # distortion coef. depends on screen size
         'resolution': (1920, 1200)  # resolution for the display per eye
     }
@@ -243,9 +243,9 @@ class VisualSystemHD(window.Window):
         # diopter settings for each eye, needed to compute actual FOV
         self._diopters = {'left': diopters[0], 'right': diopters[1]}
 
-        # eye offsets, this will be standard when multi-buffer rendering gets
-        # implemented in the main window class
-        self._eyeOffsets = {'left': -3.1, 'right': 3.1}
+        # eye offsets in meters to match eyeOffset, setEyeOffset, and
+        # setPerspectiveView
+        self._eyeOffsets = {'left': -0.031, 'right': 0.031}
 
         # look-up table of FOV values for each diopter setting
         self._fovLUT = self._hwDesc['configByDiopters']
@@ -345,11 +345,12 @@ class VisualSystemHD(window.Window):
         if diopters not in self._hwDesc['configByDiopters'].keys():
             raise ValueError("Diopter setting invalid for display model.")
 
-        try:
-            self._diopters[eye] = int(diopters)
-        except KeyError:
+        # Check eye name before assignment because dict assignment inserts unknown keys.
+        if eye not in self._diopters:
             raise ValueError(
                 "Invalid `eye` specified, must be 'left' or 'right'.")
+
+        self._diopters[eye] = int(diopters)
 
     @property
     def eyeOffset(self):
@@ -381,11 +382,12 @@ class VisualSystemHD(window.Window):
         """
         eye = self.buffer if eye is None else eye
 
-        try:
-            self._eyeOffsets[eye] = float(dist) / 100.  # to meters
-        except KeyError:
+        # Check eye name before assignment because dict assignment inserts unknown keys.
+        if eye not in self._eyeOffsets:
             raise ValueError(
                 "Invalid `eye` specified, must be 'left' or 'right'.")
+
+        self._eyeOffsets[eye] = float(dist) / 100.  # to meters
 
     # def _getFocalLength(self, eye=None):
     #     """Get the focal length for a given `eye` in meters.
