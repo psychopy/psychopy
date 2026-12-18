@@ -203,3 +203,74 @@ def test_psychtoolbox_speakers_rank_pulseaudio_last(monkeypatch, platform, expec
     names = [dev['DeviceName'] for dev in _queryDevicesPsychtoolbox()]
 
     assert names == expected
+
+
+# --- The system's default speaker on psychtoolbox ---
+#
+# With no speaker asked for and none in preferences, psychtoolbox plays on the
+# system's default output, rather than the first device listed, which can be
+# something nobody listens to, such as an unused HDMI output.
+
+@pytest.fixture
+def defaultOutput(monkeypatch):
+    """Set what the system's default output device is (name, host API)."""
+    import psychopy.hardware.speaker.speaker_psychtoolbox as ptbModule
+
+    def setDefault(default):
+        monkeypatch.setattr(ptbModule, "getDefaultOutputDevice", lambda: default)
+    return setDefault
+
+
+def test_psychtoolbox_default_speaker_is_the_system_default(defaultOutput):
+    defaultOutput(("Speaker Two", "Core Audio"))
+    assert PsychtoolboxSpeakerDevice.getDefaultProfile()['DeviceName'] == "Speaker Two"
+
+
+def test_psychtoolbox_default_speaker_from_its_host_api(monkeypatch, defaultOutput):
+    """A device listed once per host API is the default's own host API's."""
+    profiles = [
+        {'DeviceIndex': float(i), 'DeviceName': "Speakers", 'HostAudioAPIName': api,
+         'NrOutputChannels': 2}
+        for i, api in enumerate(["MME", "Windows DirectSound", "Windows WASAPI"])]
+    monkeypatch.setattr(
+        PsychtoolboxSpeakerDevice, "_getDevicesPsychtoolbox", staticmethod(lambda: profiles))
+    defaultOutput(("Speakers", "Windows WASAPI"))
+
+    assert PsychtoolboxSpeakerDevice.getDefaultProfile()['DeviceIndex'] == 2.0
+
+
+def test_psychtoolbox_default_speaker_skips_microphones(monkeypatch, defaultOutput):
+    """A microphone with the default speaker's name isn't taken for it."""
+    profiles = [
+        {'DeviceIndex': 0.0, 'DeviceName': "Headset", 'NrOutputChannels': 0},
+        {'DeviceIndex': 1.0, 'DeviceName': "Speaker One", 'NrOutputChannels': 2},
+        {'DeviceIndex': 2.0, 'DeviceName': "Headset", 'NrOutputChannels': 2}]
+    monkeypatch.setattr(
+        PsychtoolboxSpeakerDevice, "_getDevicesPsychtoolbox", staticmethod(lambda: profiles))
+    defaultOutput(("Headset", "Core Audio"))
+
+    assert PsychtoolboxSpeakerDevice.getDefaultProfile()['DeviceIndex'] == 2.0
+
+
+@pytest.mark.parametrize("default", [None, ("No Such Speaker", "Core Audio")])
+def test_psychtoolbox_default_speaker_falls_back_to_first(defaultOutput, default):
+    """With no system default, or one which isn't listed, the first is used."""
+    defaultOutput(default)
+    assert PsychtoolboxSpeakerDevice.getDefaultProfile()['DeviceName'] == "Speaker One"
+
+
+def test_psychtoolbox_no_speaker_uses_system_default(monkeypatch, defaultOutput):
+    """With no speaker asked for and none in preferences, the speaker made is
+    the system's default. (Without opening a stream on it.)"""
+    profiles = [
+        {**profile, 'DefaultSampleRate': 48000.0} for profile in _profiles()]
+    monkeypatch.setattr(
+        PsychtoolboxSpeakerDevice, "_getDevicesPsychtoolbox", staticmethod(lambda: profiles))
+    monkeypatch.setitem(prefs.hardware, 'audioDevice', ["default"])
+    monkeypatch.setattr(PsychtoolboxSpeakerDevice, "open", lambda self, **kwargs: None)
+    defaultOutput(("Speaker Two", "Core Audio"))
+
+    speaker = PsychtoolboxSpeakerDevice()
+
+    assert speaker.name == "Speaker Two"
+    assert speaker.index == 1.0

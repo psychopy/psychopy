@@ -148,53 +148,111 @@ def isLastResortHostAPI(hostAPIName):
     return sys.platform.startswith('linux') and hostAPIName == 'PulseAudio'
 
 
-def getDefaultInputDevice():
-    """Get the name and host API of the system's default audio input device
-    (i.e. the microphone the operating system records from by default).
+def getDefaultDevice(kind):
+    """Get the name and host API of the system's default audio input or
+    output device (i.e. the microphone it records from, or the speaker it
+    plays on, by default).
 
-    The default is looked up with `sounddevice`, the same way as for the
-    default speaker: on Windows, the default of the host API the backends use
-    (WASAPI, see `getSoundDeviceHostAPI`), as the overall default comes from
-    MME, which cuts names short; on Linux, a default from another host API if
-    PortAudio's own is from a last resort one (see `isLastResortHostAPI`).
+    The default is looked up with `sounddevice`: on Windows, the default of
+    the host API the backends use (WASAPI, see `getSoundDeviceHostAPI`), as
+    the overall default comes from MME, which cuts names short; on Linux, a
+    default from another host API if PortAudio's own is from a last resort one
+    (see `isLastResortHostAPI`).
+
+    Parameters
+    ----------
+    kind : str
+        'input' for the default microphone, 'output' for the default speaker.
 
     Returns
     -------
     tuple or None
-        Name and host API name of the default input device, as PortAudio gives
-        them, or None if it can't be found (e.g. `sounddevice` is missing or
-        there is no default input device).
+        Name and host API name of the default device, as PortAudio gives them,
+        or None if it can't be found (e.g. `sounddevice` is missing or there is
+        no default device).
 
     """
+    key = f'default_{kind}_device'
     try:
         import sounddevice as sd
         hostAPIs = sd.query_hostapis()
         hostAPI = getSoundDeviceHostAPI()
         if hostAPI is None:
-            index = sd.default.device[0]
-            if index is None or index < 0:
-                # no default set, so use PortAudio's
-                index = sd.query_devices(kind='input')['index']
+            # (raises if there's no default device)
+            device = sd.query_devices(kind=kind)
             # if the default is from a last resort host API, use another one's
-            if isLastResortHostAPI(
-                    hostAPIs[sd.query_devices(index)['hostapi']]['name']):
+            if isLastResortHostAPI(hostAPIs[device['hostapi']]['name']):
                 for api in hostAPIs:
-                    if not isLastResortHostAPI(api['name']) and \
-                            api['default_input_device'] >= 0:
-                        index = api['default_input_device']
+                    if not isLastResortHostAPI(api['name']) and api[key] >= 0:
+                        device = sd.query_devices(api[key])
                         break
         else:
             # use the host API's own default
-            index = hostAPIs[hostAPI]['default_input_device']
-        if index is None or index < 0:
-            return None
-        device = sd.query_devices(index)
+            index = hostAPIs[hostAPI][key]
+            if index < 0:
+                return None
+            device = sd.query_devices(index)
     except Exception as err:
-        # sounddevice raises PortAudioError when there's no default input device
-        logging.debug(f"Could not get the default audio input device: {err}")
+        logging.debug(f"Could not get the default audio {kind} device: {err}")
         return None
 
     return device['name'], hostAPIs[device['hostapi']]['name']
+
+
+def getDefaultInputDevice():
+    """Get the name and host API of the system's default audio input device,
+    see `getDefaultDevice`.
+    """
+    return getDefaultDevice('input')
+
+
+def getDefaultOutputDevice():
+    """Get the name and host API of the system's default audio output device,
+    see `getDefaultDevice`.
+    """
+    return getDefaultDevice('output')
+
+
+def findDefaultDevice(devices, default):
+    """Find the system's default device among those a backend lists.
+
+    The backends list devices with their own library (e.g. Psychtoolbox),
+    while the default is looked up with `sounddevice`, so it's found by name
+    rather than by index. A device is listed once per host API, so one from
+    the default's own host API comes first, and as names can be cut short
+    (e.g. by MME on Windows), the start of a name is matched if no name
+    matches in full.
+
+    Parameters
+    ----------
+    devices : list of tuple
+        Name and host API name of each device, in the order the backend lists
+        them.
+    default : tuple or None
+        Name and host API name of the default device, as given by
+        `getDefaultDevice`.
+
+    Returns
+    -------
+    int or None
+        Index of the default device in `devices`, or None if it isn't among
+        them (or `default` is None).
+
+    """
+    if default is None:
+        return None
+    name, hostAPIName = default
+    matchers = (
+        lambda devName, devAPI: devName == name and devAPI == hostAPIName,
+        lambda devName, devAPI: devName == name,
+        lambda devName, devAPI: bool(name) and str(devName).startswith(name),
+    )
+    for matches in matchers:
+        for i, (devName, devAPI) in enumerate(devices):
+            if matches(devName, devAPI):
+                return i
+
+    return None
 
 
 def rankDevicesByHostAPI(devices):

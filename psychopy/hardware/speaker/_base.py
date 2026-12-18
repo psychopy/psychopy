@@ -11,9 +11,6 @@ __all__ = [
     "BaseSpeakerDevice",
 ]
 
-from psychopy import logging
-from psychopy.preferences import prefs
-from psychopy.localization import _translate
 from psychopy.hardware import BaseDevice
 
 
@@ -81,52 +78,6 @@ class BaseSpeakerDevice(BaseDevice):
     # dict of extant streams, by numeric index
     backend = None  # set this in subclasses
     streams = {}
-
-    def __init__(self, index=None, name=None, latencyClass=1, resample=True):
-        if index is not None and name is not None:
-            logging.warn(
-                "Both 'index' and 'name' were provided to SpeakerDevice; ignoring 'index'"
-            )
-            index = None
-        # try simple integerisation of index
-        if isinstance(index, str):
-            try:
-                index = float(index)
-            except ValueError:
-                pass
-
-        # if index is default, get default speaker device
-        if index in (-1, None) and name is None:
-            index = None  # set to none so we can find by name later
-            pref = prefs.hardware['audioDevice']
-            pref = pref[0] if isinstance(pref, (list, tuple)) else pref
-
-            if pref in ("default", "None"):
-                # if no pref, use first device
-                name = self.getAvailableDevices()[0]['deviceName']
-                # warn the user, this speaker might be a virtual device with no audio or something
-                logging.warn(
-                    _translate(
-                        "No default speaker specified in Preferences / Hardware, using first speaker found: {}"
-                    ).format(name)
-                )
-            else:
-                # if pref is a name, use that
-                name = pref
-
-        # store name and index
-        self.name = name
-        self.index = index
-
-        # store playback prefs
-        self.resample = resample
-        self.latencyClass = latencyClass
-
-        # create stream
-        self.createStream()
-
-        # start off opened
-        self.open()
 
     @classmethod
     def _fromSpeaker(cls, speaker):
