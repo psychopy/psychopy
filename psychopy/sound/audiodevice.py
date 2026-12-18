@@ -48,6 +48,7 @@ __all__ = [
 ]
 
 import sys
+from psychopy import logging
 from psychopy.tools.audiotools import *
 
 # audio library identifiers
@@ -145,6 +146,55 @@ def isLastResortHostAPI(hostAPIName):
 
     """
     return sys.platform.startswith('linux') and hostAPIName == 'PulseAudio'
+
+
+def getDefaultInputDevice():
+    """Get the name and host API of the system's default audio input device
+    (i.e. the microphone the operating system records from by default).
+
+    The default is looked up with `sounddevice`, the same way as for the
+    default speaker: on Windows, the default of the host API the backends use
+    (WASAPI, see `getSoundDeviceHostAPI`), as the overall default comes from
+    MME, which cuts names short; on Linux, a default from another host API if
+    PortAudio's own is from a last resort one (see `isLastResortHostAPI`).
+
+    Returns
+    -------
+    tuple or None
+        Name and host API name of the default input device, as PortAudio gives
+        them, or None if it can't be found (e.g. `sounddevice` is missing or
+        there is no default input device).
+
+    """
+    try:
+        import sounddevice as sd
+        hostAPIs = sd.query_hostapis()
+        hostAPI = getSoundDeviceHostAPI()
+        if hostAPI is None:
+            index = sd.default.device[0]
+            if index is None or index < 0:
+                # no default set, so use PortAudio's
+                index = sd.query_devices(kind='input')['index']
+            # if the default is from a last resort host API, use another one's
+            if isLastResortHostAPI(
+                    hostAPIs[sd.query_devices(index)['hostapi']]['name']):
+                for api in hostAPIs:
+                    if not isLastResortHostAPI(api['name']) and \
+                            api['default_input_device'] >= 0:
+                        index = api['default_input_device']
+                        break
+        else:
+            # use the host API's own default
+            index = hostAPIs[hostAPI]['default_input_device']
+        if index is None or index < 0:
+            return None
+        device = sd.query_devices(index)
+    except Exception as err:
+        # sounddevice raises PortAudioError when there's no default input device
+        logging.debug(f"Could not get the default audio input device: {err}")
+        return None
+
+    return device['name'], hostAPIs[device['hostapi']]['name']
 
 
 def rankDevicesByHostAPI(devices):

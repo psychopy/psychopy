@@ -143,16 +143,19 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
                     deviceClass=SoundDeviceMicrophoneDevice
                 )
 
+            # use the system's default input device (or the first one listed,
+            # if it can't be found)
+            defaultDevice = self.chooseDefaultDevice(_devices)
             # Try and get the best match which are compatible with the user's
             # specified settings.
             if sampleRateHz is not None or channels is not None:
                 self._device = self.findBestDevice(
-                    index=_devices[0].deviceIndex,  # use first that shows up
+                    index=defaultDevice.deviceIndex,
                     sampleRateHz=sampleRateHz,
                     channels=channels
                 )
             else:
-                self._device = _devices[0]
+                self._device = defaultDevice
             
             # Check if the default device settings are differnt than the ones 
             # specified by the user, if so, warn them that the default device

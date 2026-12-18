@@ -59,6 +59,48 @@ class BaseMicrophoneDevice(BaseDevice):
         """
         return True
 
+    @staticmethod
+    def chooseDefaultDevice(devices):
+        """Choose which of the given capture devices to use when none was
+        asked for: the system's default input device, if it's among them, or
+        else the first of them.
+
+        Parameters
+        ----------
+        devices : list of AudioDeviceInfo
+            Capture devices to choose from, as listed by the backend's
+            `getDevices`. Must not be empty.
+
+        Returns
+        -------
+        AudioDeviceInfo
+            The chosen device.
+
+        """
+        from psychopy.sound.audiodevice import getDefaultInputDevice
+
+        default = getDefaultInputDevice()
+        if default is not None:
+            name, hostAPIName = default
+            # a device is listed once per host API, so prefer the default's own
+            # host API, and names can be cut short (e.g. by MME on Windows), so
+            # fall back to the start of a name if no name matches in full
+            matchers = (
+                lambda dev: dev.deviceName == name and dev.hostAPIName == hostAPIName,
+                lambda dev: dev.deviceName == name,
+                lambda dev: bool(name) and dev.deviceName.startswith(name),
+            )
+            for matches in matchers:
+                for dev in devices:
+                    if matches(dev):
+                        return dev
+            logging.warning(
+                f"The system's default audio input device ({name}, {hostAPIName}) isn't "
+                f"among the recording devices found, using '{devices[0].deviceName}' instead."
+            )
+
+        return devices[0]
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._recording = None
