@@ -924,32 +924,52 @@ def test_closeUnbindsAStoppedRecording(backendMic):
 # `saveClips()` banks any unfinished recording before saving. It used to bank
 # even when there was none, so `getRecording()` warned "No audio data in
 # recording buffer." at the end of every Builder experiment, which banks each
-# recording itself and calls `saveClips()` twice on exit.
+# recording itself and calls `saveClips()` twice on exit. The second call also
+# logged saving 0 clips for every tag the first had saved.
 
-def _collectWarnings(monkeypatch):
-    """List the warnings logged from now on."""
-    warnings = []
+def _collectLogged(monkeypatch, level):
+    """List the messages logged at a level (e.g. "warning") from now on."""
+    messages = []
     monkeypatch.setattr(
-        micModule.logging, "warning", lambda msg, *args, **kwargs: warnings.append(msg))
+        micModule.logging, level, lambda msg, *args, **kwargs: messages.append(msg))
 
-    return warnings
+    return messages
 
 
-def test_saveClipsWithNothingUnfinishedDoesntWarn(backendMic, monkeypatch, tmp_path):
+def _bankLikeBuilder(backendMic, tag):
+    """Record, stop and bank a recording, as a Builder experiment does."""
     mic, device, feed = backendMic.mic, backendMic.device, backendMic.feed
-    warnings = _collectWarnings(monkeypatch)
-    # a recording banked as Builder does
     mic.record(stopTime=0.150)
     feed(DEVICE_NOW, n=2)
     _setDeviceTime(device, 0.200)
     mic.stop()
-    mic.bank(tag="trial")
+    mic.bank(tag=tag)
+
+
+def test_saveClipsWithNothingUnfinishedDoesntWarn(backendMic, monkeypatch, tmp_path):
+    mic = backendMic.mic
+    warnings = _collectLogged(monkeypatch, "warning")
+    _bankLikeBuilder(backendMic, "trial")
 
     mic.saveClips()
     mic.saveClips()  # (on exit, as well as when the data were saved)
 
     assert warnings == []
     assert [p.name for p in tmp_path.glob("*.wav")] == [mic.getClipFilename("trial")]
+
+
+def test_saveClipsAgainDoesntLogSavingNothing(backendMic, monkeypatch):
+    """Saving again (on exit) used to log "Saving 0 audio clips" for each tag
+    saved the first time."""
+    mic = backendMic.mic
+    infos = _collectLogged(monkeypatch, "info")
+    _bankLikeBuilder(backendMic, "trial")
+
+    mic.saveClips()
+    mic.saveClips()
+
+    assert [msg for msg in infos if msg.startswith("Saving ")] == [
+        "Saving 1 audio clips with tag trial"]
 
 
 def test_saveClipsSavesAnUnfinishedRecording(backendMic, tmp_path):

@@ -418,6 +418,10 @@ class Microphone:
             self.bank(tag="unfinished", transcribe=False)
         # iterate through all clips
         for tag in self.clips:
+            # (a tag whose clips were saved and cleared by an earlier call has
+            # none left, e.g. on exit, after the data were saved)
+            if not self.clips[tag]:
+                continue
             logging.info(f"Saving {len(self.clips[tag])} audio clips with tag {tag}")
             for i, clip in enumerate(self.clips[tag]):
                 # construct filename
