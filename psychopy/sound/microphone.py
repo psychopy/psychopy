@@ -82,13 +82,18 @@ class Microphone:
         self._tRecordingStartRequested = None
         self._tRecordingStopRequested = None
         self._isPaused = False  # if recordig has been paused
+        # whether this is bound to the device, which then writes audio into
+        # `_recordingBuffer`: from `record()` until a stopped recording has
+        # been collected (see `_finishRecording()`)
+        self._bound = False
 
         # stream object writes samples to this buffer
         self._recordingBuffer = []
         self._nRecordedFrames = 0
         self._active = False  # whether the microphone is currently active (i.e. recording or paused)
-        self._startRecOffset = 0
-        self._endRecOffset = 0
+        # whether audio for the current recording has started arriving (set by backends which
+        # stream into their clients' buffers)
+        self._isRecording = False
 
         # setup clips and transcripts dicts
         self.clips = {}
@@ -231,6 +236,9 @@ class Microphone:
         """Start recording audio from the microphone. The recording will continue 
         until stop() is called, or until the optional stopTime is reached.
 
+        The end of a stopped recording which hasn't been collected yet (by
+        `getRecording()`, `bank()` or `clear()`) is left out from then on.
+
         Parameters
         ----------
         when : float, `psychopy.visual.Window` or None
@@ -263,26 +271,53 @@ class Microphone:
                 now + when.getFutureFlipTime(clock='now')
         else:
             self._tRecordingStartRequested = now + float(when) - clock.getTime()
+        # Set after the start, as the device may be writing to us meanwhile if
+        # still bound from the last recording: a block in between sees the new
+        # start and the old stop, which keeps nothing from it.
+        self._tRecordingStopRequested = None
         if stopTime is not None:
             self._tRecordingStopRequested = self._tRecordingStartRequested + stopTime
-        
-        self.device.bind(self)  # register with device to receive audio data
+        # this is a new recording, so no audio for it has arrived yet
+        self._isRecording = False
+
+        if not self._bound:
+            self.device.bind(self)  # register with device to receive audio data
+            self._bound = True
 
         return self._tRecordingStartRequested
 
     def stop(self, blockUntilStopped=True, stopTime=None):
         """Stop recording audio from the microphone.
-        """
-        # result = self.device.stop(
-        #     blockUntilStopped=blockUntilStopped, stopTime=stopTime
-        # )
 
+        Samples captured after the stop time are left out of the recording.
+        Those captured before it reach this object some time after they are
+        captured, so the last of them are still on their way when this
+        returns. This doesn't wait for them, so it can be called while
+        keeping to a frame rate: `getRecording()` (and so `bank()`) waits for
+        them before handing the recording over.
+
+        Parameters
+        ----------
+        blockUntilStopped : bool
+            Not used, kept for compatibility: stopping never blocks.
+        stopTime : float or None
+            Seconds from now to stop recording at. If `None`, recording stops
+            now. A stop already due sooner (e.g. from `record(stopTime=...)`)
+            is kept.
+
+        """
+        if not self._bound:
+            return 0.0  # no recording to stop
+
+        tStop = self.getTime()
         if stopTime is not None:
-            self._tRecordingStopRequested = self.getTime() + stopTime
-        
-        self.device.unbind(self)  # unregister from device to stop receiving audio data
-        self._tRecordingStartRequested = -1.0  # reset 
-        self._tRecordingStopRequested = None
+            tStop += stopTime
+        if self._tRecordingStopRequested is not None:
+            tStop = min(tStop, self._tRecordingStopRequested)
+
+        # The device stops writing to us at this time. This stays bound until
+        # the samples from before then have arrived, see `_finishRecording()`.
+        self._tRecordingStopRequested = tStop
 
         return 0.0
 
@@ -303,13 +338,43 @@ class Microphone:
         """Close the microphone device and release any resources. Should be 
         called when finished with the device.
         """
-        # unregister from device
-        # self.device.unbind(self)
+        # unregister from device, or it is kept open for us
+        self._unbind()
 
         return self.device.close()
 
     def reopen(self):
         return self.device.reopen()
+
+    def _finishRecording(self):
+        """Wait for the end of a stopped recording to arrive from the device,
+        then stop receiving audio from it.
+
+        Does nothing while recording, or before the stop time has passed, so
+        that a recording can be looked at while it is still going.
+
+        """
+        tStop = self._tRecordingStopRequested
+        if not self._bound or tStop is None or tStop > self.getTime():
+            return
+
+        waitForSamples = getattr(self.device, 'waitForSamples', None)
+        if waitForSamples is not None and not waitForSamples(tStop):
+            logging.warning(
+                "The microphone did not deliver all the audio up to the end of "
+                "the recording, so it may be cut short.")
+
+        self._unbind()
+
+    def _unbind(self):
+        """Stop receiving audio from the device."""
+        if not self._bound:
+            return
+
+        self.device.unbind(self)  # unregister from device to stop receiving audio data
+        self._bound = False
+        self._tRecordingStartRequested = -1.0  # reset
+        self._tRecordingStopRequested = None
 
     def poll(self):
         """Poll the microphone device for new audio data. This method can be 
@@ -452,6 +517,8 @@ class Microphone:
     def clear(self):
         """Wipe all clips. Deletes previously banked audio clips.
         """
+        # otherwise the end of a stopped recording could arrive afterwards
+        self._finishRecording()
         # clear clips
         self.clips = {}
         # clear recording
@@ -474,6 +541,9 @@ class Microphone:
 
     def getRecording(self):
         """Get the current recording buffer as an AudioClip object.
+
+        Once the recording has stopped, this waits for the last of its samples
+        to arrive from the device first (see `stop()`).
         
         Returns
         -------
@@ -484,23 +554,17 @@ class Microphone:
         if self.device is None:
             logging.warning("No microphone device found, cannot get recording.")
             return None
-        
+
+        self._finishRecording()
 
         if not self._recordingBuffer:
             logging.warning("No audio data in recording buffer.")
             return None
         
-        # trim samples in buffer according to start and end offsets
-        if self._startRecOffset > 0:
-            self._recordingBuffer[0] = self._recordingBuffer[0][self._startRecOffset:]
-
-        # collapse recording buffer into a single array
+        # collapse recording buffer into a single array (blocks are trimmed to the requested start
+        # time as they're written, so they can be joined as they are)
         self._recordingBuffer = [
             np.concatenate(self._recordingBuffer, axis=0, dtype=np.float32)]
-        
-        # reset offsets
-        self._startRecOffset = 0
-        self._endRecOffset = 0
 
         from psychopy.sound.audioclip import AudioClip
 

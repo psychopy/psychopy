@@ -3,6 +3,7 @@
 The device lists each backend reports are stood in for, so these run without
 any audio hardware. Nothing here opens an audio stream.
 """
+import sys
 import types
 
 import pytest
@@ -14,6 +15,10 @@ from psychopy.hardware.speaker.speaker_psychtoolbox import \
 from psychopy.hardware.speaker.speaker_sounddevice import \
     SoundDeviceSpeakerDevice
 
+
+# the backends' own device lists, which the tests below otherwise stand in for
+_queryDevicesSoundDevice = SoundDeviceSpeakerDevice.queryDevices
+_queryDevicesPsychtoolbox = PsychtoolboxSpeakerDevice._getDevicesPsychtoolbox
 
 # the same two devices as each backend would list them
 DEVICE_NAMES = ["Speaker One", "Speaker Two"]
@@ -87,3 +92,114 @@ def test_sounddevice_output_device_is_looked_up(monkeypatch):
         bsd._getOutputDevice(speaker(name="No Such Speaker"))
     with pytest.raises(DeviceNotConnectedError):
         bsd._getOutputDevice(speaker(index=9))
+
+
+# --- Preferring ALSA on Linux ---
+#
+# PortAudio's PulseAudio host API timestamps audio poorly, where ALSA's
+# devices, sound server ones included, don't, so on Linux PulseAudio devices
+# come last: they're not chosen by default, or by a name an ALSA device shares.
+
+# (name, host API) as PortAudio would list them, PulseAudio's first
+LINUX_DEVICES = [
+    ("Default Sink", "PulseAudio"),
+    ("hw:1,0", "ALSA"),
+    ("alsa_output.analog", "PulseAudio"),
+    ("default", "ALSA"),
+]
+
+
+class _FakeSoundDevice:
+    """Stands in for `sounddevice`, listing `devices` as (name, host API),
+    with the default output device `default` (an index into `devices`). Each
+    host API's own default is the first of its devices, or as `apiDefaults`
+    gives it (by host API name)."""
+
+    def __init__(self, devices, default, apiDefaults=None):
+        self.hostAPIs = list(dict.fromkeys(api for _, api in devices))
+        self.devices = [
+            {'index': i, 'name': name, 'hostapi': self.hostAPIs.index(api),
+             'max_input_channels': 0, 'max_output_channels': 2,
+             'default_low_input_latency': 0.01, 'default_high_input_latency': 0.1,
+             'default_low_output_latency': 0.01, 'default_high_output_latency': 0.1,
+             'default_samplerate': 48000.0}
+            for i, (name, api) in enumerate(devices)]
+        self.default = default
+        self.apiDefaults = {
+            api: next((d['index'] for d in self.devices if d['hostapi'] == i), -1)
+            for i, api in enumerate(self.hostAPIs)}
+        self.apiDefaults.update(apiDefaults or {})
+
+    def query_hostapis(self, index=None):
+        apis = [
+            {'name': api, 'default_output_device': self.apiDefaults[api]}
+            for api in self.hostAPIs]
+        return apis if index is None else apis[index]
+
+    def query_devices(self, device=None, kind=None):
+        if device is not None:
+            return self.devices[device]
+        if kind == 'output':
+            return self.devices[self.default]
+        return self.devices
+
+
+@pytest.mark.parametrize("platform, expected", [
+    ("linux", ["hw:1,0", "default", "Default Sink", "alsa_output.analog"]),
+    ("darwin", [name for name, _ in LINUX_DEVICES]),
+])
+def test_sounddevice_speakers_rank_pulseaudio_last(monkeypatch, platform, expected):
+    """On Linux, ALSA speakers come before PulseAudio ones, in the order
+    they're listed in otherwise."""
+    monkeypatch.setattr("sys.platform", platform)
+    monkeypatch.setitem(sys.modules, "sounddevice", _FakeSoundDevice(LINUX_DEVICES, 1))
+
+    names = [dev['DeviceName'] for dev in _queryDevicesSoundDevice()]
+
+    assert names == expected
+
+
+@pytest.mark.parametrize("platform, default, expected", [
+    ("linux", 0, "default"),  # PulseAudio's default: ALSA's instead
+    ("linux", 1, "hw:1,0"),  # an ALSA default is kept, even if not ALSA's own
+    ("linux", 3, "default"),
+    ("darwin", 0, "Default Sink"),
+])
+def test_sounddevice_default_speaker_prefers_alsa(monkeypatch, platform, default, expected):
+    """On Linux, a PulseAudio default output gives way to ALSA's."""
+    monkeypatch.setattr("sys.platform", platform)
+    monkeypatch.setitem(sys.modules, "sounddevice", _FakeSoundDevice(
+        LINUX_DEVICES, default, apiDefaults={"ALSA": 3}))
+
+    assert SoundDeviceSpeakerDevice.getDefaultDeviceName() == expected
+
+
+def test_sounddevice_default_speaker_pulseaudio_only(monkeypatch):
+    """With no other host API to fall back on, PulseAudio's default is used."""
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setitem(sys.modules, "sounddevice", _FakeSoundDevice(
+        [("Default Sink", "PulseAudio"), ("alsa_output.analog", "PulseAudio")], 1))
+
+    assert SoundDeviceSpeakerDevice.getDefaultDeviceName() == "alsa_output.analog"
+
+
+@pytest.mark.parametrize("platform, expected", [
+    ("linux", ["hw:1,0", "default", "Default Sink", "alsa_output.analog"]),
+    ("darwin", [name for name, _ in LINUX_DEVICES]),
+])
+def test_psychtoolbox_speakers_rank_pulseaudio_last(monkeypatch, platform, expected):
+    """Psychtoolbox's speakers are ranked the same way, so its default (the
+    first listed) is an ALSA one on Linux."""
+    import psychopy.hardware.speaker.speaker_psychtoolbox as ptbModule
+
+    profiles = [
+        {'DeviceIndex': float(i), 'DeviceName': name, 'HostAudioAPIName': api,
+         'NrOutputChannels': 2}
+        for i, (name, api) in enumerate(LINUX_DEVICES)]
+    fakePTB = types.SimpleNamespace(get_devices=lambda device_type=None: list(profiles))
+    monkeypatch.setattr("sys.platform", platform)
+    monkeypatch.setattr(ptbModule.systemtools, "importPsychtoolbox", lambda name: fakePTB)
+
+    names = [dev['DeviceName'] for dev in _queryDevicesPsychtoolbox()]
+
+    assert names == expected

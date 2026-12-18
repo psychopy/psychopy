@@ -43,6 +43,8 @@ __all__ = [
     'AUDIO_PTB_RUN_MODE_KEEP_HOT',
     'AUDIO_LIBRARY_PTB',
     'getSoundDeviceHostAPI',
+    'rankDevicesByHostAPI',
+    'isLastResortHostAPI',
 ]
 
 import sys
@@ -118,6 +120,54 @@ def getSoundDeviceHostAPI():
             return i
 
     return None  # no WASAPI on this system, so use whatever there is
+
+
+def isLastResortHostAPI(hostAPIName):
+    """Whether devices from a host API are only to be used when asked for.
+
+    On Linux, that's PortAudio's PulseAudio host API, which timestamps audio
+    poorly: it delivers microphone blocks in bursts, timestamped on a clock of
+    its own which drifts and jitters, putting them 5-6 ms SD out, where ALSA's
+    devices are within 0.04 ms, those which go through the sound server
+    ('default', 'pipewire') included (measured with PipeWire). PipeWire takes
+    PulseAudio's place on most distributions now anyway, and ALSA is under
+    every sound server, so its devices are always there.
+
+    Parameters
+    ----------
+    hostAPIName : str
+        Name of the host API, as PortAudio gives it.
+
+    Returns
+    -------
+    bool
+        True if the host API's devices should come after all others.
+
+    """
+    return sys.platform.startswith('linux') and hostAPIName == 'PulseAudio'
+
+
+def rankDevicesByHostAPI(devices):
+    """Put devices from host APIs which are a last resort (see
+    `isLastResortHostAPI`) after all others, so they're not chosen by default
+    or by a name another host API's device shares. Devices otherwise stay in
+    the order they're given in.
+
+    Parameters
+    ----------
+    devices : list of dict
+        Device descriptions in Psychtoolbox's format, with the host API's name
+        under 'HostAudioAPIName'. Sorted in place.
+
+    Returns
+    -------
+    list of dict
+        The same list, sorted.
+
+    """
+    devices.sort(key=lambda dev: isLastResortHostAPI(dev.get('HostAudioAPIName')))
+
+    return devices
 
 
 class AudioDeviceInfo:

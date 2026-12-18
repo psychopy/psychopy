@@ -16,6 +16,7 @@ from psychopy.localization import _translate
 from psychopy.preferences import prefs
 from psychopy import logging
 from psychopy.tools import systemtools
+from psychopy.sound.audiodevice import rankDevicesByHostAPI
 
 
 class PsychtoolboxSpeakerDevice(BaseSpeakerDevice):
@@ -471,7 +472,9 @@ class PsychtoolboxSpeakerDevice(BaseSpeakerDevice):
 
         deviceType = 13 if sys.platform == 'win32' and wasapiPref else None
 
-        return ptb.get_devices(device_type=deviceType)
+        # on Linux, PortAudio's PulseAudio host API (if Psychtoolbox's PortAudio has it) comes
+        # last, so isn't the first device, which is used by default (see `isLastResortHostAPI`)
+        return rankDevicesByHostAPI(list(ptb.get_devices(device_type=deviceType)))
 
     @staticmethod
     def isAvailable():
