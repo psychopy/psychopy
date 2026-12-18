@@ -411,8 +411,11 @@ class Microphone:
         clear : bool
             If True, clips will be removed from this object once saved to files.
         """
-        # bank just in case there's any unfinished clips
-        self.bank(tag="unfinished", transcribe=False)
+        # Bank any unfinished recording: one still going, or stopped but not
+        # collected yet. Only if there is one, as banking nothing warns that
+        # there's no audio, which Builder experiments did on every exit.
+        if self._bound or self._recordingBuffer:
+            self.bank(tag="unfinished", transcribe=False)
         # iterate through all clips
         for tag in self.clips:
             logging.info(f"Saving {len(self.clips[tag])} audio clips with tag {tag}")

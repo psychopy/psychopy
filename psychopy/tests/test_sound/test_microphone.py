@@ -919,6 +919,65 @@ def test_closeUnbindsAStoppedRecording(backendMic):
     assert mic not in device._clients
 
 
+# --- Saving clips at the end of an experiment ---
+#
+# `saveClips()` banks any unfinished recording before saving. It used to bank
+# even when there was none, so `getRecording()` warned "No audio data in
+# recording buffer." at the end of every Builder experiment, which banks each
+# recording itself and calls `saveClips()` twice on exit.
+
+def _collectWarnings(monkeypatch):
+    """List the warnings logged from now on."""
+    warnings = []
+    monkeypatch.setattr(
+        micModule.logging, "warning", lambda msg, *args, **kwargs: warnings.append(msg))
+
+    return warnings
+
+
+def test_saveClipsWithNothingUnfinishedDoesntWarn(backendMic, monkeypatch, tmp_path):
+    mic, device, feed = backendMic.mic, backendMic.device, backendMic.feed
+    warnings = _collectWarnings(monkeypatch)
+    # a recording banked as Builder does
+    mic.record(stopTime=0.150)
+    feed(DEVICE_NOW, n=2)
+    _setDeviceTime(device, 0.200)
+    mic.stop()
+    mic.bank(tag="trial")
+
+    mic.saveClips()
+    mic.saveClips()  # (on exit, as well as when the data were saved)
+
+    assert warnings == []
+    assert [p.name for p in tmp_path.glob("*.wav")] == [mic.getClipFilename("trial")]
+
+
+def test_saveClipsSavesAnUnfinishedRecording(backendMic, tmp_path):
+    """A recording still going (e.g. the experiment was ended in the middle of
+    it) is saved."""
+    mic, feed = backendMic.mic, backendMic.feed
+    mic.record()
+    feed(DEVICE_NOW, n=2)
+
+    mic.saveClips()
+
+    assert [p.name for p in tmp_path.glob("*.wav")] == [mic.getClipFilename("unfinished")]
+
+
+def test_saveClipsSavesARecordingCollectedButNotBanked(backendMic, tmp_path):
+    """A stopped recording looked at with `getRecording()`, but not banked, is
+    saved."""
+    mic, device, feed = backendMic.mic, backendMic.device, backendMic.feed
+    mic.record(stopTime=0.150)
+    feed(DEVICE_NOW, n=2)
+    _setDeviceTime(device, 0.200)
+    mic.getRecording()
+
+    mic.saveClips()
+
+    assert [p.name for p in tmp_path.glob("*.wav")] == [mic.getClipFilename("unfinished")]
+
+
 # --- Waiting for the end of a recording ---
 #
 # Samples reach a client some time after they're captured, so when a recording
