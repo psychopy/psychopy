@@ -294,23 +294,18 @@ class Session:
             # If win is the name of an experiment, setup from that experiment's method
             self.win = None
             self.setupWindowFromExperiment(win)
-        # setup experiment clock
+        # setup experiment clock without overwriting the requested format
         if clock in (None, "float"):
-            clock = core.Clock()
+            self.experimentClock = core.Clock()
         elif clock == "iso":
-            clock = core.Clock(format=str)
+            self.experimentClock = core.Clock(format=str)
         elif isinstance(clock, str):
-            clock = core.Clock(format=clock)
-        self.experimentClock = clock
-        # setup session clock (same format as experiment clock)
-        if clock in (None, "float"):
-            self.sessionClock = core.Clock()
-        elif clock == "iso":
-            self.sessionClock = core.Clock(format=str)
-        elif isinstance(clock, str):
-            self.sessionClock = core.Clock(format=clock)
+            self.experimentClock = core.Clock(format=clock)
         else:
-            self.sessionClock = core.Clock()
+            self.experimentClock = clock
+        # setup session clock with the same format as experimentClock
+        sessionClockFormat = getattr(self.experimentClock, "format", float)
+        self.sessionClock = core.Clock(format=sessionClockFormat)
         # make sure we have a default keyboard
         if DeviceManager.getDevice("defaultKeyboard") is None:
             DeviceManager.addDevice(
@@ -439,6 +434,9 @@ class Session:
         relPath.append(file.stem)
         # Join with . so it's a valid import path
         importPath = ".".join(relPath)
+        # Derive default key before storing into experimentObjects or experiments
+        if key is None:
+            key = str(file.relative_to(self.root))
         # Write experiment as Python script
         pyFile = file.parent / (file.stem + ".py")
         if "psyexp" in file.suffix:
@@ -455,9 +453,6 @@ class Session:
         else:
             # if no experiment object, store None
             self.experimentObjects[key] = None
-        # Handle if key is None
-        if key is None:
-            key = str(file.relative_to(self.root))
         # Check that first part of import path isn't the name of an already existing module
         try:
             isPackage = importlib.import_module(relPath[0])
@@ -626,15 +621,15 @@ class Session:
         # return False if there is none
         if expInfo is False:
             return expInfo
-        # if given a single key, get it
-        if key in expInfo:
-            return expInfo[key]
-        # if given a list of keys, get subset
+        # Check list/tuple first because lists are unhashable in dict lookups
         if isinstance(key, (list, tuple)):
             subset = {}
             for subkey in key:
                 subset[subkey] = expInfo[subkey]
             return subset
+        # if given a single key, get it
+        if key in expInfo:
+            return expInfo[key]
         # if we've not returned yet, something is up, so return False
         return False
 
@@ -938,8 +933,12 @@ class Session:
             )
             return True
 
-        # Create keyboard
-        deviceManager.addKeyboard(*params)
+        # Create keyboard using DeviceManager.addDevice
+        DeviceManager.addDevice(
+            deviceClass="psychopy.hardware.keyboard.KeyboardDevice",
+            deviceName=name,
+            **(params or {})
+        )
 
         return True
 
@@ -1025,7 +1024,8 @@ class Session:
         self.win.flip()
         # Hold all autodraw stimuli
         self.win.stashAutoDraw()
-        # Pause the listener loop
+        # Pause the listener loop while running, remembering its prior active state
+        wasListenerActive = getattr(listenerLoop, "_active", True)
         listenerLoop.pause()
         # Setup logging
         self.experiments[key].run.__globals__['logFile'] = self.logFile
@@ -1057,8 +1057,9 @@ class Session:
             err.userdata = key
         # Reinstate autodraw stimuli
         self.win.retrieveAutoDraw()
-        # Restart the listener loop
-        listenerLoop.pause()
+        # Resume the listener loop if it was active before the experiment started
+        if wasListenerActive:
+            listenerLoop.resume()
         # Restore original chdir
         os.chdir(str(self.root))
         # Store ExperimentHandler
