@@ -48,6 +48,7 @@ __all__ = [
 ]
 
 import sys
+from psychopy import logging
 from psychopy.tools.audiotools import *
 
 # audio library identifiers
@@ -89,8 +90,8 @@ def getSoundDeviceHostAPI():
     PortAudio lists each physical device once per host API (on Windows: MME,
     DirectSound, WASAPI and WDM-KS), all under the same name, so a device name
     alone doesn't say which of them to open. Like the Psychtoolbox backends,
-    only WASAPI devices are used on Windows, unless the `audioForceWASAPI`
-    preference is off.
+    only WASAPI devices are used on Windows, unless the `audioWASAPIOnly`
+    preference is off (see `psychopy.tools.systemtools.isWASAPIOnly`).
 
     Returns
     -------
@@ -99,15 +100,8 @@ def getSoundDeviceHostAPI():
         devices from every host API.
 
     """
-    if sys.platform != 'win32':
-        return None
-
-    from psychopy.preferences import prefs
-    try:
-        enforceWASAPI = bool(prefs.hardware["audioForceWASAPI"])
-    except KeyError:
-        enforceWASAPI = True  # use default if option not present in settings
-    if not enforceWASAPI:
+    from psychopy.tools.systemtools import isWASAPIOnly
+    if not isWASAPIOnly():
         return None
 
     try:
@@ -145,6 +139,113 @@ def isLastResortHostAPI(hostAPIName):
 
     """
     return sys.platform.startswith('linux') and hostAPIName == 'PulseAudio'
+
+
+def getDefaultDevice(kind):
+    """Get the name and host API of the system's default audio input or
+    output device (i.e. the microphone it records from, or the speaker it
+    plays on, by default).
+
+    The default is looked up with `sounddevice`: on Windows, the default of
+    the host API the backends use (WASAPI, see `getSoundDeviceHostAPI`), as
+    the overall default comes from MME, which cuts names short; on Linux, a
+    default from another host API if PortAudio's own is from a last resort one
+    (see `isLastResortHostAPI`).
+
+    Parameters
+    ----------
+    kind : str
+        'input' for the default microphone, 'output' for the default speaker.
+
+    Returns
+    -------
+    tuple or None
+        Name and host API name of the default device, as PortAudio gives them,
+        or None if it can't be found (e.g. `sounddevice` is missing or there is
+        no default device).
+
+    """
+    key = f'default_{kind}_device'
+    try:
+        import sounddevice as sd
+        hostAPIs = sd.query_hostapis()
+        hostAPI = getSoundDeviceHostAPI()
+        if hostAPI is None:
+            # (raises if there's no default device)
+            device = sd.query_devices(kind=kind)
+            # if the default is from a last resort host API, use another one's
+            if isLastResortHostAPI(hostAPIs[device['hostapi']]['name']):
+                for api in hostAPIs:
+                    if not isLastResortHostAPI(api['name']) and api[key] >= 0:
+                        device = sd.query_devices(api[key])
+                        break
+        else:
+            # use the host API's own default
+            index = hostAPIs[hostAPI][key]
+            if index < 0:
+                return None
+            device = sd.query_devices(index)
+    except Exception as err:
+        logging.debug(f"Could not get the default audio {kind} device: {err}")
+        return None
+
+    return device['name'], hostAPIs[device['hostapi']]['name']
+
+
+def getDefaultInputDevice():
+    """Get the name and host API of the system's default audio input device,
+    see `getDefaultDevice`.
+    """
+    return getDefaultDevice('input')
+
+
+def getDefaultOutputDevice():
+    """Get the name and host API of the system's default audio output device,
+    see `getDefaultDevice`.
+    """
+    return getDefaultDevice('output')
+
+
+def findDefaultDevice(devices, default):
+    """Find the system's default device among those a backend lists.
+
+    The backends list devices with their own library (e.g. Psychtoolbox),
+    while the default is looked up with `sounddevice`, so it's found by name
+    rather than by index. A device is listed once per host API, so one from
+    the default's own host API comes first, and as names can be cut short
+    (e.g. by MME on Windows), the start of a name is matched if no name
+    matches in full.
+
+    Parameters
+    ----------
+    devices : list of tuple
+        Name and host API name of each device, in the order the backend lists
+        them.
+    default : tuple or None
+        Name and host API name of the default device, as given by
+        `getDefaultDevice`.
+
+    Returns
+    -------
+    int or None
+        Index of the default device in `devices`, or None if it isn't among
+        them (or `default` is None).
+
+    """
+    if default is None:
+        return None
+    name, hostAPIName = default
+    matchers = (
+        lambda devName, devAPI: devName == name and devAPI == hostAPIName,
+        lambda devName, devAPI: devName == name,
+        lambda devName, devAPI: bool(name) and str(devName).startswith(name),
+    )
+    for matches in matchers:
+        for i, (devName, devAPI) in enumerate(devices):
+            if matches(devName, devAPI):
+                return i
+
+    return None
 
 
 def rankDevicesByHostAPI(devices):

@@ -13,7 +13,7 @@ from psychopy.localization import _translate
 from psychopy.preferences import prefs
 from psychopy import logging
 from psychopy.tools import systemtools
-from psychopy.sound.audiodevice import getSoundDeviceHostAPI, isLastResortHostAPI, \
+from psychopy.sound.audiodevice import getDefaultOutputDevice, getSoundDeviceHostAPI, \
     rankDevicesByHostAPI
 
 
@@ -102,25 +102,9 @@ class SoundDeviceSpeakerDevice(BaseSpeakerDevice):
         str or None
             Name of the default output device, or None if there isn't one.
         """
-        import sounddevice as sd
+        default = getDefaultOutputDevice()
 
-        hostAPI = getSoundDeviceHostAPI()
-        if hostAPI is None:
-            default = sd.query_devices(kind='output')
-            # on Linux, PortAudio's PulseAudio host API is a last resort, so use another host API's
-            # default (ALSA's) if there is one
-            if isLastResortHostAPI(sd.query_hostapis(default['hostapi'])['name']):
-                for api in sd.query_hostapis():
-                    if not isLastResortHostAPI(api['name']) and api['default_output_device'] >= 0:
-                        return sd.query_devices(api['default_output_device'])['name']
-            return default['name']
-        # use the host API's own default, as the overall default may be from another host API
-        # (MME, on Windows, which also cuts names short so they don't match the full name)
-        index = sd.query_hostapis(hostAPI)['default_output_device']
-        if index < 0:
-            return None
-
-        return sd.query_devices(index)['name']
+        return None if default is None else default[0]
 
     @staticmethod
     def getNumericIndex(index):

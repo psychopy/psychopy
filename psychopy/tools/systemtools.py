@@ -30,7 +30,8 @@ __all__ = [
     'getInstalledDevices',
     'isPsychopyInFocus',
     'describePsychtoolboxImportError',
-    'importPsychtoolbox'
+    'importPsychtoolbox',
+    'isWASAPIOnly',
 ]
 
 # Keep imports to a minimum here! We don't want to import the whole stack to
@@ -178,6 +179,30 @@ def importPsychtoolbox(moduleName='psychtoolbox'):
 # Audio playback and capture devices
 #
 
+def isWASAPIOnly():
+    """Whether only WASAPI audio devices are to be used, as the
+    `audioWASAPIOnly` preference says.
+
+    Windows lists each audio device once per host API (MME, DirectSound,
+    WASAPI and WDM-KS). WASAPI gives the most precise timing, so by default
+    only its devices are used, by every audio backend, for both playback and
+    capture.
+
+    Returns
+    -------
+    bool
+        True if only WASAPI devices are to be used. Always False on systems
+        other than Windows, which have no WASAPI.
+
+    """
+    if sys.platform != 'win32':
+        return False
+    try:
+        return bool(prefs.hardware['audioWASAPIOnly'])
+    except KeyError:
+        return True  # the preference's default
+
+
 def getAudioDevices():
     """Get all audio devices.
 
@@ -188,7 +213,7 @@ def getAudioDevices():
     This command is supported on Windows, MacOSX and Linux. On Windows, WASAPI
     devices are preferred to achieve precise timing and will be returned by
     default. To get all audio devices (including non-WASAPI ones), set the
-    preference `audioForceWASAPI` to `False`.
+    preference `audioWASAPIOnly` to `False`.
 
     Returns
     -------
@@ -247,14 +272,9 @@ def getAudioDevices():
     # use the PTB backend for audio
     audio = importPsychtoolbox('psychtoolbox.audio')
 
-    try:
-        enforceWASAPI = bool(prefs.hardware["audioForceWASAPI"])
-    except KeyError:
-        enforceWASAPI = True  # use default if option not present in settings
-
     # query PTB for devices
     try:
-        if enforceWASAPI and sys.platform == 'win32':
+        if isWASAPIOnly():
             allDevs = audio.get_devices(device_type=13)
         else:
             allDevs = audio.get_devices()
@@ -294,7 +314,7 @@ def getAudioCaptureDevices():
     This command is supported on Windows, MacOSX and Linux. On Windows, WASAPI
     devices are preferred to achieve precise timing and will be returned by
     default. To get all audio capture devices (including non-WASAPI ones), set
-    the preference `audioForceWASAPI` to `False`.
+    the preference `audioWASAPIOnly` to `False`.
 
     Uses the `psychtoolbox` library to obtain the relevant information.
 
@@ -330,7 +350,7 @@ def getAudioPlaybackDevices():
     This command is supported on Windows, MacOSX and Linux. On Windows, WASAPI
     devices are preferred to achieve precise timing and will be returned by
     default. To get all audio playback devices (including non-WASAPI ones), set
-    the preference `audioForceWASAPI` to `False`.
+    the preference `audioWASAPIOnly` to `False`.
 
     Uses the `psychtoolbox` library to obtain the relevant information.
 

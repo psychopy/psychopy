@@ -16,7 +16,8 @@ from psychopy.localization import _translate
 from psychopy.preferences import prefs
 from psychopy import logging
 from psychopy.tools import systemtools
-from psychopy.sound.audiodevice import rankDevicesByHostAPI
+from psychopy.sound.audiodevice import findDefaultDevice, getDefaultOutputDevice, \
+    rankDevicesByHostAPI
 
 
 class PsychtoolboxSpeakerDevice(BaseSpeakerDevice):
@@ -91,13 +92,16 @@ class PsychtoolboxSpeakerDevice(BaseSpeakerDevice):
             pref = pref[0] if isinstance(pref, (list, tuple)) else pref
 
             if pref in ("default", "None"):
-                # if no pref, use first device
-                name = self.getAvailableDevices()[0]['deviceName']
-                # warn the user, this speaker might be a virtual device with no audio or something
-                logging.warn(
+                # If no pref, use the system's default output. The first device listed can
+                # be something nobody listens to, such as an unused HDMI output. Found by
+                # index rather than name, as a device is listed once per host API.
+                profile = self.getDefaultProfile()
+                index = profile['DeviceIndex']
+                logging.info(
                     _translate(
-                        "No default speaker specified in Preferences / Hardware, using first speaker found: {}"
-                    ).format(name)
+                        "No default speaker specified in Preferences / Hardware, using the "
+                        "system default output: {}"
+                    ).format(profile['DeviceName'])
                 )
             else:
                 # if pref is a name, use that
@@ -117,6 +121,51 @@ class PsychtoolboxSpeakerDevice(BaseSpeakerDevice):
         self.stream = None
         self.findProfile()
         self.open(channels=min(2, self.channels))
+
+    @staticmethod
+    def getDefaultProfile():
+        """
+        Get the psychtoolbox profile of the system's default output device, or of the first
+        output device listed if the default can't be found among them.
+
+        Returns
+        -------
+        dict
+            The device's profile from psychtoolbox (see `findProfile`).
+        """
+        # psychtoolbox raises a plain `Exception` rather than giving an empty list when
+        # PortAudio finds no devices at all
+        try:
+            profiles = PsychtoolboxSpeakerDevice._getDevicesPsychtoolbox()
+        except Exception as err:
+            raise DeviceNotConnectedError(
+                _translate("No audio devices found! ({})").format(err),
+                deviceClass=PsychtoolboxSpeakerDevice
+            ) from err
+        # skip input-only devices (microphones)
+        profiles = [profile for profile in profiles if profile['NrOutputChannels'] > 0]
+        if not profiles:
+            raise DeviceNotConnectedError(
+                _translate("No speaker devices found!"),
+                deviceClass=PsychtoolboxSpeakerDevice
+            )
+
+        default = getDefaultOutputDevice()
+        i = findDefaultDevice(
+            [(profile['DeviceName'], profile.get('HostAudioAPIName')) for profile in profiles],
+            default
+        )
+        if i is None:
+            i = 0
+            # warn the user, this speaker might be a virtual device with no audio or something
+            logging.warn(
+                _translate(
+                    "Could not find the system's default speaker ({}), using first speaker "
+                    "found: {}"
+                ).format(default[0] if default else None, profiles[0]['DeviceName'])
+            )
+
+        return profiles[i]
 
     @staticmethod
     def getNumericIndex(index):
@@ -465,12 +514,8 @@ class PsychtoolboxSpeakerDevice(BaseSpeakerDevice):
         """
         ptb = systemtools.importPsychtoolbox('psychtoolbox.audio')
 
-        try:
-            wasapiPref = prefs.hardware['audioWASAPIOnly']
-        except KeyError:
-            wasapiPref = False
-
-        deviceType = 13 if sys.platform == 'win32' and wasapiPref else None
+        # only WASAPI devices on Windows, unless the `audioWASAPIOnly` preference is off
+        deviceType = 13 if systemtools.isWASAPIOnly() else None
 
         # on Linux, PortAudio's PulseAudio host API (if Psychtoolbox's PortAudio has it) comes
         # last, so isn't the first device, which is used by default (see `isLastResortHostAPI`)
