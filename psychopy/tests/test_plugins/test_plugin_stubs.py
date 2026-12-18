@@ -115,6 +115,16 @@ def test_plugin_stub_links():
         except RemoteDisconnected:
             # skip test if there's a connection error
             pytest.skip()
+        # if failed, check that it's not a general outage
+        if not docsHome.ok or not docsLink.ok:
+            try:
+                hasConnection = requests.get("http://clients3.google.com/generate_204")
+            except RemoteDisconnected:
+                # skip test if there's a connection error
+                pytest.skip()
+            # skip test if connection test isn't ok
+            if not hasConnection.ok:
+                pytest.skip()
         # check that we got some content
         assert docsHome.ok, (
             f"No documentation found at {cls.docsHome} (PluginStub for {cls.__module__}:{cls.__name__})"
