@@ -90,8 +90,8 @@ def getSoundDeviceHostAPI():
     PortAudio lists each physical device once per host API (on Windows: MME,
     DirectSound, WASAPI and WDM-KS), all under the same name, so a device name
     alone doesn't say which of them to open. Like the Psychtoolbox backends,
-    only WASAPI devices are used on Windows, unless the `audioForceWASAPI`
-    preference is off.
+    only WASAPI devices are used on Windows, unless the `audioWASAPIOnly`
+    preference is off (see `psychopy.tools.systemtools.isWASAPIOnly`).
 
     Returns
     -------
@@ -100,15 +100,8 @@ def getSoundDeviceHostAPI():
         devices from every host API.
 
     """
-    if sys.platform != 'win32':
-        return None
-
-    from psychopy.preferences import prefs
-    try:
-        enforceWASAPI = bool(prefs.hardware["audioForceWASAPI"])
-    except KeyError:
-        enforceWASAPI = True  # use default if option not present in settings
-    if not enforceWASAPI:
+    from psychopy.tools.systemtools import isWASAPIOnly
+    if not isWASAPIOnly():
         return None
 
     try:

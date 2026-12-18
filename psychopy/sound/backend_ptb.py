@@ -58,14 +58,8 @@ if prefs.hardware['audioDevice']=='auto':
 else:
     audioDevice = prefs.hardware['audioDevice']
 
-# check if we should only use WAS host API (default is True on Windows)
-audioWASAPIOnly = False
-try:
-    wasapiPref = prefs.hardware['audioWASAPIOnly']
-except KeyError:
-    wasapiPref = False
-if sys.platform == 'win32' and wasapiPref:
-    audioWASAPIOnly = True
+# check if we should only use WASAPI host API (default is True on Windows)
+audioWASAPIOnly = systemtools.isWASAPIOnly()
 
 # these will be used by sound.__init__.py
 defaultInput = None

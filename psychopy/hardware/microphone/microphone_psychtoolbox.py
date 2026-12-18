@@ -136,11 +136,6 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         audioClip = mic.getRecording()
 
     """
-    # Force the use of WASAPI for audio capture on Windows. If `True`, only
-    # WASAPI devices will be returned when calling static method
-    # `Microphone.getDevices()`
-    enforceWASAPI = True
-
     # Drift estimates larger than this (as a fraction) are taken to be wrong:
     # sound cards' clocks are good to within 100 ppm or so.
     _maxClockDrift = 1e-3
@@ -508,7 +503,8 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
     @staticmethod
     def getDevices():
         """Get a `list` of audio capture device (i.e. microphones) descriptors.
-        On Windows, only WASAPI devices are used.
+        On Windows, only WASAPI devices are used, unless the `audioWASAPIOnly`
+        preference is off.
 
         Returns
         -------
@@ -517,13 +513,9 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
             empty, no capture devices have been found.
 
         """
-        try:
-            PsychtoolboxMicrophoneDevice.enforceWASAPI = bool(prefs.hardware["audioForceWASAPI"])
-        except KeyError:
-            pass  # use default if option not present in settings
-
-        # query PTB for devices
-        if PsychtoolboxMicrophoneDevice.enforceWASAPI and sys.platform == 'win32':
+        # query PTB for devices, only WASAPI ones on Windows unless the
+        # `audioWASAPIOnly` preference is off
+        if st.isWASAPIOnly():
             allDevs = audio.get_devices(device_type=13)
         else:
             allDevs = audio.get_devices()

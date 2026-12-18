@@ -514,12 +514,8 @@ class PsychtoolboxSpeakerDevice(BaseSpeakerDevice):
         """
         ptb = systemtools.importPsychtoolbox('psychtoolbox.audio')
 
-        try:
-            wasapiPref = prefs.hardware['audioWASAPIOnly']
-        except KeyError:
-            wasapiPref = False
-
-        deviceType = 13 if sys.platform == 'win32' and wasapiPref else None
+        # only WASAPI devices on Windows, unless the `audioWASAPIOnly` preference is off
+        deviceType = 13 if systemtools.isWASAPIOnly() else None
 
         # on Linux, PortAudio's PulseAudio host API (if Psychtoolbox's PortAudio has it) comes
         # last, so isn't the first device, which is used by default (see `isLastResortHostAPI`)
