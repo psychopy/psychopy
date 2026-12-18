@@ -259,13 +259,16 @@ class _SharedStream:
             with self._streamLock:
                 if self.stream is None:
                     raise AudioStreamError("The microphone's audio stream has been closed.")
-                if _indexOf(self.started, device) is None:
-                    self.started.append(device)
                 if not self._streamStarted and not self.isActive:
                     self.startTime = self.stream.start(
                         repetitions=0, when=0, wait_for_start=0, stop_time=None)
                     self._possiblyAsleep = False
                 self._streamStarted = True
+                # (only once the stream has started: one which fails to start leaves the device
+                # object not started, so it mustn't be left getting samples, nor keep the stream
+                # running when the others stop)
+                if _indexOf(self.started, device) is None:
+                    self.started.append(device)
             self._startReader()
 
         return self.startTime
@@ -291,12 +294,18 @@ class _SharedStream:
         with self._controlLock:
             if _indexOf(self.started, device) is None:
                 return None
-            # samples up to now, for this and any other device object getting them
-            self.read()
-            with self._streamLock:
-                del self.started[_indexOf(self.started, device)]
-                if self.started:
-                    return None
+            try:
+                # samples up to now, for this and any other device object getting them
+                self.read()
+            finally:
+                # (even if the read fails, as the device object is left not started)
+                with self._streamLock:
+                    i = _indexOf(self.started, device)
+                    if i is not None:
+                        del self.started[i]
+                    othersStarted = bool(self.started)
+            if othersStarted:
+                return None
             # the last one: stop reading the stream, then stop it
             self._stopReader()
             with self._streamLock:
@@ -1071,13 +1080,22 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
 
     @property
     def latencyBias(self):
-        """Latency bias to add when starting the microphone (`float`).
+        """Latency bias to add when starting the microphone (`float`, or `None`
+        if the stream is closed).
         """
-        return self._stream.latency_bias
+        stream = self._stream
+        if stream is None or stream._closed:
+            return None
+
+        return stream.latency_bias
 
     @latencyBias.setter
     def latencyBias(self, value):
-        self._stream.latency_bias = float(value)
+        stream = self._stream
+        if stream is None or stream._closed:
+            raise AudioStreamError(
+                "Can't set the latency bias of a microphone whose stream is closed.")
+        stream.latency_bias = float(value)
 
     @property
     def audioLatencyMode(self):
@@ -1121,7 +1139,10 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
             recordedSecs = mic.status.recordedSecs
 
         """
-        currentStatus = self._stream.status
+        stream = self._stream
+        if stream is None:  # closed, so no longer shared
+            return None
+        currentStatus = stream.status
         if currentStatus != -1:
             return AudioDeviceStatus.createFromPTBDesc(currentStatus)
 
@@ -1327,8 +1348,12 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         if not self._isStarted or self._sharedStream is None:
             return None
 
-        result = self._sharedStream.stop(self, blockUntilStopped=blockUntilStopped)
-        self._isStarted = False
+        try:
+            result = self._sharedStream.stop(self, blockUntilStopped=blockUntilStopped)
+        finally:
+            # (even if stopping the stream fails: this no longer gets its samples, and a later
+            # `start()` should start it getting them again)
+            self._isStarted = False
 
         if result is not None:
             startTime, endPositionSecs, xruns, estStopTime = result
@@ -2051,9 +2076,8 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
 
         Returns
         -------
-        float or ndarray
-            Current volume registered by the mic, for each channel (a `float`
-            for a mono device).
+        float
+            Current volume registered by the mic, of its loudest channel.
 
         """
         # if mic hasn't started yet, return 0 as it's recorded nothing

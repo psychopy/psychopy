@@ -94,7 +94,19 @@ def test_recordWhenAlreadyPassedStartsNow(when):
     so the device starts recording straight away."""
     mic = _MicrophoneStandIn()
 
-    assert mic.record(when=when) <= DEVICE_NOW
+    assert mic.record(when=when) == pytest.approx(DEVICE_NOW)
+
+
+@pytest.mark.parametrize("when", [0.0, CLOCK_NOW - 1.0, CLOCK_NOW - 2.5])
+def test_recordStopTimeFromAPassedStartIsFromNow(when):
+    """`stopTime` counts from the start, which for a time already passed is
+    now: it used to count from the time passed, so the recording came out
+    short by however long ago that was, or empty (`when=0` always was)."""
+    mic = _MicrophoneStandIn()
+
+    mic.record(when=when, stopTime=2.0)
+
+    assert mic._tRecordingStopRequested == pytest.approx(DEVICE_NOW + 2.0)
 
 
 def test_recordWhenWindowStartsOnNextFlip():
@@ -351,6 +363,20 @@ def test_recordingStartsAndStopsInOneBlock(backendMic):
     feed(DEVICE_NOW, n=2)
 
     assert _recordedTimes(mic) == _msRange(20, 70)
+
+
+@pytest.mark.parametrize("when", [0.0, CLOCK_NOW - 1.0])
+def test_recordingFromAPassedStartLastsItsStopTime(backendMic, when):
+    """A recording asked to start at a time already passed records from now
+    for its whole `stopTime`, leaving out samples from before now still on
+    their way from the device: `when=0` used to record nothing."""
+    mic, feed = backendMic.mic, backendMic.feed
+
+    mic.record(when=when, stopTime=0.150)
+    # a block from before now, then on past the stop
+    feed(DEVICE_NOW - 0.1, n=4)
+
+    assert _recordedTimes(mic) == _msRange(0, 150)
 
 
 def test_soundDeviceFlagsRecordingUntilStop(backendMic):
@@ -1068,6 +1094,162 @@ def test_startLeavesRunningStreamAlone():
 
     device.start()
     assert starts == []
+
+
+# --- A Psychtoolbox stream failing to start, stop or be read ---
+#
+# Device objects sharing a stream are listed as getting its samples while
+# they're started, and the last of them to stop stops it. One left listed when
+# the stream failed to start for it kept the stream running for ever, as it
+# wasn't started, so never stopped. One left started when the stream failed to
+# stop for it never started again, so got no more samples.
+
+class _PsychPortAudioError(Exception):
+    """Stands in for an error from PsychPortAudio."""
+
+
+class _FlakyStream:
+    """Stands in for a Psychtoolbox stream, stopped until started, which fails
+    to do whatever `fail` is set to: 'start', 'stop' or 'read'."""
+
+    def __init__(self):
+        self._closed = False
+        self.status = {'Active': 0}
+        self.fail = None
+        self.starts = 0
+
+    def _maybeFail(self, what):
+        if self.fail == what:
+            raise _PsychPortAudioError(f"Failed to {what} the stream")
+
+    def start(self, **kwargs):
+        self._maybeFail('start')
+        self.starts += 1
+        self.status = {'Active': 1}
+        return DEVICE_NOW
+
+    def stop(self, **kwargs):
+        self._maybeFail('stop')
+        self.status = {'Active': 0}
+        return 0.0, 0.0, 0, 0.0
+
+    def get_audio_data(self):
+        self._maybeFail('read')
+        return np.zeros((0, 1), dtype=np.float32), 0, 0, 0.0
+
+
+def _devicesOnFlakyStream(n=1):
+    """`n` Psychtoolbox device objects, not started, sharing a `_FlakyStream`
+    (with no thread reading it), the stream, and what shares it."""
+    from psychopy.hardware.microphone.microphone_psychtoolbox import \
+        PsychtoolboxMicrophoneDevice
+
+    stream = _FlakyStream()
+    devices = []
+    for _ in range(n):
+        device = PsychtoolboxMicrophoneDevice.__new__(PsychtoolboxMicrophoneDevice)
+        device._device = types.SimpleNamespace(deviceIndex=0)
+        device._isStarted = False
+        device._pollingInterval = None
+        device._absRecStartTime = -1.0
+        device._getTime = lambda: DEVICE_NOW
+        devices.append(device)
+    shared = _shareStream(devices[0], stream, started=False)
+    for device in devices[1:]:
+        shared.devices.append(device)
+        device._sharedStream = shared
+
+    return devices, stream, shared
+
+
+def test_streamFailingToStartLeavesTheDeviceOut():
+    (device,), stream, shared = _devicesOnFlakyStream()
+    stream.fail = 'start'
+
+    with pytest.raises(_PsychPortAudioError):
+        device.start()
+
+    assert not device.isStarted
+    assert shared.started == []
+
+
+def test_streamFailingToStartForOneDeviceStillStops():
+    """The stream stops once those which did start have stopped."""
+    (failed, other), stream, shared = _devicesOnFlakyStream(2)
+    stream.fail = 'start'
+    with pytest.raises(_PsychPortAudioError):
+        failed.start()
+    stream.fail = None
+
+    other.start()
+    other.stop()
+
+    assert shared.started == []
+    assert stream.status == {'Active': 0}
+
+
+def test_streamFailingToStartCanBeStartedAgain():
+    (device,), stream, shared = _devicesOnFlakyStream()
+    stream.fail = 'start'
+    with pytest.raises(_PsychPortAudioError):
+        device.start()
+    stream.fail = None
+
+    device.start()
+
+    assert device.isStarted
+    assert stream.starts == 1
+
+
+@pytest.mark.parametrize("fail", ['stop', 'read'])
+def test_streamFailingToStopLeavesTheDeviceStopped(fail):
+    (device,), stream, shared = _devicesOnFlakyStream()
+    device.start()
+    stream.fail = fail
+
+    with pytest.raises(_PsychPortAudioError):
+        device.stop()
+
+    assert not device.isStarted
+    assert shared.started == []
+
+
+def test_streamFailingToStopCanBeStartedAgain():
+    """A later `start()` starts the device object getting samples again (and
+    the stream, if it did stop)."""
+    (device,), stream, shared = _devicesOnFlakyStream()
+    device.start()
+    stream.fail = 'stop'
+    with pytest.raises(_PsychPortAudioError):
+        device.stop()
+    stream.fail = None
+
+    device.start()
+
+    assert device.isStarted
+    assert shared.started == [device]
+
+
+# --- A closed Psychtoolbox device ---
+
+def test_streamStatusOfAClosedDevice():
+    """`streamStatus` is `None` once the device is closed, as documented,
+    rather than raising since the stream is no longer kept."""
+    (device,), stream, shared = _devicesOnFlakyStream()
+    device._sharedStream = None  # as `close()` leaves it
+
+    assert device.streamStatus is None
+
+
+def test_latencyBiasOfAClosedDevice():
+    from psychopy.sound.exceptions import AudioStreamError
+
+    (device,), stream, shared = _devicesOnFlakyStream()
+    device._sharedStream = None  # as `close()` leaves it
+
+    assert device.latencyBias is None
+    with pytest.raises(AudioStreamError):
+        device.latencyBias = 0.01
 
 
 # --- The Camera as a client of a microphone ---
@@ -1821,7 +2003,9 @@ def test_pollWithoutAPollingThread():
 # clients, so it always gave 0. On sounddevice it took no time frame (which the
 # sound sensor passes), and gave plain RMS where Psychtoolbox gave RMS times
 # 10. Both now take the latest samples kept, over the time frame asked for, as
-# a block (or a read of the stream) may hold only a few ms of audio.
+# a block (or a read of the stream) may hold only a few ms of audio. Both give
+# one value, of the loudest channel, as Psychtoolbox's array for a multichannel
+# mic couldn't be compared to a threshold (`if vol > 0.5:` raises).
 
 def _volumeDevice(backend, channels=1):
     """A started device of the given backend, and a function giving it a block
@@ -1850,11 +2034,15 @@ def test_volumeFromTheLatestSamples(backend):
 
 
 @pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
-def test_volumeForEachChannel(backend):
+@pytest.mark.parametrize("levels", [[0.1, 0.05], [0.05, 0.1], [0.1, 0.0]])
+def test_volumeOfTheLoudestChannel(backend, levels):
     device, giveLevel = _volumeDevice(backend, channels=2)
-    giveLevel([0.1, 0.05], DEVICE_NOW)
+    giveLevel(levels, DEVICE_NOW)
 
-    assert device.getCurrentVolume(timeframe=0.1) == pytest.approx([1.0, 0.5], abs=1e-3)
+    vol = device.getCurrentVolume(timeframe=0.1)
+
+    assert isinstance(vol, float)
+    assert vol == pytest.approx(1.0, abs=1e-3)
 
 
 @pytest.mark.parametrize("backend", ["sounddevice", "ptb"])

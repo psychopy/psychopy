@@ -252,7 +252,8 @@ class Microphone:
             If > 0, record() will block until the recording has actually started, and 
             will return the time at which recording started.
         stopTime : float or None
-            Time at which to stop recording from the start of the recording in seconds.
+            Time at which to stop recording from the start of the recording in seconds
+            (from now, if `when` has already passed).
             If None (the default), recording will continue until stop() is called.
 
         Returns
@@ -265,12 +266,16 @@ class Microphone:
         # the device schedules in its own timebase, so convert to that
         now = self.getTime()
         if when is None:
-            self._tRecordingStartRequested = now
+            tStart = now
         elif hasattr(when, 'getFutureFlipTime'):
-            self._tRecordingStartRequested = \
-                now + when.getFutureFlipTime(clock='now')
+            tStart = now + when.getFutureFlipTime(clock='now')
         else:
-            self._tRecordingStartRequested = now + float(when) - clock.getTime()
+            tStart = now + float(when) - clock.getTime()
+        # A time which has already passed (including 0) starts the recording
+        # now. `stopTime` counts from the start, so from a start in the past
+        # it used to cut the recording short by however long ago that was, or
+        # leave nothing to record (`when=0` is when the clock started).
+        self._tRecordingStartRequested = max(tStart, now)
         # Set after the start, as the device may be writing to us meanwhile if
         # still bound from the last recording: a block in between sees the new
         # start and the old stop, which keeps nothing from it.
@@ -587,9 +592,9 @@ class Microphone:
 
         Returns
         -------
-        float or ndarray
-            Current microphone volume for each channel (a `float` for a mono
-            microphone), see `BaseMicrophoneDevice.getCurrentVolume`.
+        float
+            Current microphone volume, of its loudest channel, see
+            `BaseMicrophoneDevice.getCurrentVolume`.
 
         """
         return self.device.getCurrentVolume(timeframe=timeframe)

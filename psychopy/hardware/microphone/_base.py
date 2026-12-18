@@ -449,7 +449,7 @@ class BaseMicrophoneDevice(BaseDevice):
         Returns
         -------
         float
-            The current volume level, normalized to the range [0.0, 1.0].
+            The current volume level, see `getCurrentVolume()`.
 
         """
         return self.getCurrentVolume()
@@ -479,11 +479,11 @@ class BaseMicrophoneDevice(BaseDevice):
 
         Returns
         -------
-        float or ndarray
-            Root mean square of the samples, times 10, for each channel (a
-            `float` for a mono device). This depends on the relative volume of
-            the mic, but should mostly be between 0 (total silence) and 1 (very
-            loud). 0 if the microphone isn't capturing.
+        float
+            Root mean square of the samples, times 10, of the loudest channel.
+            This depends on the relative volume of the mic, but should mostly
+            be between 0 (total silence) and 1 (very loud). 0 if the microphone
+            isn't capturing.
 
         """
         if not self._isCapturing():
@@ -495,11 +495,11 @@ class BaseMicrophoneDevice(BaseDevice):
 
         nSamples = max(1, int(round(timeframe * self._sampleRateHz)))
         latest = np.asarray(recent[-nSamples:], dtype=np.float64)
-        rms = np.round(np.sqrt(np.mean(np.square(latest), axis=0)) * 10.0, decimals=3)
-        if rms.size == 1:
-            return float(rms.reshape(-1)[0])
+        # The loudest channel, as one value which can be compared to a threshold whatever the
+        # number of channels. A device may give a silent channel, e.g. a mono mic as stereo.
+        rms = np.sqrt(np.mean(np.square(latest), axis=0))
 
-        return rms
+        return round(float(np.max(rms)) * 10.0, 3)
     
 
 if __name__ == "__main__":
