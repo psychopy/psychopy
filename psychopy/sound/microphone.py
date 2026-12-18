@@ -380,6 +380,9 @@ class Microphone:
         """Poll the microphone device for new audio data. This method can be 
         called periodically while recording to check for new audio data.
         """
+        # Devices whose stream hands samples over on its own (sounddevice's callback, or the
+        # thread reading a Psychtoolbox stream) do nothing here. A Psychtoolbox device with no
+        # polling interval reads its stream.
         return self.device.poll()
     
     def getTime(self):

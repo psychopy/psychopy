@@ -179,6 +179,21 @@ def _makeSoundDeviceDevice():
     return device, giveBlock
 
 
+def _shareStream(device, stream, started=True):
+    """Have a Psychtoolbox device record from a stand-in for a Psychtoolbox
+    stream, as the only device object using it, with no thread reading it."""
+    from psychopy.hardware.microphone.microphone_psychtoolbox import \
+        _SharedStream
+
+    shared = _SharedStream(stream)
+    shared.devices.append(device)
+    if started:
+        shared.started.append(device)
+    device._sharedStream = shared
+
+    return shared
+
+
 def _makePsychtoolboxDevice():
     """A Psychtoolbox backend device with nothing opened, and a function giving
     it a block as polling its stream would."""
@@ -186,12 +201,10 @@ def _makePsychtoolboxDevice():
         PsychtoolboxMicrophoneDevice
 
     device = PsychtoolboxMicrophoneDevice.__new__(PsychtoolboxMicrophoneDevice)
-    device._opening = device._closing = False
-    device._possiblyAsleep = False
     device._rtBuffer = None
     device._absLastBlockEndTime = float('-inf')
     device._isStarted = True
-    device._pollingLock = threading.Lock()
+    device._pollingInterval = None  # read by hand
     device._tLastRead = None
     device._blockSecs = None
     device._resetClockDrift()
@@ -208,8 +221,8 @@ def _makePsychtoolboxDevice():
             return pending.pop(0)
         return np.zeros((0, 1), dtype=np.float32), 0, 0, 0.0
 
-    device._stream = types.SimpleNamespace(
-        _closed=False, get_audio_data=getAudioData)
+    _shareStream(device, types.SimpleNamespace(
+        _closed=False, get_audio_data=getAudioData))
 
     def queueBlock(samples, tBlock):
         """Leave a block in the stream, for the next poll to pick up."""
@@ -1004,8 +1017,8 @@ def _makeStoppablePsychtoolboxDevice(active):
         starts.append(kwargs)
         return DEVICE_NOW
 
-    device._stream = types.SimpleNamespace(
-        _closed=False, status={'Active': int(active)}, start=start)
+    _shareStream(device, types.SimpleNamespace(
+        _closed=False, status={'Active': int(active)}, start=start), started=False)
 
     return device, starts
 
@@ -1028,8 +1041,6 @@ def test_stopThenStartRestartsStream():
     device._sampleRateHz = SAMPLE_RATE
     device._clients = []
     device._device = types.SimpleNamespace(deviceIndex=0)
-    device._pollingTimerThread = None
-    device._pollingInterval = None
     stream = device._stream
     stream.status = {'Active': 1}
 
@@ -1685,3 +1696,119 @@ def test_pulseAudioMicrophoneWarnsAboutTiming(monkeypatch, hostAPIName, warns):
     assert len(warnings) == int(warns)
     if warns:
         assert "PulseAudio" in warnings[0] and "ALSA" in warnings[0]
+
+
+# --- Polling from more than one thread ---
+#
+# The Psychtoolbox device's stream is read by a thread of its own, while
+# Builder experiments call `Microphone.poll` every frame. Two reads at once can
+# lose samples or mix them up, so only that thread reads the stream while it
+# runs: `poll` does nothing then, and anything which needs the latest samples
+# sooner wakes it.
+
+class _ReadCountingStream:
+    """Stands in for a Psychtoolbox stream, noting which thread reads it."""
+
+    def __init__(self):
+        self._closed = False
+        self.status = {'Active': 0}
+        self.readBy = []
+
+    def get_audio_data(self, *args):
+        self.readBy.append(threading.current_thread().name)
+        return np.zeros((0, 1), dtype=np.float32), 4800, 0, 0.0
+
+    def start(self, **kwargs):
+        self.status['Active'] = 1
+        return DEVICE_NOW
+
+    def stop(self, **kwargs):
+        self.status['Active'] = 0
+        return DEVICE_NOW, 0.0, 0, DEVICE_NOW
+
+
+def _readCountingDevice(pollingInterval):
+    """A started Psychtoolbox device on a `_ReadCountingStream`, read every
+    `pollingInterval` (by a thread of its own) or only when polled."""
+    device, _ = _makePsychtoolboxDevice()
+    device._sampleRateHz = SAMPLE_RATE
+    device._clients = []
+    device._device = types.SimpleNamespace(deviceIndex=0)
+    device._pollingInterval = pollingInterval
+    device._isStarted = False
+    stream = _ReadCountingStream()
+    _shareStream(device, stream, started=False)
+    device.start()
+
+    return device, stream
+
+
+def _micOn(device):
+    mic = _MicrophoneStandIn()
+    mic.device = device
+    return mic
+
+
+def test_pollLeftToTheReader():
+    """While the stream's reader runs, `Microphone.poll` doesn't read the
+    stream, and gives what the reader's latest read did."""
+    device, stream = _readCountingDevice(pollingInterval=60.0)
+    try:
+        device._sharedStream.lastRead = (2400, 0)
+        assert _micOn(device).poll() == (2400, 0)
+        assert threading.current_thread().name not in stream.readBy
+    finally:
+        device.stop()
+
+
+def test_pollReadsWithoutAReader():
+    """Without a polling interval there is no reader, and `Microphone.poll`
+    reads the stream."""
+    device, stream = _readCountingDevice(pollingInterval=None)
+
+    assert _micOn(device).poll() == (4800, 0)
+    assert stream.readBy == [threading.current_thread().name]
+
+
+def test_readWakesTheReader():
+    """Asking for the latest samples has the reader read them straight away,
+    rather than at its next interval, and waits for it."""
+    device, stream = _readCountingDevice(pollingInterval=60.0)
+    try:
+        tStart = time.monotonic()
+        assert device._readStream() == (4800, 0)
+        assert time.monotonic() - tStart < 5.0
+        assert stream.readBy and threading.current_thread().name not in stream.readBy
+    finally:
+        device.stop()
+
+
+def test_stopReadsTheTailThenStopsTheReader():
+    """Stopping reads what's left in the stream (on the reader), then stops
+    the reader, so that nothing reads the stream once it's stopped."""
+    device, stream = _readCountingDevice(pollingInterval=60.0)
+    reader = device._sharedStream._reader
+
+    device.stop()
+
+    assert stream.readBy  # the tail
+    assert not reader.is_alive()
+    assert stream.status['Active'] == 0
+    nReads = len(stream.readBy)
+    time.sleep(0.05)
+    assert len(stream.readBy) == nReads
+
+
+def test_pollWithoutAPollingThread():
+    """A device which doesn't poll from a thread of its own (e.g. sounddevice,
+    which is called back with samples) is polled when asked."""
+    from psychopy.hardware.microphone.microphone_soundevice import \
+        SoundDeviceMicrophoneDevice
+
+    device = SoundDeviceMicrophoneDevice.__new__(SoundDeviceMicrophoneDevice)
+    polls = []
+    device.poll = lambda: polls.append("user")
+
+    _micOn(device).poll()
+
+    assert polls == ["user"]

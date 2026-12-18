@@ -42,9 +42,6 @@ class BaseMicrophoneDevice(BaseDevice):
     to that client.
 
     """
-    # other instances of MicrophoneDevice, stored by index
-    _streams = {}
-
     @staticmethod
     def isAvailable():
         """Whether the audio library this backend uses can be loaded.

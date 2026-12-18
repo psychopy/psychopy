@@ -11,8 +11,10 @@ __all__ = [
     "PsychtoolboxMicrophoneDevice",
 ]
 
+import atexit
 import sys
 import time
+import weakref
 from ._base import BaseMicrophoneDevice, MicrophoneResponse
 import numpy as np
 from psychopy import logging as logging, prefs, core
@@ -41,6 +43,440 @@ except ImportError as err:
         "opening a microphone stream will raise an error.".format(
             st.describePsychtoolboxImportError(err)))
     _hasPTB = False
+
+
+def _indexOf(devices, device):
+    """Position of a device object in a list, or `None`. Devices are compared by identity, as
+    `==` says whether two device objects are for the same physical device."""
+    for i, other in enumerate(devices):
+        if other is device:
+            return i
+
+    return None
+
+
+class _SharedStream:
+    """A Psychtoolbox capture stream, shared by every `PsychtoolboxMicrophoneDevice` object on the
+    same device, and the one thread which reads it.
+
+    Psychtoolbox only hands a stream's samples over when it's read (`get_audio_data()`), and two
+    reads at once can lose samples or mix them up, so nothing else reads it: the reader thread
+    reads it every polling interval, and hands each block to every device object which has
+    started it, as sounddevice's stream callback does. That keeps recordings filling with no
+    window or frame loop calling `poll()`. Anything which needs the latest samples sooner wakes
+    the reader (`read()`).
+
+    Without a polling interval (`pollingInterval=None` for all the device objects) there is no
+    reader thread, and `read()` reads the stream on the thread which calls it.
+
+    Parameters
+    ----------
+    stream : psychtoolbox.audio.Stream
+        The stream, open.
+    settings : dict or None
+        What the stream was opened with (see `_openStream`), to open it again with if the device
+        goes to sleep.
+    key : int or float or None
+        Device index the stream is listed under in `_open`.
+
+    """
+    # streams open, by device index
+    _open = {}
+    # longest to wait for the reader to finish a read or to stop (s)
+    readTimeout = 1.0
+    # how long a started stream can give no samples for before the device is taken to have gone
+    # to sleep, and the stream is opened again (s)
+    asleepAfter = 1.0
+
+    def __init__(self, stream, settings=None, key=None):
+        self.stream = stream
+        self.settings = settings
+        self.key = key
+        self.devices = []  # device objects using the stream
+        self.started = []  # those of them which have started it, which get its samples
+        self.startTime = -1.0  # when the stream was (last) started
+        # Whether this has started the stream (and not stopped it since). Psychtoolbox reports a
+        # stream as not active until it has got going, for 50 ms or so after starting it, which
+        # would otherwise be taken for a stream needing starting.
+        self._streamStarted = False
+        self.lastRead = (None, None)  # position and overflow, from the latest read
+        # Held for each read, and for any change to the stream or to which device objects get its
+        # samples, so that none happens during a read.
+        self._streamLock = threading.Lock()
+        # Held while starting or stopping capturing (which starts and stops the reader), or
+        # releasing the stream, so that those don't overlap. The reader never takes it, so it can
+        # be held while waiting for the reader to stop.
+        self._controlLock = threading.Lock()
+        # the reader, and what it's told and tells by
+        self._reader = None
+        self._stopReading = threading.Event()
+        self._wake = threading.Event()
+        self._reads = threading.Condition()
+        self._readsStarted = self._readsDone = 0
+        # when the stream started giving no samples, see `asleepAfter`
+        self._possiblyAsleep = False
+
+    # --- opening and closing ---
+
+    @classmethod
+    def acquire(cls, device):
+        """Get the stream for a device object's device, opening it if it isn't open, and add the
+        device object to those using it.
+
+        Parameters
+        ----------
+        device : PsychtoolboxMicrophoneDevice
+            The device object.
+
+        Returns
+        -------
+        _SharedStream
+            The stream.
+
+        """
+        key = device._device.deviceIndex
+        shared = cls._open.get(key)
+        if shared is None or shared.stream is None:
+            logging.debug(f"Opening new audio stream for device #{key}.")
+            settings = cls._getSettings(device)
+            shared = cls(cls._openStream(settings), settings, key)
+            shared._stopReaderAtExit()
+            cls._open[key] = shared
+        else:
+            logging.debug(
+                f"Assigning audio stream for device #{key} to a new MicrophoneDevice object.")
+
+        with shared._streamLock:
+            if _indexOf(shared.devices, device) is None:
+                shared.devices.append(device)
+
+        return shared
+
+    @staticmethod
+    def _getSettings(device):
+        """What to open a stream for a device object with."""
+        return dict(
+            device_id=device._device.deviceIndex,
+            latency_class=device._audioLatencyMode,
+            mode=device._mode,
+            freq=device._device.defaultSampleRate,
+            channels=device._device.inputChannels,
+            runMode=device._audioRunMode,
+            bufferSecs=device._streamBufferSecs,
+        )
+
+    @staticmethod
+    def _openStream(settings):
+        """Open a Psychtoolbox stream with the given settings, see `_getSettings`."""
+        settings = dict(settings)
+        runMode = settings.pop('runMode')
+        bufferSecs = settings.pop('bufferSecs')
+
+        stream = audio.Stream(**settings)
+        stream.run_mode = runMode
+        logging.debug('Set run mode to `{}`'.format(runMode))
+        stream.latency_bias = 0.0
+        logging.debug('Set stream latency bias to {} ms'.format(stream.latency_bias))
+        # pre-allocate the stream's buffer, done once
+        stream.get_audio_data(bufferSecs)
+        logging.debug('Allocated stream buffer to hold {} seconds of data'.format(bufferSecs))
+
+        return stream
+
+    def _stopReaderAtExit(self):
+        """Have the reader stopped at exit, before the stream is closed.
+
+        Psychtoolbox closes each stream it opens at exit (with an `atexit` handler registered as
+        the stream is opened), and reading a closed stream fails. Handlers run in the reverse of
+        the order they're registered in, so one registered once the stream is open runs first.
+        """
+        sharedRef = weakref.ref(self)
+
+        def stopReader():
+            shared = sharedRef()
+            if shared is not None:
+                shared._stopReader()
+
+        atexit.register(stopReader)
+
+    def release(self, device):
+        """Stop a device object using the stream, closing it if no others are.
+
+        Parameters
+        ----------
+        device : PsychtoolboxMicrophoneDevice
+            The device object.
+
+        """
+        with self._controlLock:
+            with self._streamLock:
+                i = _indexOf(self.started, device)
+                if i is not None:
+                    del self.started[i]
+                i = _indexOf(self.devices, device)
+                if i is not None:
+                    del self.devices[i]
+                if self.devices:
+                    return
+            # the last one: stop reading the stream, then close it
+            self._stopReader()
+            with self._streamLock:
+                stream, self.stream = self.stream, None
+                self._streamStarted = False
+                if _SharedStream._open.get(self.key) is self:
+                    del _SharedStream._open[self.key]
+
+        if stream is not None and not stream._closed:
+            stream.close()
+            logging.debug('Stream closed')
+
+    # --- capturing ---
+
+    @property
+    def isActive(self):
+        """Whether the stream is open and capturing (`bool`)."""
+        if self.stream is None or self.stream._closed:
+            return False
+
+        return bool(self.stream.status.get('Active', 0))
+
+    def start(self, device):
+        """Have a device object get the stream's samples, starting the stream (and the reader)
+        if it isn't running.
+
+        Parameters
+        ----------
+        device : PsychtoolboxMicrophoneDevice
+            The device object.
+
+        Returns
+        -------
+        float
+            Time the stream started capturing.
+
+        """
+        with self._controlLock:
+            with self._streamLock:
+                if self.stream is None:
+                    raise AudioStreamError("The microphone's audio stream has been closed.")
+                if _indexOf(self.started, device) is None:
+                    self.started.append(device)
+                if not self._streamStarted and not self.isActive:
+                    self.startTime = self.stream.start(
+                        repetitions=0, when=0, wait_for_start=0, stop_time=None)
+                    self._possiblyAsleep = False
+                self._streamStarted = True
+            self._startReader()
+
+        return self.startTime
+
+    def stop(self, device, blockUntilStopped=True):
+        """Stop a device object getting the stream's samples, once it has those captured so far.
+        The stream (and the reader) stops if no other device object is getting them.
+
+        Parameters
+        ----------
+        device : PsychtoolboxMicrophoneDevice
+            The device object.
+        blockUntilStopped : bool
+            Wait for the stream to stop, if it's stopped.
+
+        Returns
+        -------
+        tuple or None
+            `startTime`, `endPositionSecs`, `xruns` and `estStopTime` from stopping the stream, or
+            `None` if it was left running (or wasn't open).
+
+        """
+        with self._controlLock:
+            if _indexOf(self.started, device) is None:
+                return None
+            # samples up to now, for this and any other device object getting them
+            self.read()
+            with self._streamLock:
+                del self.started[_indexOf(self.started, device)]
+                if self.started:
+                    return None
+            # the last one: stop reading the stream, then stop it
+            self._stopReader()
+            with self._streamLock:
+                if self.stream is None or self.stream._closed:
+                    return None
+                self._streamStarted = False
+                # A stream left stopping in the background still reports itself as active for
+                # a while, so starting it straight afterwards would take it for running and
+                # not start it again.
+                return self.stream.stop(
+                    block_until_stopped=int(bool(blockUntilStopped)), stopTime=None)
+
+    # --- reading ---
+
+    @property
+    def readerRunning(self):
+        """Whether the reader thread is reading the stream (`bool`)."""
+        return (
+            self._reader is not None and self._reader.is_alive()
+            and not self._stopReading.is_set())
+
+    def read(self, wait=True, timeout=None):
+        """Have the stream read, so that device objects getting its samples have all those
+        captured so far.
+
+        Parameters
+        ----------
+        wait : bool
+            Wait for the read. If the reader is running, `False` only wakes it.
+        timeout : float or None
+            Longest to wait for the reader to read, `readTimeout` if `None`.
+
+        Returns
+        -------
+        tuple
+            Position (in samples) and overflow from the read, see
+            `PsychtoolboxMicrophoneDevice.poll`.
+
+        """
+        if self.readerRunning:
+            with self._reads:
+                # the first read to start from now on
+                readWanted = self._readsStarted + 1
+                self._wake.set()
+                if wait:
+                    self._reads.wait_for(
+                        lambda: self._readsDone >= readWanted or not self.readerRunning,
+                        self.readTimeout if timeout is None else timeout)
+
+            return self.lastRead
+
+        with self._streamLock:
+            return self._readOnce()
+
+    def _readOnce(self):
+        """Read the stream, and hand what it gives to the device objects getting its samples.
+        Called with `_streamLock` held."""
+        if self.stream is None or self.stream._closed:
+            logging.debug("Attempted to read a microphone stream which has been closed.")
+            return None, None
+
+        audioData, absRecPosition, overflow, cStartTime = self.stream.get_audio_data()
+
+        # detect and handle the microphone going to sleep
+        if len(audioData) or not self.started:
+            # if we got samples, the device is awake (and one which isn't started gives none)
+            self._possiblyAsleep = False
+        elif self._possiblyAsleep is False:
+            # if it was awake and now we've got no samples, note when
+            self._possiblyAsleep = time.time()
+        elif self._possiblyAsleep + self.asleepAfter < time.time():
+            logging.error(
+                "Microphone device appears to have gone to sleep, reopening to wake it up.")
+            self._reopenStream()
+            self._possiblyAsleep = False
+            return self.lastRead
+
+        if overflow:
+            logging.warning(
+                "Audio stream buffer overflow, some audio samples have been lost! To prevent "
+                "this, ensure the stream is read often enough (`pollingInterval`, or calling "
+                "`poll()` if that's `None`), or increase the size of the audio buffer with "
+                "`streamBufferSecs`.")
+
+        for device in list(self.started):
+            device._handleBlock(audioData, absRecPosition, overflow, cStartTime)
+
+        self.lastRead = (absRecPosition, overflow)
+
+        return self.lastRead
+
+    def _reopenStream(self):
+        """Close the stream and open it again, started, for a device which has gone to sleep.
+        Called with `_streamLock` held, by a read."""
+        tStart = time.time()
+        try:
+            self.stream.close()
+        except Exception as err:
+            logging.debug(f"Error closing the microphone stream to reopen it: {err!r}")
+        self.stream = None
+        self.stream = self._openStream(self.settings)
+        self._stopReaderAtExit()  # (registered after the new stream's own handler)
+        self.startTime = self.stream.start(
+            repetitions=0, when=0, wait_for_start=0, stop_time=None)
+        for device in self.started:
+            device._onStreamRestarted(self.startTime)
+        logging.info(
+            f"Reopened microphone #{self.key}, took {time.time() - tStart:.3f}s")
+
+    # --- the reader ---
+
+    def _getInterval(self):
+        """How often to read the stream: the shortest polling interval of the device objects
+        getting its samples, or `None` if none of them has one."""
+        intervals = [
+            device._pollingInterval for device in self.started
+            if device._pollingInterval is not None]
+
+        return min(intervals) if intervals else None
+
+    def _startReader(self):
+        """Start the reader, unless it's running, or no device object wants one. Called with
+        `_controlLock` held."""
+        interval = self._getInterval()
+        if interval is None or self.readerRunning:
+            return
+
+        logging.debug(
+            "Reading audio stream for device #{} every {} seconds.".format(self.key, interval))
+        # each reader has its own stop event, so one which took too long to stop still stops
+        self._stopReading = threading.Event()
+        self._wake.clear()
+        self._reader = threading.Thread(
+            target=self._run, args=(interval, self._stopReading),
+            name=f"MicrophoneStreamReader-{self.key}", daemon=True)
+        self._reader.start()
+
+    def _stopReader(self):
+        """Stop the reader, waiting (up to `readTimeout`) for a read in progress to finish."""
+        reader = self._reader
+        self._stopReading.set()
+        self._wake.set()
+        with self._reads:
+            self._reads.notify_all()
+        if reader is None or reader is threading.current_thread():
+            return
+        reader.join(self.readTimeout)
+        if reader.is_alive():
+            logging.warning("The microphone stream's reader didn't stop in time.")
+
+    def _run(self, interval, stopReading):
+        """What the reader does: read the stream every `interval`, or when woken, until
+        stopped."""
+        lastError = None
+        while True:
+            self._wake.wait(interval)
+            self._wake.clear()
+            if stopReading.is_set():
+                break
+            with self._reads:
+                self._readsStarted += 1
+            try:
+                with self._streamLock:
+                    self._readOnce()
+            except Exception as err:
+                # Keep reading: if this stopped, samples would stop reaching recordings without
+                # anything saying so. Log an error once, rather than every interval for as long
+                # as it keeps happening.
+                if repr(err) != lastError:
+                    logging.error(
+                        f"Error reading the microphone stream (reading carries on): {err!r}")
+                    lastError = repr(err)
+                else:
+                    logging.debug(f"Error reading the microphone stream again: {err!r}")
+            else:
+                lastError = None
+            finally:
+                with self._reads:
+                    self._readsDone += 1
+                    self._reads.notify_all()
 
 
 class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microphone"]):
@@ -95,11 +531,12 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         when th recording is started. Cannot be set when after initialization at
         this time.
     pollingInterval : float or None
-        Time in seconds to poll the audio stream for new samples. If `None`, the 
-        stream will not be polled automatically and the user will need to call 
-        `poll()` manually to update the recording buffer. This should be less than 
-        the `streamBufferSecs` parameter to ensure that the buffer does not 
-        overflow. By default, polling occurs every 0.1 seconds.
+        Time in seconds between reads of the audio stream, which a thread of its
+        own makes, so that recordings fill without anything else needing to
+        happen (such as a window being flipped). If `None`, the stream is only
+        read when `poll()` is called, which must then be often enough. This
+        should be less than `streamBufferSecs` to ensure that the buffer does
+        not overflow. By default, the stream is read every 0.1 seconds.
     streamLatency : float, str or None
         Not used by this backend, whose latency is set by `exclusive`. Accepted
         so that a device profile which sets it for the `sounddevice` backend
@@ -122,10 +559,13 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         print(audioClip.duration)  # should be ~10 seconds
         audioClip.save('test.wav')  # save the recorded audio as a 'wav' file
 
-    The prescribed method for making long recordings is to poll the stream once
-    per frame (or every n-th frame)::
+    The stream is read every `pollingInterval` by a thread of its own, so
+    recordings of any length need nothing else. Calling `poll()` (as Builder
+    experiments do every frame) does nothing then. With `pollingInterval=None`,
+    the stream is only read when `poll()` is called, which must be more often
+    than `streamBufferSecs`::
 
-        mic = Microphone(bufferSecs=2.0)
+        mic = MicrophoneDevice(pollingInterval=None, streamBufferSecs=2.0)
         mic.start()  # start recording
 
         # main trial drawing loop
@@ -133,7 +573,6 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         win.flip()  # calling the window flip function
 
         mic.stop()  # stop recording
-        audioClip = mic.getRecording()
 
     """
     # Drift estimates larger than this (as a fraction) are taken to be wrong:
@@ -323,10 +762,18 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
                (audioRunMode == 0 or audioRunMode == 1)
         self._audioRunMode = int(audioRunMode)
 
-        # polling, may be None if user doesn't want to use auto polling
+        # how often the stream is read, `None` if only when `poll()` is called
+        if pollingInterval is not None:
+            pollingInterval = float(pollingInterval)
+            if pollingInterval <= 0:
+                raise ValueError("Polling interval must be a positive number.")
+            if pollingInterval >= self._streamBufferSecs:
+                logging.warning(
+                    "Polling interval ({}) is greater than or equal to the stream buffer size "
+                    "({}). This may result in buffer overflow and lost samples. Consider reducing "
+                    "the polling interval or increasing the stream buffer size.".format(
+                        pollingInterval, self._streamBufferSecs))
         self._pollingInterval = pollingInterval
-        self._pollingTimerThread = None  # set later
-        self._pollingLock = threading.Lock()  # lock to prevent race conditions
         # for correcting stream times for the sound card's clock drift, see
         # `_getStreamTime`
         self._tLastRead = None  # when the stream was last read
@@ -349,8 +796,8 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         logging.debug('Audio capture device #{} ready'.format(
             self._device.deviceIndex))
 
-        # open stream
-        self._opening = self._closing = False
+        # open the stream (shared with any other device object on the same device), and start
+        # capturing
         self.open()
 
         # list to store listeners in
@@ -735,8 +1182,8 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
                 snd.play()
             # sleep for duration
             time.sleep(duration)
-            # poll to refresh recording
-            self._pollWithLock()
+            # read the stream, to refresh recording
+            self._readStream()
             # get new clip
             clip = self.getRecording()
             # check that clip matches test sound
@@ -761,63 +1208,6 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         """
         return self._recPositionSecs
     
-    def _setupAutoPolling(self):
-        """Set up automatic polling of the stream at regular intervals.
-
-        This is used to ensure that the recording buffer is updated with new
-        samples from the stream even if the user does not call `poll()` manually.
-        """
-        if self._pollingInterval is None:
-            logging.debug(
-                "No polling interval specified, user must call `poll()` manually to update "
-                "the recording buffer with new samples.")
-            return  # do not set up polling if no interval specified
-        
-        class PollingTimerThread(threading.Thread):
-            """Thread class used to call the poll method at regular 
-            intervals.
-            """
-            def __init__(self, interval, function):
-                super().__init__()
-                self.interval = interval
-                self.function = function
-                self._stop_event = threading.Event()
-
-            def run(self):
-                while not self._stop_event.is_set():
-                    time.sleep(self.interval)
-                    self.function()
-
-            def cancel(self):
-                self._stop_event.set()
-
-        if self._pollingTimerThread is not None:
-            self._pollingTimerThread.cancel()
-
-        # make sure the polling interval is a positive number
-        self._pollingInterval = float(self._pollingInterval)
-        if self._pollingInterval <= 0:
-            raise ValueError("Polling interval must be a positive number.")
-        
-        logging.debug(
-            "Setting up automatic polling of the audio stream every {} seconds.".format(
-                self._pollingInterval))
-
-        # make sure the polling interval is reasonable given the stream buffer size to avoid overflow
-        if self._pollingInterval >= self._streamBufferSecs:
-            logging.warning(
-                "Polling interval ({}) is greater than or equal to the stream buffer size ({}). "
-                "This may result in buffer overflow and lost samples. Consider reducing the polling "
-                "interval or increasing the stream buffer size.".format(
-                    self._pollingInterval, self._streamBufferSecs))
-            
-        # set up a thread to call the poll method at regular intervals
-        self._pollingTimerThread = PollingTimerThread(
-            self._pollingInterval, 
-            self._pollWithLock)
-        self._pollingTimerThread.daemon = True
-        self._pollingTimerThread.start()
-            
     def start(self, when=None, waitForStart=0, stopTime=None):
         """Start an audio recording.
 
@@ -843,50 +1233,39 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
             Absolute time the stream was started.
 
         """
-        self.open()
-        # `open()` leaves an open stream as it is, so one stopped by `stop()`
-        # has to be started again here
-        if not self._isStarted and not self._streamIsActive():
-            self._startStream()
+        self.open()  # starts capturing, if it opens the stream
+        if not self._isStarted:
+            self._startCapturing()
 
         return self._absRecStartTime
 
-    def _streamIsActive(self):
-        """Whether the stream is open and capturing, whichever device object
-        started it (`bool`)."""
-        if self._stream is None or self._stream._closed:
-            return False
-
-        return bool(self._stream.status.get('Active', 0))
-
-    def _startStream(self):
-        """Start the stream capturing samples, and the polling thread which
-        hands them over.
-        """
-        # reset timer for possibly asleep
-        self._possiblyAsleep = False
-        # reset the recording buffer
-        self._recordingBuffer = []
-        self._totalSamples = 0
-        self._recPositionSecs = 0.0
-
-        # start the stream and take audio samples
-        self._absRecStartTime = self._stream.start(
-            repetitions=0,
-            when=0,
-            wait_for_start=0,
-            stop_time=None)
-
+    def _startCapturing(self):
+        """Start getting the stream's samples, starting the stream if it isn't running."""
+        self._resetRecording()
+        self._absRecStartTime = self._sharedStream.start(self)
         # recording has begun or is scheduled to do so
         self._isStarted = True
-
-        # polling, this thread calls the `poll` method at regular intervals
-        if self._pollingInterval is not None:
-            self._setupAutoPolling()
 
         logging.debug(
             'Scheduled start of audio capture for device #{} at t={}.'.format(
                 self._device.deviceIndex, self._absRecStartTime))
+
+    def _resetRecording(self):
+        """Empty this device object's own record of what it has captured."""
+        self._recordingBuffer = []
+        self._totalSamples = 0
+        self._recPositionSecs = 0.0
+
+    def _onStreamRestarted(self, startTime):
+        """Called by the stream when it has been opened again and restarted (the device having
+        gone to sleep), at `startTime`."""
+        self._resetRecording()
+        self._absRecStartTime = startTime
+
+    def _streamIsActive(self):
+        """Whether the stream is open and capturing, whichever device object
+        started it (`bool`)."""
+        return self._sharedStream is not None and self._sharedStream.isActive
 
     def record(self, when=None, waitForStart=0, stopTime=None):
         """Start an audio recording (alias of `.start()`).
@@ -923,149 +1302,100 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
 
         Call this method to end an audio recording if in progress. This will
         simply halt recording and not close the stream. Any remaining samples
-        will be polled automatically and added to the recording buffer.
+        are read from the stream first. The stream itself keeps running if other
+        device objects on the same device are still recording from it.
 
         Parameters
         ----------
         blockUntilStopped : bool
             Halt script execution until the stream has fully stopped.
         stopTime : float or None
-            Scheduled stop time for the stream in system time. If `None`, the
-            stream will stop as soon as possible.
+            Not used, the stream stops as soon as possible.
 
         Returns
         -------
         tuple or None
             Tuple containing `startTime`, `endPositionSecs`, `xruns` and
             `estStopTime`. Returns `None` if `stop` or `pause` was called
-            previously before `start`.
+            previously before `start`, or if the stream was left running for
+            other device objects.
 
         """
         # This function must be idempotent since it can be invoked at any time
         # whether a stream is started or not.
-        if not self._isStarted or self._stream._closed:
-            return
+        if not self._isStarted or self._sharedStream is None:
+            return None
 
-        if self._pollingTimerThread is not None:
-            self._pollingTimerThread.cancel()  # stop the polling thread if it's running
-
-        # poll remaining samples, if any
-        _ = self._pollWithLock()
-
-        # A stream left stopping in the background still reports itself as
-        # active for a while, so `start()` straight afterwards would take it
-        # for running and not start it again.
-        startTime, endPositionSecs, xruns, estStopTime = self._stream.stop(
-            block_until_stopped=int(bool(blockUntilStopped)),
-            stopTime=None)
-
+        result = self._sharedStream.stop(self, blockUntilStopped=blockUntilStopped)
         self._isStarted = False
 
-        logging.debug(
-            ('Device #{} stopped capturing audio samples at estimated time '
-             't={}. Total overruns: {} Total recording time: {}').format(
-                self._device.deviceIndex, estStopTime, xruns, endPositionSecs))
+        if result is not None:
+            startTime, endPositionSecs, xruns, estStopTime = result
+            logging.debug(
+                ('Device #{} stopped capturing audio samples at estimated time '
+                 't={}. Total overruns: {} Total recording time: {}').format(
+                    self._device.deviceIndex, estStopTime, xruns, endPositionSecs))
 
-        return startTime, endPositionSecs, xruns, estStopTime
+        return result
 
     def pause(self, blockUntilStopped=True, stopTime=None):
         """Pause a recording (alias of `.stop`).
 
         Call this method to end an audio recording if in progress. This will
         simply halt recording and not close the stream. Any remaining samples
-        will be polled automatically and added to the recording buffer.
+        are read from the stream first.
 
         Parameters
         ----------
         blockUntilStopped : bool
             Halt script execution until the stream has fully stopped.
         stopTime : float or None
-            Scheduled stop time for the stream in system time. If `None`, the
-            stream will stop as soon as possible.
+            Not used, the stream stops as soon as possible.
 
         Returns
         -------
         tuple or None
-            Tuple containing `startTime`, `endPositionSecs`, `xruns` and
-            `estStopTime`. Returns `None` if `stop()` or `pause()` was called
-            previously before `start()`.
+            See `stop()`.
 
         """
-        if self._pollingTimerThread is not None:
-            self._pollingTimerThread.cancel() 
-
         return self.stop(blockUntilStopped=blockUntilStopped, stopTime=stopTime)
 
+    @property
+    def _stream(self):
+        """The Psychtoolbox stream this device object records from (`psychtoolbox.audio.Stream`
+        or `None`), which other device objects on the same device share."""
+        sharedStream = getattr(self, '_sharedStream', None)
+
+        return None if sharedStream is None else sharedStream.stream
+
+    @_stream.setter
+    def _stream(self, value):
+        # the stream is set by opening it, see `open()`
+        if value is not None:
+            raise AttributeError("A microphone's stream is set by opening it, see `open()`.")
+        self._sharedStream = None
+
     def open(self):
-        """
-        Open the audio stream.
+        """Open the audio stream, and start capturing.
+
+        A device object on the same device as another uses the stream the other
+        has open.
         """
         # do nothing if stream is already open
-        if self._stream is not None and not self._stream._closed:
+        if self._sharedStream is not None and self._sharedStream.stream is not None:
             return
-        # set flag that it's mid-open, which `poll` checks, so it has to be
-        # cleared again however this returns (or raises)
-        self._opening = True
-        try:
-            self._openStream()
-        finally:
-            self._opening = False
 
-    def _openStream(self):
-        """Open the audio stream (see `open`), or use one another device object
-        already has open on the same device.
-        """
-        # search for open streams and if there is one, use it
-        if self._device.deviceIndex in PsychtoolboxMicrophoneDevice._streams:
-            logging.debug(
-                f"Assigning audio stream for device #{self._device.deviceIndex} to a new "
-                f"MicrophoneDevice object."
-            )
-            self._stream = PsychtoolboxMicrophoneDevice._streams[self._device.deviceIndex]
-            return
-        
-        # if no open streams, make one
-        logging.debug(
-            f"Opening new audio stream for device #{self._device.deviceIndex}."
-        )
-        self._stream = PsychtoolboxMicrophoneDevice._streams[self._device.deviceIndex] = audio.Stream(
-            device_id=self._device.deviceIndex,
-            latency_class=self._audioLatencyMode,
-            mode=self._mode,
-            freq=self._device.defaultSampleRate,
-            channels=self._device.inputChannels
-        )
-        # set run mode
-        self._stream.run_mode = self._audioRunMode
-        logging.debug('Set run mode to `{}`'.format(
-            self._audioRunMode))
-        # set latency bias
-        self._stream.latency_bias = 0.0
-        logging.debug('Set stream latency bias to {} ms'.format(
-            self._stream.latency_bias))
-        # pre-allocate recording buffer, called once
-        self._stream.get_audio_data(self._streamBufferSecs)
-        logging.debug(
-            'Allocated stream buffer to hold {} seconds of data'.format(
-                self._streamBufferSecs))
+        self._sharedStream = _SharedStream.acquire(self)
+        # (a device object which had been started, on a stream since closed, starts again)
+        self._isStarted = False
+        self._startCapturing()
 
-        # a new stream always needs starting, even if this device object's last
-        # stream was started (and was closed without it knowing, e.g. by
-        # another device object on the same device)
-        self._startStream()
-        
     def close(self):
         """Close the audio stream.
 
         If there are any clients still using the stream, the close operation
-        will be deferred until all clients have released the stream.
-
-        Parameters
-        ----------
-        force : bool
-            If `True`, forces the stream to close even if there are still clients
-            using it. Use with caution as this may cause errors in any clients
-            still using the stream.
+        will be deferred until all clients have released the stream. The stream
+        itself stays open while other device objects on the same device use it.
 
         """
         if self._clients:  # prevent closing until all clients have called their `close` method
@@ -1074,35 +1404,15 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
                 "client(s) using it.".format(len(self._clients))
             )  
             return
-        
-        # stop polling thread if it's running
-        if self._pollingTimerThread is not None:
-            self._pollingTimerThread.cancel()
-            self._pollingTimerThread = None
 
-        # clear any attached listeners
+        # clear any attached listeners (which stops capturing)
         self.clearListeners()
 
-        # do nothing further if already closed
-        if self._stream._closed:
+        if self._sharedStream is None:
             return
-        
-        # set flag that it's mid-close, which `poll` checks, so it has to be cleared again
-        # however this returns (or raises)
-        self._closing = True
-        try:
-            # remove ref to stream
-            if self._device.deviceIndex in PsychtoolboxMicrophoneDevice._streams:
-                PsychtoolboxMicrophoneDevice._streams.pop(self._device.deviceIndex)
-
-            # close stream
-            self._stream.close()
-            # a closed stream isn't capturing (`stop`, through `clearListeners`, normally
-            # says so already, but not for a stream another device object had closed)
-            self._isStarted = False
-            logging.debug('Stream closed')
-        finally:
-            self._closing = False
+        sharedStream, self._sharedStream = self._sharedStream, None
+        self._isStarted = False
+        sharedStream.release(self)
     
     def reopen(self):
         """
@@ -1524,29 +1834,29 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
             and not self._stream._closed)
 
     def _pollForSamples(self):
-        """Poll the stream for samples it is holding, see `waitForSamples()`.
+        """Have the stream read soon, for samples it is holding, see `waitForSamples()`.
         """
-        self._pollWithLock()
+        if self._sharedStream is not None:
+            self._sharedStream.read(wait=False)
 
-    def _pollWithLock(self):
-        """Call `poll` with the polling lock acquired. This is used internally to
-        prevent race conditions when `poll` is called from the polling thread and 
-        from user code at the same time.
-        """
-        with self._pollingLock:
-            return self.poll()
+    def _readStream(self):
+        """Have the stream read, and wait for it, so that this device object has all the
+        samples captured so far (see `_SharedStream.read`)."""
+        if self._sharedStream is None:
+            return None, None
+
+        return self._sharedStream.read()
 
     def poll(self):
         """Poll audio samples.
 
-        Calling this method adds audio samples collected from the stream buffer
-        to the recording buffer that have been captured since the last `poll`
-        call. Time between calls of this function should be less than
-        `bufferSecs`. You do not need to call this if you call `stop` before
-        the time specified by `bufferSecs` elapses since the `start` call.
-
-        Can only be called between called of `start` (or `record`) and `stop`
-        (or `pause`).
+        The stream is read every `pollingInterval` by a thread of its own, which
+        hands samples over, so this does nothing then, and returns what its
+        latest read did. With no `pollingInterval`, this reads the stream: it
+        adds the audio samples captured since the last read to the recording,
+        and must be called more often than `streamBufferSecs`. You do not need
+        to call this if you call `stop` before the time specified by
+        `streamBufferSecs` elapses since the `start` call.
 
         Returns
         -------
@@ -1557,35 +1867,34 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
             until the position is greater than or equal to zero. If overflow 
             occurs, this means that the recording buffer is full and no more 
             samples can be added until polled. To prevent this, ensure that 
-            `poll()` is called often enough or increase the size of the audio 
-            buffer with `bufferSecs`.
+            the stream is read often enough or increase the size of the audio
+            buffer with `streamBufferSecs`.
 
         """
-        # if not self._isStarted:
-        #     logging.warning(
-        #         "Attempted to poll samples from mic which hasn't started."
-        #     )
-        #    return
-        if self._stream is None:
-            logging.warning(
-                "Attempted to poll samples from mic which has no stream."
-            )
-            return (None, None)
-        if self._stream._closed:
-            logging.warning(
-                "Attempted to poll samples from mic which has been closed."
-            )
-            return (None, None)
-        if self._opening or self._closing:
-            action = "opening" if self._opening else "closing"
-            logging.warning(
-                f"Attempted to poll microphone while the stream was still {action}. Samples will be "
-                f"lost."
-            )
-            return (None, None)
+        if self._sharedStream is None:
+            logging.warning("Attempted to poll samples from mic which has no stream.")
+            return None, None
+        if self._sharedStream.readerRunning:
+            return self._sharedStream.lastRead
 
-        # poll the buffer and get new audio samples
-        audioData, absRecPosition, overflow, cStartTime = self._stream.get_audio_data()
+        return self._sharedStream.read()
+
+    def _handleBlock(self, audioData, absRecPosition, overflow, cStartTime):
+        """Take a block of samples read from the stream, writing them to the recording buffers
+        of bound clients (trimmed to their requested start and stop times).
+
+        Parameters
+        ----------
+        audioData : ndarray
+            Samples read, which may be none.
+        absRecPosition : int
+            Position in the stream of the first of them, in samples.
+        overflow : int
+            Overflow reported by the read.
+        cStartTime : float
+            Time the stream started capturing, as Psychtoolbox gives it.
+
+        """
         tRead = self._getTime()
         sampleCount = len(audioData)
         self._rtBuffer = audioData.copy()
@@ -1597,34 +1906,6 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
                 (absRecPosition + sampleCount) / self._sampleRateHz,
                 recordingStart=self._getRecordingStart(
                     cStartTime, absRecPosition / self._sampleRateHz))
-
-        # detect and handle the microphone going to sleep
-        if sampleCount:
-            # if we got samples, the device is awake, so stop figuring out if it's asleep
-            self._possiblyAsleep = False
-        elif self._possiblyAsleep is False:
-            # if it was awake and now we've got no samples, store the time
-            self._possiblyAsleep = time.time()
-        elif self._possiblyAsleep + 1 < time.time():
-            # if we've not had any evidence of it being awake for 1s, reopen
-            logging.error(
-                f"Microphone device appears to have gone to sleep, reopening to wake it up."
-            )
-            # mark as stopped so we don't recursively poll forever when stopping
-            self._isStarted = False
-            # reopen
-            self.reopen()
-            # start again
-            self.start()
-            # mark as not asleep so we don't restart again if the first poll is empty
-            self._possiblyAsleep = False
-
-        if overflow:
-            logging.warning(
-                "Audio stream buffer overflow, some audio samples have been "
-                "lost! To prevent this, ensure `Microphone.poll()` is being "
-                "called often enough, or increase the size of the audio buffer "
-                "with `bufferSecs`.")
 
         # add samples to recording buffer
         if sampleCount and self._clients:
@@ -1653,16 +1934,6 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
             self._absLastBlockEndTime = self._getStreamTime(
                 cStartTime, (absRecPosition + sampleCount) / self._sampleRateHz)
 
-        # if self.recordingFull and not self._policyWhenFull == 'ignore':
-        #     if self._policyWhenFull == 'warn':
-        #         logging.warning(
-        #             "Recording buffer is full, no more samples will be added.")
-        #     elif self._policyWhenFull == 'error':
-        #         raise AudioStreamError(
-        #             "Recording buffer is full, no more samples will be added.")
-        
-        return absRecPosition, overflow
-    
     def _mergeAudioFragments(self):
         """Merge audio fragments into a single segment.
         
@@ -1786,8 +2057,8 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         if not self.isStarted or self._stream._closed:
             return 0
         
-        # poll most recent samples
-        self._pollWithLock()
+        # read the most recent samples
+        self._readStream()
 
         if self.recordingEmpty:
             return 0.0
@@ -1854,9 +2125,7 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
         if not self.isStarted:
             return
         
-        # poll the mic now
-        self._pollWithLock()
-        # create a response object
+        # create a response object (reading the stream for the volume)
         message = MicrophoneResponse(
             logging.defaultClock.getTime(),
             self.getCurrentVolume(),
@@ -1907,9 +2176,10 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
             countdown = core.CountdownTimer(dur)
             # start recording
             self.start()
-            # poll while active
+            # read the stream while active (which the stream's reader does, if it has one)
             while countdown.getTime() > 0:
-                self._pollWithLock()
+                self.poll()
+                time.sleep(0.01)
             # get volume
             vol = self.getCurrentVolume(timeframe=dur)
             # if multi-channel, take the max
