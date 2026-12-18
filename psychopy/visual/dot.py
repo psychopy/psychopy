@@ -429,10 +429,13 @@ class DotStim(BaseVisualStim, ColorMixin, ContainerMixin):
             raise ValueError('DotStim.coherence must be between 0 and 1')
 
         _cohDots = coherence * self.nDots
+        # Round once to an integer count so floating-point arithmetic does not
+        # truncate the signal-dot slice below the intended count.
+        nSignal = int(round(_cohDots))
 
-        self.__dict__['coherence'] = round(_cohDots) /self.nDots
+        self.__dict__['coherence'] = nSignal / self.nDots
         self._signalDots = np.zeros(self.nDots, dtype=bool)
-        self._signalDots[0:int(self.coherence * self.nDots)] = True
+        self._signalDots[0:nSignal] = True
         # for 'direction' method we need to update the direction of the number
         # of signal dots immediately, but for other methods it will be done
         # during updateXY
@@ -486,8 +489,6 @@ class DotStim(BaseVisualStim, ColorMixin, ContainerMixin):
     def _drawLegacyGL(self, win):
         """Legacy draw method for DotStim.
         """
-        self._update_dotsXY()
-
         GL.glPushMatrix()  # push before drawing, pop after
 
         # draw the dots
@@ -637,12 +638,26 @@ class DotStim(BaseVisualStim, ColorMixin, ContainerMixin):
 
     def refreshDots(self):
         """Callable user function to choose a new set of dots."""
-        self.vertices = self._verticesBase = self._dotsXY = self._newDotsXY(self.nDots)
+        self._verticesBase = self._dotsXY = self._newDotsXY(self.nDots)
+        # Normalize vertices by fieldSize to match _update_dotsXY so
+        # verticesPix does not scale coordinates by fieldSize twice.
+        self.vertices = self._verticesBase / self.fieldSize
 
-        # Don't allocate another array if the new number of dots is equal to
-        # the last.
-        if self.nDots != len(self._deadDots):
+        # Resize per-dot state arrays whenever nDots changes so subsequent
+        # updates operate on matching shapes.
+        if (
+            len(self._deadDots) != self.nDots
+            or len(self._dotsLife) != self.nDots
+            or len(self._signalDots) != self.nDots
+            or len(self._dotsDir) != self.nDots
+        ):
             self._deadDots = np.zeros(self.nDots, dtype=bool)
+            self._dotsLife = np.abs(self.dotLife) * np.random.rand(self.nDots)
+            self._dotsSpeed = np.ones(self.nDots, dtype=float) * self.speed
+            setAttribute(self, 'coherence', self.coherence, log=False)
+            if len(self._dotsDir) != self.nDots:
+                self._dotsDir = np.random.rand(self.nDots) * _2pi
+                self._dotsDir[self._signalDots] = self.dir * _piOver180
 
     def _update_dotsXY(self):
         """The user shouldn't call this - its gets done within draw().
