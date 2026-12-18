@@ -46,6 +46,8 @@ class ParsedTextDocument:
     def getDisplayedText(self):
         lli = min(self._max_visible_rows, self.getChildCount()) - 1
         lline = self.getParsedLine(lli)
+        if lline is None:
+            return ""
         return self._text[:lline._index_range[1]]
 
     def addChild(self, c):
@@ -124,6 +126,9 @@ class ParsedTextDocument:
             update_lines = deque(self._children[:])
         para_split_text = self._text[from_text_index:to_text_index].splitlines(True)
         if len(para_split_text) == 0:
+            # Clear stale parsed lines and reset index when all text is removed.
+            self._children.clear()
+            self._text_parsed_to_index = 0
             return
 
         current_index = 0
@@ -165,6 +170,9 @@ class ParsedTextDocument:
         return current_index
 
     def clearCachedLineDisplayLists(self, from_char_index, to_char_index):
+        if not self._text:
+            return
+
         if from_char_index < 0:
             from_char_index = 0
         elif from_char_index >= len(self._text):
@@ -177,6 +185,9 @@ class ParsedTextDocument:
 
         start_line = self.getLineIndex(from_char_index)
         to_line = self.getLineIndex(to_char_index)
+        # Skip clearing when either endpoint has no matching parsed line.
+        if start_line is None or to_line is None:
+            return
 
         for l in range(start_line, to_line + 1):
             self._children[l]._gl_display_list[0] = 0
@@ -186,7 +197,8 @@ class ParsedTextDocument:
         return c, c._length, c._gl_display_list, c._ords
 
     def getParsedLine(self, i):
-        if i < len(self._children):
+        # Reject negative indices so empty documents return None cleanly.
+        if 0 <= i < len(self._children):
             return self._children[i]
         return None
 
@@ -266,9 +278,10 @@ class ParsedTextLine:
         ok_charcodes = ParsedTextLine.charcodes_with_glyphs
 
         if ParsedTextLine.replacement_charcode is None:
+            # ok_charcodes holds integer Unicode code points.
             replacement_charcodes = [ord(cc)
                                      for cc in [u'?', u' ', u'_', u'-', u'0', u'=']
-                                     if cc in ok_charcodes]
+                                     if ord(cc) in ok_charcodes]
             if not replacement_charcodes:
                 ParsedTextLine.replacement_charcode = ok_charcodes[0]
             else:
