@@ -338,6 +338,71 @@ class BaseCameraDeviceBackend(DeviceBackend):
 
         return f"{module}:{name}"
 
+    @staticmethod
+    def _isDeviceDefault(val):
+        """
+        Check whether a stored frame rate or resolution means "use the device
+        default".
+
+        Device Manager can store the default option as `None`, as an empty or
+        `"None"` string, or as an empty list or a list of `None`, depending on
+        how it was saved.
+
+        Parameters
+        ----------
+        val : Any
+            Value of the `frameRate` or `frameSize` param.
+
+        Returns
+        -------
+        bool
+            True if the value means the device default should be used.
+        """
+        if val is None:
+            return True
+        if isinstance(val, str):
+            return val.strip() in ("", "None")
+        if isinstance(val, (list, tuple)):
+            return all(item is None or item == "" for item in val)
+
+        return False
+
+    def getFrameRateCode(self):
+        """
+        Get the code for the `frameRate` argument of the device.
+
+        Frame rates are written as floats rather than through the param's
+        `valType`, as cameras report fractional rates (e.g. `30.00003` on
+        macOS) which must reach the device unrounded to match one of its modes.
+
+        Returns
+        -------
+        str
+            Python code for the frame rate, `"None"` for the device default.
+        """
+        param = self.params['frameRate']
+        if self._isDeviceDefault(param.val):
+            return "None"
+        try:
+            return repr(float(param.val))
+        except (TypeError, ValueError):
+            return str(param)
+
+    def getFrameSizeCode(self):
+        """
+        Get the code for the `frameSize` argument of the device.
+
+        Returns
+        -------
+        str
+            Python code for the frame size, `"None"` for the device default.
+        """
+        param = self.params['frameSize']
+        if self._isDeviceDefault(param.val):
+            return "None"
+
+        return str(param)
+
     def writeDeviceCode(self, buff):
         # write base setup
         self.writeBaseDeviceCode(buff, close=False)
@@ -347,8 +412,11 @@ class BaseCameraDeviceBackend(DeviceBackend):
             "    frameSize=%(frameSize)s\n"
             ")"
         )
-        buff.writeIndentedLines(code % self.params)
-    
+        buff.writeIndentedLines(code % {
+            'frameRate': self.getFrameRateCode(),
+            'frameSize': self.getFrameSizeCode(),
+        })
+
     def getParams(self):
         order = [
             'frameSize',
