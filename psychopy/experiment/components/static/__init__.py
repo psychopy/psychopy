@@ -138,10 +138,14 @@ class StaticComponent(BaseComponent):
                 fieldName = update['fieldName']
                 # routine = self.exp.routines[update['routine']]
                 if hasattr(compName, 'params'):
-                    prms = compName.params  # it's already a compon so get params
+                    comp = compName  # it's already a compon so get params
                 else:
                     # it's a name so get compon and then get params
-                    prms = self.exp.getComponentFromName(str(compName)).params
+                    comp = self.exp.getComponentFromName(str(compName))
+                # component may be disabled or otherwise not present - skip it if so
+                if comp is None:
+                    continue
+                prms = comp.params
                 if prms[fieldName].valType == "file":
                     # Check resource manager status
                     code = (
@@ -255,7 +259,7 @@ class StaticComponent(BaseComponent):
                     comp = self.exp.getComponentFromName(str(compName))
                 # component may be disabled or otherwise not present - skip it if so
                 if comp is None:
-                    return
+                    continue
                 # get params
                 prms = comp.params  # it's already a compon so get params
                 # If in JS, prepare resources
@@ -280,14 +284,14 @@ class StaticComponent(BaseComponent):
                 code = "# Component updates done\n"
             buff.writeIndentedLines(code)
 
+        # Write custom code
+        if self.params['code']:
+            # Comment to mark start of custom code
+            if target == "PsychoJS":
+                code = "// Adding custom code for %(name)s\n"
+            else:
+                code = "# Adding custom code for %(name)s\n"
+            buff.writeIndentedLines(code % self.params)
             # Write custom code
-            if self.params['code']:
-                # Comment to mark start of custom code
-                if target == "PsychoJS":
-                    code = "// Adding custom code for %(name)s\n"
-                else:
-                    code = "# Adding custom code for %(name)s\n"
-                buff.writeIndentedLines(code % self.params)
-                # Write custom code
-                code = "%(code)s\n"
-                buff.writeIndentedLines(code % self.params)
+            code = "%(code)s\n"
+            buff.writeIndentedLines(code % self.params)
