@@ -124,6 +124,32 @@ def pointInPolygon(x, y, poly):
     return inside
 
 
+def _interpolateLineSegment(vertices):
+    """Sample a 2-vertex line segment at ~1-pixel intervals along both axes."""
+    dx = float(vertices[1, 0]) - float(vertices[0, 0])
+    dy = float(vertices[1, 1]) - float(vertices[0, 1])
+    # Always sample at least the two endpoints, even for zero-length segments.
+    n = max(int(np.ceil(np.hypot(dx, dy))), 1) + 1
+    x = np.linspace(vertices[0, 0], vertices[1, 0], n)
+    y = np.linspace(vertices[0, 1], vertices[1, 1], n)
+    return np.column_stack((x, y))
+
+
+def _extractPolygonVertices(poly):
+    """Return vertex coordinates, interpolating 2-vertex line segments."""
+    try:  # do this using try:...except rather than hasattr() for speed
+        verts = poly.verticesPix
+    except AttributeError:
+        verts = poly
+    if getattr(verts, 'shape', None) == (2, 2):  # Line
+        return _interpolateLineSegment(verts)
+    if not isinstance(verts, np.ndarray) and len(verts) == 2:
+        arr = np.asarray(verts)
+        if arr.shape == (2, 2):
+            return _interpolateLineSegment(arr)
+    return verts
+
+
 def polygonsOverlap(poly1, poly2):
     """Determine if two polygons intersect; can fail for very pointy polygons.
 
@@ -143,31 +169,8 @@ def polygonsOverlap(poly1, poly2):
     the endpoints get interpolated before testing for overlap.
 
     """
-    try:  # do this using try:...except rather than hasattr() for speed
-        if poly1.verticesPix.shape == (2, 2):  # Line
-            # Interpolate pixels.
-            x = np.arange(poly1.verticesPix[0, 0],
-                          poly1.verticesPix[1, 0] + 1)
-            y = np.arange(poly1.verticesPix[0, 1],
-                          poly1.verticesPix[1, 1] + 1)
-            poly1_vert_pix = np.column_stack((x,y))
-        else:
-            poly1_vert_pix = poly1.verticesPix
-    except AttributeError:
-        poly1_vert_pix = poly1
-
-    try:  # do this using try:...except rather than hasattr() for speed
-        if poly2.verticesPix.shape == (2, 2):  # Line
-            # Interpolate pixels.
-            x = np.arange(poly2.verticesPix[0, 0],
-                          poly2.verticesPix[1, 0] + 1)
-            y = np.arange(poly2.verticesPix[0, 1],
-                          poly2.verticesPix[1, 1] + 1)
-            poly2_vert_pix = np.column_stack((x,y))
-        else:
-            poly2_vert_pix = poly2.verticesPix
-    except AttributeError:
-        poly2_vert_pix = poly2
+    poly1_vert_pix = _extractPolygonVertices(poly1)
+    poly2_vert_pix = _extractPolygonVertices(poly2)
 
     # faster if have matplotlib tools:
     if haveMatplotlib:
