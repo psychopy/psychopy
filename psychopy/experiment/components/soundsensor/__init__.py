@@ -208,9 +208,9 @@ class SoundSensorComponent(BaseDeviceComponent):
                 "        %(name)s.corr = 0\n"
                     )
             elif self.params['store'] == "first":
-                # if storing first, replace but only if empty
+                # if storing first, replace only before any timestamp (including 0.0) is recorded
                 code += (
-                "    if not %(name)s.buttons:\n"
+                "    if %(name)s.times in (None, []):\n"
                 "        %(name)s.times = _thisResp.t\n"
                 )
                 # include code to get correct
@@ -229,7 +229,7 @@ class SoundSensorComponent(BaseDeviceComponent):
             if self.params['forceEndRoutine']:
                 code = (
                     "# end Routine if %(name)s got response\n"
-                    "if %(name)s.times:\n"
+                    "if %(name)s.times not in (None, []):\n"
                     "    continueRoutine = False\n"
                 )
                 buff.writeIndentedLines(code % params)
