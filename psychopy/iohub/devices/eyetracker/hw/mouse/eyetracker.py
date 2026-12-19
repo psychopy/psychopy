@@ -72,8 +72,8 @@ class EyeTracker(EyeTrackerDevice):
     _last_mouse_event_time = 0
     _ISI = 0.01  # Later set by runtime_settings.sampling_rate
     _saccade_threshold = 0.5 # Later set by runtime_settings.sampling_rate
-    _move_eye_buttons = [False, False, False]
-    _blink_eye_buttons = [False, False, False]
+    _move_eye_buttons = (False, False, False)
+    _blink_eye_buttons = (False, False, False)
     _last_event_start = 0.0
     _last_start_event_pos = None
     _sacc_end_time = 0.0
@@ -90,22 +90,36 @@ class EyeTracker(EyeTrackerDevice):
         EyeTracker._saccade_threshold = config.get('controls').get('saccade_threshold')
 
         mb_list = config.get('controls').get('move')
-        if isinstance(mb_list, str):
+        if mb_list is None:
+            mb_list = ()
+        elif isinstance(mb_list, str):
             mb_list = (mb_list,)
         if "CONTINUOUS" in mb_list:
             # CONTINUOUS == no buttons required to move == []
             mb_list = []
 
         bb_list = config.get('controls').get('blink')
-        if isinstance(bb_list, str):
+        if bb_list is None:
+            bb_list = ()
+        elif isinstance(bb_list, str):
             bb_list = (bb_list,)
 
+        # Build fresh button masks for each instance instead of mutating
+        # class-level state that gets stored as immutable tuples.
+        move_eye_buttons = [False, False, False]
         for mb in mb_list:
-            self._move_eye_buttons[self._button_ix.get(mb)] = True
-        for mb in bb_list:
-            self._blink_eye_buttons[self._button_ix.get(mb)] = True
-        EyeTracker._move_eye_buttons = tuple(self._move_eye_buttons)
-        EyeTracker._blink_eye_buttons = tuple(self._blink_eye_buttons)
+            ix = self._button_ix.get(mb)
+            if ix is not None:
+                move_eye_buttons[ix] = True
+
+        blink_eye_buttons = [False, False, False]
+        for bb in bb_list:
+            ix = self._button_ix.get(bb)
+            if ix is not None:
+                blink_eye_buttons[ix] = True
+
+        EyeTracker._move_eye_buttons = tuple(move_eye_buttons)
+        EyeTracker._blink_eye_buttons = tuple(blink_eye_buttons)
 
         # Used to hold the last valid gaze position processed by ioHub.
         # If the last mouse tracker in a blink state, then this is set to None
