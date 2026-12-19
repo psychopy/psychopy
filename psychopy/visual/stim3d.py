@@ -1965,7 +1965,8 @@ class ObjMeshStim(BaseRigidBodyStim):
             override `useMaterial` if it is `None`. The value of `materials`
             after initialization will be a dictionary where keys are material
             names and values are materials. Any textures associated with the
-            model will be loaded as per the material requirements.
+            model will be loaded as per the material requirements. If the OBJ
+            file does not name an MTL file, `useMaterial` is used instead.
 
         """
         super(ObjMeshStim, self).__init__(
@@ -1982,8 +1983,8 @@ class ObjMeshStim(BaseRigidBodyStim):
         # load the OBJ file
         objModel = gt.loadObjFile(objFile)
 
-        # load materials from file if requested
-        if loadMtllib and self.material is None:
+        # load materials from file if requested and the OBJ file names one
+        if loadMtllib and objModel.mtlFile is not None:
             self.material = self._loadMtlLib(objModel.mtlFile)
         else:
             self.material = useMaterial
