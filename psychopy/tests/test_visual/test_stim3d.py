@@ -363,6 +363,33 @@ class TestStim3D:
         r, g, b = self._centerPixel(frame)
         assert r > g and r > b
 
+    def test_obj_without_mtllib_or_texcoords(self, tmp_path):
+        # OBJ files need not name a material library, use any materials or have
+        # texture coordinates, eg. only `f v//vn` faces and no `usemtl`
+        vertices, _, normals, faces = gt.createBox(1.0)
+        lines = ['v {} {} {}'.format(*v) for v in vertices]
+        lines += ['vn {} {} {}'.format(*n) for n in normals]
+        lines += ['f ' + ' '.join('{0}//{0}'.format(i + 1) for i in tri)
+                  for tri in faces]
+        objFile = tmp_path / 'cube.obj'
+        objFile.write_text('\n'.join(lines) + '\n')
+
+        objModel = gt.loadObjFile(str(objFile))
+        assert objModel.mtlFile is None
+        assert list(objModel.faces) == [None]
+        # missing texture coordinates are filled in for every vertex
+        nVertices = len(objModel.vertexPos)
+        assert objModel.texCoords.shape == (nVertices, 2)
+        assert objModel.normals.shape == (nVertices, 3)
+
+        stim = ObjMeshStim(
+            self.win, str(objFile), pos=(0, 0, -3), color=(1, -1, -1))
+        assert stim.material is None
+        frame = self._render(stim)
+        self._assertDrawn(frame)
+        r, g, b = self._centerPixel(frame)
+        assert r > g and r > b
+
     @pytest.mark.parametrize('material', ['mtllib', 'single', None])
     def test_draw_unbinds_vao(self, tmp_path, material):
         # VAOs drawn one after another are only unbound after the last one,
