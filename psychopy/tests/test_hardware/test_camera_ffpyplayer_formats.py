@@ -1,10 +1,10 @@
-"""Tests for the capture format FFPyPlayerCameraDevice picks on Windows.
+"""Tests for the formats FFPyPlayerCameraDevice opens cameras in and reports.
 
 A DirectShow mode is in either a pixel format (raw video) or a codec (e.g.
-MJPEG), and FFmpeg refuses to open a camera given a pixel format alongside a
-codec other than raw video. So the device should open the camera in the format
-of the mode matching the requested frame size and rate, giving FFmpeg only one
-of the two.
+MJPEG). Only the pixel format can be asked of DirectShow through FFPyPlayer:
+its `vcodec` option forces the decoder instead, which can't decode a stream
+DirectShow gave in another format. So a raw mode should be asked for by its
+pixel format, and a compressed one left to DirectShow and FFmpeg.
 
 Windows and the camera are stood in for, so these run on any platform.
 """
@@ -103,16 +103,18 @@ def test_windows_format_from_mode(makeDevice, kwargs, pixelFormat, codecFormat):
 
 
 @pytest.mark.parametrize("kwargs, expected", [
-    (dict(frameSize=[640, 480], frameRate=30), {'vcodec': 'mjpeg'}),
+    # a compressed mode can't be asked for, and the decoder isn't forced
+    (dict(frameSize=[640, 480], frameRate=30), {}),
+    (dict(frameSize=[1280, 720], frameRate=10, codecFormat='mjpeg'), {}),
     (dict(frameSize=[1280, 720], frameRate=10), {'pixel_format': 'nv12'}),
     (dict(frameSize=[320, 240], frameRate=30), {'pixel_format': 'yuyv422'}),
     (dict(frameSize=[640, 480], frameRate=30, pixelFormat='yuyv422'),
      {'pixel_format': 'yuyv422'}),
 ])
-def test_windows_open_gives_codec_or_pixel_format(
+def test_windows_open_asks_for_pixel_format_only(
         monkeypatch, makeDevice, kwargs, expected):
     """
-    FFmpeg should get the codec or the pixel format, never both.
+    FFmpeg should get the pixel format of a raw mode, and never `vcodec`.
     """
     device = makeDevice(**kwargs)
     ffOpts = _openOptions(monkeypatch, device)
@@ -120,3 +122,63 @@ def test_windows_open_gives_codec_or_pixel_format(
     assert {
         key: ffOpts[key] for key in ('vcodec', 'pixel_format') if key in ffOpts
     } == expected
+
+
+def _deviceWith(pixelFormat, isOpen, metadata=None):
+    """A device with just what `pixelFormat` reads, so no camera opens."""
+    device = object.__new__(FFPyPlayerCameraDevice)
+    device._pixelFormat = pixelFormat
+    device._capture = object() if isOpen else None
+    if metadata is not None:
+        device._metadata = metadata
+
+    return device
+
+
+@pytest.mark.parametrize("pixelFormat, isOpen, metadata, expected", [
+    # open: the format FFmpeg reports the stream in (bytes, as FFPyPlayer gives
+    # it), not the AVFoundation FourCC asked for
+    ('yuvs', True, {'src_pix_fmt': b'yuyv422'}, 'yuyv422'),
+    ('', True, {'src_pix_fmt': 'yuvj422p'}, 'yuvj422p'),
+    # open, but FFmpeg didn't say: the format asked for
+    ('yuyv422', True, {'src_vid_size': (640, 480)}, 'yuyv422'),
+    ('yuyv422', True, {'src_pix_fmt': b''}, 'yuyv422'),
+    # closed, so the metadata left from when it was open is out of date
+    ('yuvs', False, {'src_pix_fmt': b'yuyv422'}, 'yuvs'),
+    # never opened
+    ('yuvs', False, None, 'yuvs'),
+    # no format known either way
+    (None, False, None, ''),
+    ('Null', False, None, ''),
+    ('', True, {'src_pix_fmt': None}, ''),
+])
+def test_pixel_format_property(pixelFormat, isOpen, metadata, expected):
+    device = _deviceWith(pixelFormat, isOpen, metadata)
+    assert device.pixelFormat == expected
+
+
+@pytest.mark.parametrize("kwargs, expected", [
+    # asked for a raw mode's pixel format, so DirectShow gives raw video
+    (dict(frameSize=[1280, 720], frameRate=10), 'rawvideo'),
+    (dict(frameSize=[320, 240], frameRate=30), 'rawvideo'),
+    (dict(frameSize=[640, 480], frameRate=30, pixelFormat='yuyv422'),
+     'rawvideo'),
+    # a compressed mode is left to DirectShow, so the codec isn't known
+    (dict(frameSize=[640, 480], frameRate=30), ''),
+    (dict(frameSize=[1280, 720], frameRate=10, codecFormat='mjpeg'), ''),
+])
+def test_windows_codec_format_property(makeDevice, kwargs, expected):
+    device = makeDevice(**kwargs)
+    assert device.codecFormat == expected
+
+
+@pytest.mark.parametrize("system, expected", [
+    # FFmpeg reads AVFoundation cameras as raw video
+    ("Darwin", 'rawvideo'),
+    # the driver picks the format, which FFPyPlayer doesn't report
+    ("Linux", ''),
+])
+def test_codec_format_property(monkeypatch, makeDevice, system, expected):
+    monkeypatch.setattr(platform, "system", lambda: system)
+    device = makeDevice(frameSize=[640, 480], frameRate=30)
+    assert device.codecFormat == expected

@@ -2369,8 +2369,8 @@ class FFPyPlayerCameraDevice(BaseCameraDevice, isBackend=True):
             self._captureAPI = CAMERA_API_DIRECTSHOW
             # Use the format asked for, otherwise the one the mode is in. A
             # DirectShow mode is in either a pixel format (raw video) or a codec
-            # (e.g. 'mjpeg'), and only one of them can be given when opening
-            # the camera (see `open()`), so they're kept together as a pair.
+            # (e.g. 'mjpeg'), so they're kept together as a pair. Only the pixel
+            # format can be asked for when opening the camera, see `open()`.
             if pixelFormat is not None or codecFormat is not None:
                 self._pixelFormat = pixelFormat
                 self._codecFormat = codecFormat
@@ -2457,10 +2457,55 @@ class FFPyPlayerCameraDevice(BaseCameraDevice, isBackend=True):
 
         return 1.0 / self._frameRate if self._frameRate > 0 else -1.0
 
+    @property
+    def pixelFormat(self):
+        """Pixel format the camera is streaming in (`str`).
+
+        While the stream is open, this is the format FFmpeg reports the stream
+        is in, e.g. `'yuyv422'`. Otherwise it's the format which will be asked
+        for when the stream opens, or `''` if none will be.
+
+        """
+        # the format FFmpeg is reading the stream in, once it's open
+        if self.isOpen:
+            metadata = getattr(self, '_metadata', None) or {}
+            streamFormat = metadata.get('src_pix_fmt', None)
+            if isinstance(streamFormat, bytes):
+                streamFormat = streamFormat.decode('utf-8', errors='replace')
+            if not _isNullFormat(streamFormat):
+                return str(streamFormat)
+
+        # otherwise the format we'll ask for
+        if _isNullFormat(self._pixelFormat):
+            return ''
+
+        return str(self._pixelFormat)
+
+    @property
+    def codecFormat(self):
+        """Codec the camera is streaming with (`str`), e.g. `'rawvideo'`.
+
+        FFPyPlayer doesn't report the codec of the stream, so this comes from
+        how the stream is opened, where that settles it. FFmpeg reads
+        AVFoundation cameras as raw video, and DirectShow cameras as raw video
+        when they're asked for a pixel format. Otherwise, for a compressed mode
+        over DirectShow or any camera over Video4Linux2, the camera or its
+        driver picks the format, and this is `''`.
+
+        """
+        captureAPI = getattr(self, '_captureAPI', None)
+        if captureAPI == CAMERA_API_AVFOUNDATION:
+            return 'rawvideo'
+        if captureAPI == CAMERA_API_DIRECTSHOW and \
+                not _isNullFormat(self._pixelFormat):
+            return 'rawvideo'
+
+        return ''
+
     def _getFrames(self):
         """Get the most recent frames from the camera stream.
 
-        This is called by the `poll()` method to read frames from the camera 
+        This is called by the `poll()` method to read frames from the camera
         stream. It reads all available frames until there are no more and 
         dispatches them to bound clients via the `_onNewFrames()` method.
         
@@ -2651,11 +2696,14 @@ class FFPyPlayerCameraDevice(BaseCameraDevice, isBackend=True):
             ff_opts['f'] = 'dshow'
             _camera = 'video={}'.format(self.info['name'])
             _frameRate = self._frameRate
-            # DirectShow refuses a pixel format alongside a codec other than
-            # raw video, so give the codec if there is one, else the format
-            if not _isNullFormat(self._codecFormat):
-                ff_opts['vcodec'] = self._codecFormat
-            elif not _isNullFormat(self._pixelFormat):
+            # Only the pixel format can be asked of DirectShow through
+            # FFPyPlayer: its `vcodec` option forces the decoder rather than
+            # choosing the camera's format, so would fail to decode a stream
+            # DirectShow gave in any other format. A raw mode is asked for by
+            # its pixel format, and for a compressed one (e.g. MJPEG) DirectShow
+            # picks the format at the size and rate, with FFmpeg picking the
+            # decoder to go with it.
+            if not _isNullFormat(self._pixelFormat):
                 ff_opts['pixel_format'] = self._pixelFormat
         elif self._captureAPI == CAMERA_API_AVFOUNDATION:  # darwin
             ff_opts['f'] = 'avfoundation'
