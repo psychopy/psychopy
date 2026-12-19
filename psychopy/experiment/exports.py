@@ -16,6 +16,7 @@ The code that writes out a *_lastrun.py experiment file is (in order):
     settings.SettingsComponent.writeEndCode()
 """
 
+import builtins
 import io
 import keyword
 import re
@@ -129,8 +130,9 @@ class NameSpace:
 
     # numpy imports
     numpy = _numpyImports + _numpyRandomImports + ['np']
-    # core python keywords
-    keywords = keyword.kwlist + dir(__builtins__) + ['self']
+    # core python keywords and builtins (use the `builtins` module rather than
+    # `__builtins__`, which is a dict in imported modules and would yield dict methods)
+    keywords = keyword.kwlist + dir(builtins) + ['self']
     # builder stuff
     builder = [
         'KeyResponse', 'keyboard', 'buttons', 'continueRoutine', 'expInfo', 'expName', 'thisExp', 
@@ -359,7 +361,9 @@ class NameSpace:
             except Exception:
                 pass
         nameStem = name + '_'
-        while self.exists(name):  # brute-force a unique name
+        # Also enter the loop if stripping a numeric suffix left an empty stem
+        # (e.g. '_1' -> basename ''), which is not a valid identifier.
+        while not name or self.exists(name):  # brute-force a unique name
             name = nameStem + str(i)
             i += 1
         return name
