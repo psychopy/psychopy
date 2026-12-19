@@ -72,8 +72,8 @@ class TargetStim(MinimalStim, ColorMixin, WindowMixin):
 
     @pos.setter
     def pos(self, value):
-        # Do base pos setting
-        WindowMixin.size.fset(self, value)
+        # Update base WindowMixin position (self._pos) before moving both shapes.
+        WindowMixin.pos.fset(self, value)
 
         self.outer.pos = value
         self.inner.pos = value
@@ -259,20 +259,34 @@ def targetFromDict(win, spec,
                    pos=(0, 0), units='height',
                    colorSpace="rgb",
                    autoLog=None, autoDraw=False):
-    # Make sure spec has all the required keys, even if it just fills them with None
-    required = [
-        'outer_diameter', 'outer_stroke_width', 'outer_fill_color', 'outer_line_color',
-        'inner_diameter', 'inner_stroke_width', 'inner_fill_color', 'inner_line_color'
-    ]
-    for key in required:
-        if key not in spec:
-            spec[key] = None
-    # Make a target stim from spec
-    TargetStim(win, name=name, style=style,
-               radius=spec['outer_diameter']/2, lineWidth=spec['outer_stroke_width'],
-               fillColor=spec['outer_fill_color'], borderColor=spec['outer_line_color'],
-               innerRadius=spec['inner_diameter']/2, innerLineWidth=spec['inner_stroke_width'],
-               innerFillColor=spec['inner_fill_color'], innerBorderColor=spec['inner_line_color'],
-               pos=pos, units=units,
-               colorSpace=colorSpace,
-               autoLog=autoLog, autoDraw=autoDraw)
+    # Read optional fields without mutating the caller's spec dict.
+    # Omit missing or None numeric values so TargetStim's own defaults apply.
+    kwargs = dict(
+        name=name,
+        style=style,
+        pos=pos,
+        units=units,
+        colorSpace=colorSpace,
+        autoLog=autoLog,
+        autoDraw=autoDraw,
+    )
+    outerDiameter = spec.get('outer_diameter')
+    if outerDiameter is not None:
+        kwargs['radius'] = outerDiameter / 2
+    innerDiameter = spec.get('inner_diameter')
+    if innerDiameter is not None:
+        kwargs['innerRadius'] = innerDiameter / 2
+    outerStrokeWidth = spec.get('outer_stroke_width')
+    if outerStrokeWidth is not None:
+        kwargs['lineWidth'] = outerStrokeWidth
+    if 'outer_fill_color' in spec:
+        kwargs['fillColor'] = spec['outer_fill_color']
+    if 'outer_line_color' in spec:
+        kwargs['borderColor'] = spec['outer_line_color']
+    if 'inner_stroke_width' in spec:
+        kwargs['innerLineWidth'] = spec['inner_stroke_width']
+    if 'inner_fill_color' in spec:
+        kwargs['innerFillColor'] = spec['inner_fill_color']
+    if 'inner_line_color' in spec:
+        kwargs['innerBorderColor'] = spec['inner_line_color']
+    return TargetStim(win, **kwargs)
