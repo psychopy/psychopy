@@ -742,6 +742,138 @@ def test_recordingWithWASAPITimestamps(tmp_path, soundDeviceDevice):
         DeviceManager.devices.pop(DEVICE_NAME, None)
 
 
+def test_countMovesOnByTheStepMeasured(soundDeviceDevice):
+    """Core Audio drops however much was captured while the callback was held
+    up, not whole blocks, and timestamps blocks to within 0.01 ms. A step
+    that close to a whole number of blocks was rounded to it all the same,
+    which put the count up to half a block out (2 ms, with 4 ms blocks)."""
+    device = soundDeviceDevice
+    nOff = device._blockTimeMaxErrorBlocks
+    _giveTimedBlocks(device, DEVICE_NOW + np.arange(10) * BLOCK_SECS)
+    # a block and 1.5 ms lost
+    tAfter = DEVICE_NOW + 11 * BLOCK_SECS + 0.0015 + np.arange(nOff + 5) * BLOCK_SECS
+
+    tBlocks = _giveTimedBlocks(device, tAfter)
+
+    np.testing.assert_allclose(tBlocks[nOff - 1:], tAfter[nOff - 1:], rtol=0, atol=1e-6)
+
+
+# --- Samples going missing from a recording ---
+#
+# The count moved on when samples went missing, so blocks after the loss were
+# timed right, but the recording went without the samples: it came out short
+# by as much, and everything after the loss early, as against when it was
+# captured (27.6 ms short, two losses in a 10 s camera recording, measured).
+# The blocks which showed the loss went to the recording timed by the old
+# count too, so were in the wrong place, which a stop among them would take.
+
+def _streamBlocks(device, tBlocks, lateBy=None):
+    """Give a device blocks captured at `tBlocks`, timestamped as a host API
+    which timestamps them properly would, unless `lateBy` (s) is given for a
+    block: then its callback was held up by that much, and it's timestamped
+    only by when that was, as WASAPI does."""
+    for i, tBlock in enumerate(tBlocks):
+        tArrived = tBlock + BLOCK_SECS + INPUT_LATENCY
+        if lateBy is not None and lateBy[i]:
+            timeInfo = _timeInfo(tArrived + lateBy[i], 0.0)
+        else:
+            timeInfo = _timeInfo(tArrived, tBlock)
+        device._callback(_blockSamples(tBlock), BLOCK, timeInfo, None)
+
+
+def _recordingOf(cam):
+    """Get the samples in a client's recording as times (ms), with `None`
+    for silence (so a sample captured at DEVICE_NOW reads as silence too)."""
+    samples = np.concatenate(cam._recordingBuffer)[:, 0]
+    times = (np.round(samples * TIME_SCALE) + TIME_OFFSET).astype(int)
+
+    return [None if value == 0 else int(t) for value, t in zip(samples, times)]
+
+
+def _withSilence(*parts):
+    """Times (ms) a recording should hold: `(start, stop)` for samples
+    captured from `start` to `stop` ms, and an `int` for that much silence."""
+    times = []
+    for part in parts:
+        times += [None] * part if isinstance(part, int) else _msRange(*part)
+
+    return times
+
+
+def test_missingSamplesFilledWithSilence():
+    device, _ = _makeStreamingDevice("sounddevice")
+    cam = _makeCameraClient(device, DEVICE_NOW + 0.050, DEVICE_NOW + 1.250)
+    # samples from 500 to 537 ms lost
+    tBlocks = np.concatenate([
+        DEVICE_NOW + np.arange(5) * BLOCK_SECS,
+        DEVICE_NOW + 0.537 + np.arange(8) * BLOCK_SECS])
+
+    _streamBlocks(device, tBlocks)
+
+    assert _recordingOf(cam) == _withSilence((50, 500), 37, (537, 1250))
+
+
+def test_stopAmongBlocksShowingMissingSamples():
+    """The blocks which showed samples going missing go to the recording
+    where they were captured, so a stop among them cuts it in the right
+    place."""
+    device, _ = _makeStreamingDevice("sounddevice")
+    cam = _makeCameraClient(device, DEVICE_NOW + 0.050, DEVICE_NOW + 0.600)
+    tBlocks = np.concatenate([
+        DEVICE_NOW + np.arange(5) * BLOCK_SECS,
+        DEVICE_NOW + 0.537 + np.arange(8) * BLOCK_SECS])
+
+    _streamBlocks(device, tBlocks)
+
+    assert _recordingOf(cam) == _withSilence((50, 500), 37, (537, 600))
+
+
+def test_heldUpCallbackNotTakenForMissingSamples():
+    """A block held back as it might show samples going missing, but whose
+    callback was only held up, goes to the recording as it was."""
+    device, _ = _makeStreamingDevice("sounddevice")
+    cam = _makeCameraClient(device, DEVICE_NOW + 0.050, DEVICE_NOW + 0.950)
+    tBlocks = DEVICE_NOW + np.arange(10) * BLOCK_SECS
+    lateBy = np.zeros(len(tBlocks))
+    lateBy[5] = 0.030
+
+    _streamBlocks(device, tBlocks, lateBy)
+
+    assert _recordingOf(cam) == _withSilence((50, 950))
+    assert not device._heldBlocks
+
+
+def test_heldBackBlocksWaitedFor():
+    """A block held back hasn't reached the clients, which those waiting for
+    the end of a recording wait on."""
+    device, _ = _makeStreamingDevice("sounddevice")
+    _makeCameraClient(device, DEVICE_NOW, None)
+    tBlocks = DEVICE_NOW + np.arange(6) * BLOCK_SECS
+    lateBy = np.zeros(len(tBlocks))
+    lateBy[5] = 0.030
+
+    _streamBlocks(device, tBlocks, lateBy)
+
+    assert len(device._heldBlocks) == 1
+    assert device._absLastBlockEndTime == pytest.approx(DEVICE_NOW + 5 * BLOCK_SECS)
+
+
+def test_heldBackBlocksPassedOnWhenCountStartsAgain():
+    """Blocks held back when the count starts again (a new stream) go to the
+    clients as they were timed, rather than being lost."""
+    device, _ = _makeStreamingDevice("sounddevice")
+    cam = _makeCameraClient(device, DEVICE_NOW + 0.050, None)
+    tBlocks = DEVICE_NOW + np.arange(6) * BLOCK_SECS
+    lateBy = np.zeros(len(tBlocks))
+    lateBy[5] = 0.030
+    _streamBlocks(device, tBlocks, lateBy)
+
+    device._resetBlockClock()
+
+    assert _recordingOf(cam) == _withSilence((50, 600))
+    assert not device._heldBlocks
+
+
 # --- Stopping a Microphone ---
 #
 # `Microphone.stop()` used to unbind from the device straight away, so the end
@@ -1899,8 +2031,12 @@ def _openSoundDeviceDevice(monkeypatch, hostAPIName="Windows WASAPI", probeFails
     return device, streams
 
 
-def test_soundDeviceStreamLatencyDefaultWASAPI(monkeypatch):
-    device, streams = _openSoundDeviceDevice(monkeypatch)
+@pytest.mark.parametrize("hostAPIName", ["Windows WASAPI", "Core Audio"])
+def test_soundDeviceStreamLatencyDefaultWithRoom(monkeypatch, hostAPIName):
+    """WASAPI and Core Audio drop samples when the callback is held up for
+    longer than 'low' leaves room for (Core Audio: 7 ms, about 10 times a
+    minute while a camera recorded), so get 0.05 s."""
+    device, streams = _openSoundDeviceDevice(monkeypatch, hostAPIName=hostAPIName)
     probe, stream = streams
 
     assert stream.settings['latency'] == 0.05 and stream.active
@@ -1912,7 +2048,7 @@ def test_soundDeviceStreamLatencyDefaultWASAPI(monkeypatch):
 
 
 @pytest.mark.parametrize("hostAPIName", [
-    "MME", "Windows DirectSound", "Windows WDM-KS", "Core Audio", "ALSA",
+    "MME", "Windows DirectSound", "Windows WDM-KS", "ALSA",
 ])
 def test_soundDeviceStreamLatencyDefaultElsewhere(monkeypatch, hostAPIName):
     """With other host APIs a number gets a smaller buffer than 'low' (MME,

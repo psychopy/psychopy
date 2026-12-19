@@ -43,14 +43,22 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         dropping samples. With WASAPI, 'low' (a 22 ms buffer, measured) dropped
         8-20 ms of audio every few minutes, without reporting it, while 0.05 s
         (60 ms) dropped none, and samples arrived no later with it: WASAPI
-        hands them over as they come in, however much room there is. So
-        `None`, the default, asks for 0.05 s with WASAPI, and 'low' with
-        every other host API, where a number of seconds means something else
-        (measured on Windows, same microphone): with MME and DirectSound,
-        0.05 s gets a *smaller* buffer than 'low' (7 vs 13 ms, 12.5 vs 30 ms),
-        and with WDM-KS it sets how often the callback is called, so samples
-        arrive up to 50 ms after capture rather than 10 ms. Core Audio, ALSA,
-        JACK and PulseAudio haven't been measured.
+        hands them over as they come in, however much room there is. With
+        Core Audio, 'low' (7 ms, in blocks of 4 ms) dropped the audio
+        captured while the callback was held up, whenever it was by more than
+        that: 7-20 ms of it about 10 times a minute while a camera recorded,
+        and once in 50 s with nothing else running, again without reporting
+        it. Asked for 0.05 s, it hands samples over in blocks of 47 ms
+        instead, the last of each block about as soon after capture as before
+        (3.5 ms, against 2.9), and dropped none with callbacks held up by as
+        much, or by up to 43 ms on purpose. So
+        `None`, the default, asks for 0.05 s with WASAPI and Core Audio, and
+        'low' with every other host API, where a number of seconds means
+        something else (measured on Windows, same microphone): with MME and
+        DirectSound, 0.05 s gets a *smaller* buffer than 'low' (7 vs 13 ms,
+        12.5 vs 30 ms), and with WDM-KS it sets how often the callback is
+        called, so samples arrive up to 50 ms after capture rather than 10 ms.
+        ALSA, JACK and PulseAudio haven't been measured.
 
     """
     # Block times are worked out by counting samples, at the rate and from the
@@ -88,6 +96,10 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
     # ... and callbacks putting it this much (s) further off were held up, so
     # are left out.
     _streamClockMaxError = 0.02
+    # Host APIs which `None` for `streamLatency` asks for 0.05 s with, rather
+    # than 'low' (see `streamLatency` in the class docstring)
+    _hostAPIsNeedingRoom = ('WASAPI', 'Core Audio')
+
     # whether the stream's timestamps are on `_getTime()`'s clock, and if not,
     # how far behind it they are (s); found from its callbacks, see `open()`
     _streamClockSame = False
@@ -229,10 +241,14 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         # of its own names or a number of seconds, and passing the mode number
         # through means asking for one or two *seconds* of input latency.
         self._audioLatencyMode = 2 if exclusive else 1
-        # a number only means "this much room" with WASAPI, so only ask for
-        # one there (see the class docstring for what it does elsewhere)
+        # a number only means "this much room" with some host APIs, so only
+        # ask for one with those (see the class docstring for what it does
+        # elsewhere)
         if streamLatency is None:
-            streamLatency = 0.05 if 'WASAPI' in str(self._device.hostAPIName) else 'low'
+            hostAPIName = str(self._device.hostAPIName)
+            needsRoom = any(
+                name in hostAPIName for name in self._hostAPIsNeedingRoom)
+            streamLatency = 0.05 if needsRoom else 'low'
         self._streamLatency = streamLatency
         logging.debug(
             'Set audio latency mode to {}, requesting {!r} stream '
@@ -315,6 +331,15 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
     def _resetBlockClock(self):
         """Start counting samples again from the next block, see
         `_getBlockStartTime`."""
+        # blocks held back by the last count go to the clients as it had them
+        heldBlocks = getattr(self, '_heldBlocks', None)
+        if heldBlocks:
+            for samples, _, tBlock in heldBlocks:
+                self._deliverBlock(samples, tBlock)
+        # blocks held back from the clients until it's known whether samples
+        # went missing before them, see `_passOnBlock`
+        self._heldBlocks = []
+        self._countStep = 0.0  # how far the count was last moved on (s)
         self._tFirstCountedSample = None  # capture time of the first sample counted
         self._nCountedSamples = 0  # samples counted since then
         self._blockErrorsOff = []  # how far off the last blocks in a row were
@@ -338,18 +363,42 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         frames : int
             Number of samples in the last block.
         """
-        # whole blocks go missing (with WASAPI, when the buffer holds a whole
-        # number of them), so leave out the timestamps' own jitter
+        # Whole blocks go missing with WASAPI (when the buffer holds a whole
+        # number of them), so a step within the timestamps' own jitter of a
+        # whole number of blocks is taken to be that, leaving the jitter out.
+        # The jitter is how far the timestamps are from the fit, or how far
+        # those of the blocks which showed the step are from each other, if
+        # further. Core Audio drops however much was captured while the
+        # callback was held up instead, and timestamps blocks well enough to
+        # measure that to within 0.01 ms, where rounding it to whole blocks
+        # would put the count up to half a block out.
+        errors = self._blockErrorsOff[-self._blockTimeMaxErrorBlocks:]
+        jitter = max(
+            3.0 * self._getBlockTimeJitter(), max(errors) - min(errors))
         blockDuration = frames / self._sampleRateHz
         nBlocks = round(step / blockDuration)
-        if nBlocks and abs(step - nBlocks * blockDuration) <= self._blockTimeMaxError / 2:
+        offWhole = abs(step - nBlocks * blockDuration)
+        if nBlocks and offWhole <= min(jitter, self._blockTimeMaxError / 2):
             step = nBlocks * blockDuration
         logging.debug(
             "Microphone blocks timestamped {:.1f} ms from where counting samples puts them, "
             "moving the count on by {:.2f} ms".format(
                 self._blockErrorsOff[-1] * 1000, step * 1000))
         self._tFirstCountedSample += step
+        self._countStep = step  # for `_passOnBlock`
         self._blockErrorsOff = []
+
+    def _getBlockTimeJitter(self):
+        """Get how far the blocks' timestamps are from the fit the count is
+        kept to (s, as a standard deviation), see `_fitBlockTime`. This is 0
+        until enough blocks have been fitted to tell."""
+        if self._blockFitWeight <= 2.0 or self._blockFitSxx <= 0:
+            return 0.0
+
+        residual = self._blockFitSyy - \
+            self._blockFitSxy ** 2 / self._blockFitSxx
+
+        return math.sqrt(max(residual, 0.0) / (self._blockFitWeight - 2.0))
 
     def _getCountedBlockTime(self, positionSecs):
         """Get the time counting puts a sample at, from its position in the
@@ -558,8 +607,11 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         once after them. Measured against a stream which didn't lose any
         samples, by holding up the callback on purpose: the count was 0.1 ms
         or less out from the block after the step was found, where starting
-        it again put blocks up to 5 ms late for the next second, and the 2-3
-        blocks before that are still timed by the old count. With a buffer of
+        it again put blocks up to 5 ms late for the next second. The 2-3
+        blocks before that are still timed by the old count here, but are
+        held back from the clients until it's known which, and go to them as
+        the new count times them, after silence in place of the samples which
+        went missing (see `_passOnBlock`). With a buffer of
         some blocks and a part (as 'low' gives, 22 ms), the part is left over
         after the loss, which puts blocks later than they were captured by up
         to a block (2 ms, measured), and that can't be told from the callbacks.
@@ -579,6 +631,7 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         float
             Time the first sample in the block was captured.
         """
+        self._countStep = 0.0  # not moved on yet, see `_passOnBlock`
         estimate = self._estimateBlockStartTime(timedat, frames)
 
         # An input overflow is handled as any other samples going missing: the
@@ -643,8 +696,93 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         if not len(indata):
             return
 
-        # compute the absolute time the block started and ended
+        # compute the absolute time the block started
+        positionSecs = self._nCountedSamples / self._sampleRateHz
         absBlockStartTime = self._getBlockStartTime(timedat, frames, status)
+
+        self._passOnBlock(indata, positionSecs, absBlockStartTime)
+
+    def _passOnBlock(self, samples, positionSecs, absBlockStartTime):
+        """Pass a block on to the clients, once it's known when it was
+        captured.
+
+        When samples go missing, it takes `_blockTimeMaxErrorBlocks` blocks in
+        a row to tell, see `_getBlockStartTime`, and until then those blocks
+        are timed by the count as it was, as if their callbacks had been held
+        up instead. So blocks the count can't account for are held back from
+        the clients until it's known which. If samples went missing, they go
+        to the clients timed by the count as it has been moved on, after
+        silence in place of the samples which went missing, so that a
+        recording keeps its length and the rest of it stays in time.
+        Otherwise they go as they were timed.
+
+        Parameters
+        ----------
+        samples : ndarray
+            Samples in the block, as the stream gave them.
+        positionSecs : float
+            Position of the block's first sample in the count (s at the
+            nominal sample rate), as of when it arrived.
+        absBlockStartTime : float
+            Time the count puts the block's first sample at, see
+            `_getBlockStartTime`.
+
+        """
+        step, self._countStep = self._countStep, 0.0
+        if step:
+            # Samples went missing before the blocks which showed it, the ones
+            # held back and this one, which the count now puts later by
+            # `step`. Positive, that's samples gone, so silence takes their
+            # place. Negative, the count had been moved on too far before, so
+            # there is nothing to fill.
+            heldBlocks, self._heldBlocks = self._heldBlocks, []
+            reTimed = [
+                (heldSamples, self._getCountedBlockTime(heldPosition))
+                for heldSamples, heldPosition, _ in heldBlocks]
+            reTimed.append((samples, absBlockStartTime))
+            nMissing = round(step * self._sampleRateHz)
+            if nMissing > 0:
+                silence = np.zeros(
+                    (nMissing,) + samples.shape[1:], dtype=samples.dtype)
+                self._deliverBlock(
+                    silence, reTimed[0][1] - nMissing / self._sampleRateHz)
+            for blockSamples, tBlock in reTimed:
+                self._deliverBlock(blockSamples, tBlock)
+            return
+
+        if self._blockErrorsOff:
+            # This block isn't where the count puts it, so may be the first of
+            # those showing samples went missing. Only the last few can be,
+            # so blocks before those go on as they were timed. The stream
+            # reuses its buffer, so the samples are kept as a copy.
+            self._heldBlocks.append(
+                (samples.copy(), positionSecs, absBlockStartTime))
+            nHeld = self._blockTimeMaxErrorBlocks - 1
+            while len(self._heldBlocks) > nHeld:
+                heldSamples, _, tBlock = self._heldBlocks.pop(0)
+                self._deliverBlock(heldSamples, tBlock)
+            return
+
+        # where the count puts it, so any held back were held up callbacks,
+        # and are where the count put them too
+        heldBlocks, self._heldBlocks = self._heldBlocks, []
+        for heldSamples, _, tBlock in heldBlocks:
+            self._deliverBlock(heldSamples, tBlock)
+        self._deliverBlock(samples, absBlockStartTime)
+
+    def _deliverBlock(self, samples, absBlockStartTime):
+        """Write the samples of a block from the stream to the recording
+        buffers of the clients whose recordings they fall within.
+
+        Parameters
+        ----------
+        samples : ndarray
+            Samples in the block.
+        absBlockStartTime : float
+            Time the first sample in the block was captured.
+
+        """
+        frames = len(samples)
         absBlockEndTime = absBlockStartTime + (frames / self._sampleRateHz)
 
         if self._clients:
@@ -659,7 +797,7 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
                     # drop samples from before the requested start or after the requested stop
                     recordingSlice = self._getRecordingSlice(
                         mic, absBlockStartTime, frames)
-                    block = indata[recordingSlice]
+                    block = samples[recordingSlice]
                     self._noteFirstSample(
                         mic, absBlockStartTime, recordingSlice)
                     mic._isRecording = True
