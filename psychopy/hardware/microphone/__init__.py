@@ -42,6 +42,34 @@ class MicrophoneDevice:
         return backend(*args, **kwargs)
 
     @classmethod
+    def _findBackendName(cls, name):
+        """
+        Get the name a backend is stored under in `backends`, ignoring case, so that the
+        `audioLib` pref and `backend` can give e.g. "PTB" for the "ptb" backend.
+
+        Parameters
+        ----------
+        name : str
+            Name of the backend to find.
+
+        Returns
+        -------
+        str or None
+            Key of the backend in `backends`, or None if there's no such backend.
+        """
+        if not isinstance(name, str):
+            return None
+        # use an exact match if there is one
+        if name in cls.backends:
+            return name
+        # otherwise look for one which only differs in case
+        for key in cls.backends:
+            if key.lower() == name.lower():
+                return key
+
+        return None
+
+    @classmethod
     def resolveBackend(cls):
         backend = cls.backend
         # if backend is None, get from prefs
@@ -49,19 +77,21 @@ class MicrophoneDevice:
             backend = prefs.hardware['audioLib']
         # handle list
         if isinstance(backend, (list, tuple)):
-            try:
-                # try to get the first valid backend
-                backend = [
-                    val for val in backend if val in cls.backends
-                ][0]
-            except IndexError:
-                # otherwise get the first backend
-                backend = backend[0]
+            # get the first valid backend
+            valid = [
+                cls._findBackendName(val) for val in backend
+                if cls._findBackendName(val) is not None
+            ]
+            # otherwise get the first backend
+            backend = valid[0] if valid else backend[0]
         # if not present, error
-        if backend not in cls.backends:
+        name = cls._findBackendName(backend)
+        if name is None:
             raise ModuleNotFoundError(
                 f"Invalid value '{backend}' for {cls.__name__}.backend, known backends are: {list(cls.backends)}"
             )
+        # use the name it's stored under, as the given one may differ in case
+        backend = name
 
         # import backend
         try:
@@ -85,7 +115,7 @@ class MicrophoneDevice:
                 requested = prefs.hardware['audioLib']
             if not (
                 isinstance(requested, (list, tuple))
-                and any(val in cls.backends for val in requested)
+                and any(cls._findBackendName(val) is not None for val in requested)
             ):
                 # nothing requested is left, so use any backend which is
                 cls.backend = list(cls.backends)[0]

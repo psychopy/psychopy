@@ -7,6 +7,7 @@ it, so that a recording fills with no window or frame loop polling. These run
 without audio hardware: Psychtoolbox's streams are stood in for.
 """
 import threading
+import time
 import types
 
 import numpy as np
@@ -67,6 +68,9 @@ def fakeAudio(monkeypatch):
     monkeypatch.setattr(_FakeStream, 'opened', [])
     # (stopping readers at exit is tested on its own)
     monkeypatch.setattr(microphone_psychtoolbox.atexit, 'register', lambda func: None)
+    # nor are streams, as they start, waited on for sound which these don't give, except in
+    # the tests of that wait (see `BaseMicrophoneDevice._waitOutWarmUp`)
+    monkeypatch.setattr(PsychtoolboxMicrophoneDevice, '_warmUpTimeout', 0)
     return fake
 
 
@@ -374,3 +378,116 @@ def test_streamGettingGoingNotStartedAgain():
 
     assert starts == []
     assert second.isStarted
+
+
+# --- Waiting for the device to warm up ---
+#
+# A device starting up may give silence for a while: a webcam's microphone gave 0.96 s of
+# samples of exactly 0, with the stream's position carrying on as usual, so a recording started
+# then (by a camera recording straight after it's made, say) started silent. Starting the
+# stream waits for sound instead.
+
+def _silence(n=10):
+    """A block of `n` samples of silence, as a read of a device warming up gives it."""
+    return np.zeros((n, 1), dtype=np.float32), 0, 0, 1.0
+
+
+class _WarmingUpStream(_FakeStream):
+    """A stream whose reads give silence `silentReads` times each time it starts, then sound,
+    or more silence if `silent` (as a muted microphone gives)."""
+
+    silentReads = 0
+    silent = False
+
+    def start(self, **kwargs):
+        self.pending = [_silence() for _ in range(self.silentReads)]
+        return super().start(**kwargs)
+
+    def get_audio_data(self, *args):
+        if args:
+            return None  # allocating the buffer
+        if self.pending:
+            return self.pending.pop(0)
+        return _silence() if self.silent else _block()
+
+
+@pytest.fixture
+def warmingUp(fakeAudio, monkeypatch):
+    """Have streams warm up as `_WarmingUpStream` does, and devices wait up to 1.5 s for them
+    to. Gives the warnings logged."""
+    fakeAudio.Stream = _WarmingUpStream
+    monkeypatch.setattr(PsychtoolboxMicrophoneDevice, '_warmUpTimeout', 1.5)
+    warnings = []
+    monkeypatch.setattr(
+        microphone_psychtoolbox.logging, 'warning',
+        lambda msg, *args, **kwargs: warnings.append(msg))
+
+    return warnings
+
+
+def test_openWaitsForSound(warmingUp, monkeypatch):
+    """Opening reads the stream until it gives sound, handing over what it reads as usual."""
+    monkeypatch.setattr(_WarmingUpStream, 'silentReads', 3)
+    device = _makeDevice()
+
+    device.open()
+
+    assert device.blocks == [10] * 4  # the silence, then the sound
+    assert warmingUp == []
+
+
+def test_openWaitsForSoundFromTheReader(warmingUp, monkeypatch):
+    """With a thread reading the stream, opening has it read sooner than its polling interval
+    would, so as to stop waiting as soon as there's sound."""
+    monkeypatch.setattr(_WarmingUpStream, 'silentReads', 3)
+    device = _makeDevice(pollingInterval=60.0)
+    try:
+        device.open()
+
+        assert device.blocks == [10] * 4
+        assert warmingUp == []
+    finally:
+        device.close()
+
+
+def test_openWarnsAboutSilence(warmingUp, monkeypatch):
+    """A device giving only silence (a muted microphone, or a virtual device with nothing
+    playing into it) is waited for until the timeout, with a warning, and left started."""
+    monkeypatch.setattr(_WarmingUpStream, 'silent', True)
+    monkeypatch.setattr(PsychtoolboxMicrophoneDevice, '_warmUpTimeout', 0.1)
+    device = _makeDevice()
+
+    tStart = time.monotonic()
+    device.open()
+
+    assert time.monotonic() - tStart >= 0.1
+    assert len(warmingUp) == 1 and "only silence" in warmingUp[0]
+    assert device.isStarted and _isCapturing(device)
+
+
+def test_openOnARunningStreamDoesntWait(warmingUp):
+    """A device object opening a stream which another has running doesn't wait: the device is
+    already running, so no longer warming up."""
+    first, second = _makeDevice(), _makeDevice()
+    first.open()
+    first._stream.silent = True  # (so that waiting would wait the timeout out)
+
+    second.open()
+
+    assert second.blocks == []  # the stream wasn't read
+    assert warmingUp == []
+
+
+def test_startAfterStoppingWaitsForSoundAgain(warmingUp, monkeypatch):
+    """A stream stopped (by the last device object using it stopping), then started again, is
+    waited for again, as the device may have stopped with it."""
+    monkeypatch.setattr(_WarmingUpStream, 'silentReads', 2)
+    device = _makeDevice()
+    device.open()
+    device.stop()
+    device.blocks.clear()
+
+    device.start()
+
+    assert device.blocks == [10] * 3
+    assert warmingUp == []
