@@ -44,7 +44,9 @@ class AudioValidatorRoutine(BaseDeviceRoutine):
         self.exp = exp  # so we can access the experiment if necess
         self.params = {}
         self.depends = []
-        super(AudioValidatorRoutine, self).__init__(exp, name=name)
+        super(AudioValidatorRoutine, self).__init__(
+            exp, name=name, deviceLabel=deviceLabel
+        )
         self.order += []
         self.type = 'AudioValidator'
 
@@ -119,13 +121,15 @@ class AudioValidatorRoutine(BaseDeviceRoutine):
         buff.writeIndentedLines(code % self.params)
         # add blank entries for validation results
         if stim.params['saveStartStop']:
-            code += (
-            "thisExp.addData('{name}.%(name)s.started', None)\n"
-            "thisExp.addData('%(name)s.startDelay', None)\n"
-            "thisExp.addData('{name}.%(name)s.stopped', None)\n"
-            "thisExp.addData('{name}.%(name)s.stopDelay', None)\n"
+            # Use a fresh code block so we do not re-emit status/resetTimer above,
+            # and match the stimulus-qualified column names written each frame.
+            code = (
+                "thisExp.addData('{name}.%(name)s.started', None)\n"
+                "thisExp.addData('{name}.%(name)s.startDelay', None)\n"
+                "thisExp.addData('{name}.%(name)s.stopped', None)\n"
+                "thisExp.addData('{name}.%(name)s.stopDelay', None)\n"
             )
-        buff.writeIndentedLines(code.format(**stim.params) % self.params)
+            buff.writeIndentedLines(code.format(**stim.params) % self.params)
 
         # return change in indent level
         return buff.indentLevel - startIndent
