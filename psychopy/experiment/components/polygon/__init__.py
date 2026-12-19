@@ -266,7 +266,7 @@ class PolygonComponent(BaseVisualComponent):
             code = ("{name} = new visual.Polygon({{\n"
                     "  win: psychoJS.window, name: '{name}', {unitsStr}\n"
                     "  edges: 100, size:{size},\n")
-        elif vertices in ['star']:
+        elif vertices in ['star', 'star7']:
             code = ("{name} = new visual.ShapeStim ({{\n"
                     "  win: psychoJS.window, name: '{name}', {unitsStr}\n"
                     "  vertices: 'star7', size: {size},\n")
