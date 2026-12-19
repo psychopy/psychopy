@@ -1054,6 +1054,8 @@ def normalize(v, out=None, dtype=None):
         toReturn = np.array(v, dtype=dtype)
     else:
         toReturn = out
+        if out is not v:
+            toReturn[...] = v
 
     v2d = np.atleast_2d(toReturn)  # 2d view of array
     norm = np.linalg.norm(v2d, axis=1)
@@ -1481,16 +1483,18 @@ def distance(v0, v1, out=None, dtype=None):
     v0 = np.asarray(v0, dtype=dtype)
     v1 = np.asarray(v1, dtype=dtype)
 
-    if v0.ndim == v1.ndim == 2 or (v0.ndim == 2 and v1.ndim == 1):
-        dist = np.zeros((v1.shape[0],), dtype=dtype) if out is None else out
-        dist[:] = np.sqrt(np.sum(np.square(v1 - v0), axis=1))
-    elif v0.ndim == v1.ndim == 1:
-        dist = np.sqrt(np.sum(np.square(v1 - v0)))
-    elif v0.ndim == 1 and v1.ndim == 2:
-        dist = np.zeros((v1.shape[0],), dtype=dtype) if out is None else out
-        dist[:] = np.sqrt(np.sum(np.square(v0 - v1), axis=1))
-    else:
+    if v0.ndim not in (1, 2) or v1.ndim not in (1, 2):
         raise ValueError("Input arguments have invalid dimensions.")
+
+    # Row-wise distances. Works for 1D-1D, 1D-2D, 2D-1D and 2D-2D inputs, the
+    # output shape follows the broadcast shape of the inputs.
+    d = np.sqrt(np.sum(np.square(v1 - v0), axis=-1))
+
+    if d.ndim == 0:  # both inputs are single vectors, `out` is ignored
+        return d
+
+    dist = np.zeros(d.shape, dtype=dtype) if out is None else out
+    dist[:] = d
 
     return dist
 
@@ -2818,18 +2822,29 @@ def slerp(q0, q1, t, shortest=True, out=None, dtype=None):
     t = dtype(t)
     q0, q1, qr = np.atleast_2d(q0, q1, toReturn)
 
-    d = np.clip(np.sum(q0 * q1, axis=1), -1.0, 1.0)
+    d = np.clip(np.sum(q0 * q1, axis=1), dtype(-1.0), dtype(1.0))
     if shortest:
-        d[d < 0.0] *= -1.0
-        q1[d < 0.0] *= -1.0
+        neg = d < 0.0
+        d[neg] *= -1.0
+        q1[neg] *= -1.0
 
-    theta0 = np.arccos(d)
-    theta = theta0 * t
-    sinTheta = np.sin(theta)
-    s1 = sinTheta / np.sin(theta0)
-    s0 = np.cos(theta[:, np.newaxis]) - d[:, np.newaxis] * s1[:, np.newaxis]
-    qr[:, :] = q0 * s0
-    qr[:, :] += q1 * s1[:, np.newaxis]
+    # Fall back to normalized linear interpolation when quaternions are nearly
+    # identical to avoid 0/0 from sin(theta0) -> 0.
+    close = d > dtype(1.0) - np.sqrt(np.finfo(dtype).eps)
+    if np.any(close):
+        lerped = q0[close] * (dtype(1.0) - t) + q1[close] * t
+        qr[close, :] = normalize(lerped, dtype=dtype)
+
+    far = ~close
+    if np.any(far):
+        dFar = d[far]
+        theta0 = np.arccos(dFar)
+        theta = theta0 * t
+        sinTheta = np.sin(theta)
+        s1 = sinTheta / np.sin(theta0)
+        s0 = np.cos(theta) - dFar * s1
+        qr[far, :] = q0[far] * s0[:, np.newaxis] + q1[far] * s1[:, np.newaxis]
+
     qr[:, :] += 0.0
 
     return toReturn
@@ -4207,10 +4222,13 @@ def isAffine(m):
         `True` if the matrix is affine.
 
     """
-    assert m.shape[0] == m.shape[1] == 4
-
-    if not isinstance(m, (np.ndarray,)):
+    if not isinstance(m, np.ndarray):
         m = np.asarray(m)
+
+    assert m.shape == (4, 4)
+
+    if not np.issubdtype(m.dtype, np.floating):
+        m = m.astype(DEFAULT_DTYPE)
 
     dtype = np.dtype(m.dtype).type
     eps = np.finfo(dtype).eps
@@ -4831,10 +4849,11 @@ def lookAt(eyePos, centerPos, upVec=(0.0, 1.0, 0.0), out=None, dtype=None):
 
     f = centerPos - eyePos
     f /= np.linalg.norm(f)
-    upVec /= np.linalg.norm(upVec)
+    upVec = upVec / np.linalg.norm(upVec)
 
     s = np.cross(f, upVec)
-    u = np.cross(s / np.linalg.norm(s), f)
+    s /= np.linalg.norm(s)
+    u = np.cross(s, f)
 
     rotMat = np.zeros((4, 4), dtype=dtype)
     rotMat[0, :3] = s
@@ -5087,7 +5106,7 @@ class infrange():
     def __mul__(self, other):
         return self.__class__(self.min * other, self.max * other, self.step * other)
 
-    def __truedic__(self, other):
+    def __truediv__(self, other):
         return self.__class__(self.min / other, self.max / other, self.step / other)
 
 

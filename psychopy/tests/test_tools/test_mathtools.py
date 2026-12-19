@@ -330,7 +330,7 @@ def test_cross():
             vectors2[i, :] = applyMatrix(r, vectors2[i, :])
 
         # test normalization output
-        normalize(vectors1[:, :3], out=vectors2[:, :3])
+        normalize(vectors1[:, :3], out=vectors1[:, :3])
         normalize(vectors2[:, :3], out=vectors2[:, :3])
 
         # check vectorization
