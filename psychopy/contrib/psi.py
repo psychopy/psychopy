@@ -14,6 +14,7 @@
 
 __all__ = ['PsiObject']
 
+import warnings
 from numpy import *
 
 
@@ -45,17 +46,20 @@ class PsiObject():
         self._beta = self.beta.reshape((1,1,self.beta.size,1))
         self._x = self.x.reshape((1,1,1,self.x.size))
         
-        #Create P(lambda)
-        if prior is None or prior.shape != (1, len(self.alpha),len(self.beta), 1):
+        # Create P(lambda), accepting either the internal 4D layout or a 2D (alpha, beta) grid
+        expected4D = (1, len(self.alpha), len(self.beta), 1)
+        expected2D = (len(self.alpha), len(self.beta))
+        if prior is not None:
+            prior = asarray(prior)
+        if prior is None or prior.shape not in (expected4D, expected2D):
             if prior is not None:
                 warnings.warn("Prior has incompatible dimensions. Using uniform (1/N) probabilities.")
-            self._probLambda = ndarray(shape=(1,len(self.alpha),len(self.beta),1))
-            self._probLambda.fill(1/(len(self.alpha)*len(self.beta)))
+            self._probLambda = ndarray(shape=expected4D)
+            self._probLambda.fill(1 / (len(self.alpha) * len(self.beta)))
+        elif prior.shape == expected4D:
+            self._probLambda = prior
         else:
-            if prior.shape == (1, len(self.alpha), len(self.beta), 1):
-                self._probLambda = prior
-            else:
-                self._probLambda = prior.reshape(1, len(self.alpha), len(self.beta), 1)
+            self._probLambda = prior.reshape(expected4D)
             
         #Create P(r | lambda, x)
         if TwoAFC:
