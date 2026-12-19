@@ -343,7 +343,8 @@ def projectFrustum(frustum, dist, dtype=None):
     dtype = np.float64 if dtype is None else np.dtype(dtype).type
 
     frustum = np.asarray(frustum, dtype=dtype)
-    l, r, t, b = np.abs(frustum[:4] * dist / frustum[4], dtype=dtype)
+    # Unpack in (left, right, bottom, top) order matching frustum parameter layout
+    l, r, b, t = np.abs(frustum[:4] * dist / frustum[4], dtype=dtype)
 
     return np.array((l + r, t + b), dtype=dtype)
 
@@ -375,7 +376,8 @@ def projectFrustumToPlane(frustum, planeOrig, dtype=None):
     dtype = np.float64 if dtype is None else np.dtype(dtype).type
 
     frustum = np.asarray(frustum, dtype=dtype)
-    l, r, t, b = frustum[:4] * planeOrig / frustum[4]
+    # Unpack in (left, right, bottom, top) order so top corners get +y and bottom -y
+    l, r, b, t = frustum[:4] * planeOrig / frustum[4]
     d = -planeOrig
 
     return np.array(((l, t, d), (l, b, d), (r, b, d), (r, t, d)), dtype=dtype)
@@ -668,7 +670,8 @@ def viewMatrix(pos, ori=(0., 0., 0., -1.), out=None, dtype=None):
     if out is None:
         dtype = np.float64 if dtype is None else np.dtype(dtype).type
     else:
-        dtype = np.dtype(dtype).type
+        # Infer computation dtype from the caller-supplied output buffer
+        dtype = np.dtype(out.dtype).type
 
     # convert if needed
     pos = np.asarray(pos, dtype=dtype)
@@ -777,8 +780,8 @@ def pointToNdc(wcsPos, viewMatrix, projectionMatrix, out=None, dtype=None):
     # convert to homogeneous clip space
     wcsVec = mt.applyMatrix(viewProjMatrix, wcsVec, dtype=dtype)
 
-    # handle the singularity where perspective division will fail
-    wcsVec[np.abs(wcsVec[:, 3]) <= np.finfo(dtype).eps] = np.finfo(dtype).eps
+    # Handle the singularity where perspective division will fail by clamping only w (column 3)
+    wcsVec[np.abs(wcsVec[:, 3]) <= np.finfo(dtype).eps, 3] = np.finfo(dtype).eps
     rtn[:, :] = wcsVec[:, :3] / wcsVec[:, 3:]  # xyz / w
 
     return toReturn
