@@ -69,13 +69,16 @@ class ScreenBufferPhotometerDevice(BasePhotometerDevice):
     def __init__(self, win, pos=None, size=None, units=None):
         # initialize
         BaseResponseDevice.__init__(self)
-            # store win
+        # store win
         self.win = win
         # default rect
         self.rect = None
         # make clock
         from psychopy.core import Clock
         self.clock = Clock()
+        # Fall back to the window's units when units are omitted (None or "").
+        if units in (None, "") and win is not None:
+            units = getattr(win, "units", None)
         # store position params
         self.units = units
         self.pos = pos
@@ -120,7 +123,22 @@ class ScreenBufferPhotometerDevice(BasePhotometerDevice):
         )
 
     def isSameDevice(self, other):
-        return isinstance(other, ScreenBufferPhotometerDevice)
+        if isinstance(other, type(self)):
+            return True
+        if isinstance(other, dict):
+            # Match profile dicts identifying this device class (such as the
+            # profile returned by getAvailableDevices()).
+            cls = type(self)
+            expectedClass = f"{cls.__module__}.{cls.__name__}"
+            deviceClass = other.get('deviceClass')
+            if deviceClass is not None:
+                return deviceClass in (expectedClass, cls)
+            # Fall back to matching a params-only dict referencing this window
+            # or the session window placeholder.
+            win = other.get('win')
+            if win is not None:
+                return win == "session.win" or win is self.win
+        return False
     
     @staticmethod
     def getAvailableDevices():
