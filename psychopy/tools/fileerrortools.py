@@ -35,21 +35,26 @@ def handleFileCollision(fileName, fileCollisionMethod):
     elif fileCollisionMethod == 'rename':
         # convert to a Path object
         fileObj = Path(fileName)
-        # use a glob star if we don't have an ext
-        if not fileObj.suffix:
-            fileObj = fileObj.parent / (fileObj.stem + ".*")
-        # get original file name
+        parent = fileObj.parent
         rootName = fileObj.stem
+        suffix = fileObj.suffix
+
+        def _hasCollision(candidate):
+            if candidate.exists():
+                return True
+            if not suffix:
+                # Extensionless stems (such as ExperimentHandler dataFileName)
+                # also collide with sibling files sharing that stem.
+                return any(parent.glob(f"{glob.escape(candidate.name)}.*"))
+            return False
+
         # get total number of sibling files to use as maximum for iteration
-        nSiblings = len(list(fileObj.parent.glob("*")))
+        nSiblings = len(os.listdir(parent)) if parent.is_dir() else 0
         # iteratively add numbers to the end until filename isn't taken
         i = 0
-        while list(fileObj.parent.glob(fileObj.name)) and i < nSiblings:
+        while _hasCollision(fileObj) and i < nSiblings:
             i += 1
-            fileObj = fileObj.parent / (f"{rootName}_{i}" + fileObj.suffix)
-        # remove glob star from suffix if needed
-        if fileObj.suffix == ".*":
-            fileObj = fileObj.parent / fileObj.stem
+            fileObj = parent / f"{rootName}_{i}{suffix}"
         # convert back to a string
         fileName = str(fileObj)
 
