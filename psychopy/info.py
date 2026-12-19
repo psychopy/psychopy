@@ -87,10 +87,10 @@ APP_FLAG_LIST = [
     'Coherence',
     'prl_client_app',
     'prl_tools_service',
-    'VMware'  # just a guess
+    'VMware',  # just a guess
     # gaming, may need to be started for VR support
-    'Steam'
-    'Oculus'
+    'Steam',
+    'Oculus',
 ]
 
 # Apps listed here will not be flagged if a partial match exist in
@@ -675,14 +675,15 @@ def _getSha1hexDigest(thing, isfile=False):
     if isfile:
         filename = thing
         if os.path.isfile(filename):
-            f = open(filename, 'rb')
-            # check file size < available RAM first? or update in chunks?
-            digester.update(f.read())
-            f.close()
+            with open(filename, 'rb') as f:
+                # check file size < available RAM first? or update in chunks?
+                digester.update(f.read())
         else:
             return None
+    elif isinstance(thing, (bytes, bytearray, memoryview)):
+        digester.update(thing)
     else:
-        digester.update(str(thing))
+        digester.update(str(thing).encode('utf-8'))
     return digester.hexdigest()
 
 
