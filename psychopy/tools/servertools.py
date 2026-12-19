@@ -1,5 +1,6 @@
 import sys
 import time
+from urllib.parse import urlencode
 import webbrowser
 import requests
 from pathlib import Path
@@ -16,16 +17,23 @@ class Server:
 
     instances = {}
 
-    def __new__(cls, cwd, port=12002):
+    def __new__(cls, cwd, port=9002):
         # if server already open at this port, return it instead
-        if port in Server.instances:
-            return Server.instances[port]
-        # otherwise make a new one
-        cls.instances[port] = super(Server, cls).__new__(cls)
+        if port in cls.instances:
+            return cls.instances[port]
+        # Create an uninitialized instance; __init__ registers it only after
+        # the subprocess starts successfully so failed launches do not poison
+        # the instances cache.
+        instance = super(Server, cls).__new__(cls)
+        instance._initialized = False
 
-        return cls.instances[port]
+        return instance
 
     def __init__(self, cwd, port=9002):
+        # Python always invokes __init__ after __new__ returns an instance of
+        # this class, so skip re-initialization for cached server instances.
+        if getattr(self, "_initialized", False):
+            return
         # store details
         self.cwd = Path(cwd)
         self.port = port
@@ -41,16 +49,19 @@ class Server:
             shell=False,
             universal_newlines=True,
         )
+        type(self).instances[port] = self
+        self._initialized = True
         time.sleep(.1)
         # log server start
         logging.info(f"Local server started on port {port} in directory {cwd}")
-    
+
     def kill(self):
         """
         Close this server by terminating its subprocess.
         """
-        # we can only close if there is a process
-        if self.port not in Server.instances:
+        # Only stop if this exact instance is still the active server for its
+        # port, preventing an already-killed instance from closing a newer one.
+        if not hasattr(self, "port") or type(self).instances.get(self.port) is not self:
             return
         # kill subprocess
         self.process.terminate()
@@ -58,8 +69,9 @@ class Server:
         # log server stopped
         logging.info(f"Local server on port {self.port} stopped")
         # remove reference to process
-        del Server.instances[self.port]
-    
+        del type(self).instances[self.port]
+        self._initialized = False
+
     def openInBrowser(self, params=None):
         """
         Open this server's landing page in browser
@@ -73,9 +85,7 @@ class Server:
         url = f"http://localhost:{self.port}"
         # append params
         if params:
-            url += "?"
-            for key, value in params.items():
-                url += f"{key}={value}"
+            url += f"?{urlencode(params)}"
         # open
         webbrowser.open(url)
     
