@@ -48,7 +48,7 @@ inputDefaults = {
 # silence any "future version" warnings
 legacyParams = [
     # settings params from the early days of PsychoJS
-    "JS libs", "OSF Project ID"
+    "JS libs", "OSF Project ID",
     # in 2021.1, we standardised colorSpace to be object-wide rather than param-specific
     "lineColorSpace", "borderColorSpace", "fillColorSpace", "foreColorSpace", 
     # in 2024.2.0, we removed some superfluous params from the pupil labs backend
@@ -245,6 +245,10 @@ class Param():
             except Exception:  # might be an array
                 return "%s" % self.val
         elif self.valType == 'int':
+            # Match valType == 'num': blank/None ints compile to None instead of ''
+            # (avoid `in [None, ""]` so numpy arrays do not raise a truth-value error).
+            if self.val is None or (isinstance(self.val, str) and self.val == ""):
+                return "None"
             try:
                 return "%i" % self.val  # int and float -> str(int)
             except TypeError:
@@ -314,8 +318,9 @@ class Param():
             if self.codeWanted:
                 # Handle code
                 return val
-            elif "," in val:
-                # Handle lists (e.g. RGB, HSV, etc.)
+            elif isinstance(val, str) and "," in val:
+                # Handle comma-separated color strings (e.g. RGB, HSV) without
+                # crashing when val is None or numeric.
                 val = toList(val)
                 return "{}".format(val)
             else:
