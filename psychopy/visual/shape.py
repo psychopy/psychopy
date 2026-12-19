@@ -165,9 +165,9 @@ class BaseShapeStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
             fillColor = Color(fillColor, space=fillColorSpace)
         elif fillRGB is not undefined:
             logging.warning(
-                "fillRGB parameter is deprecated. Please use lineColor and colorSpace instead"
+                "fillRGB parameter is deprecated. Please use fillColor and colorSpace instead"
             )
-            fillColor = Color(fillColor, space="rgb")
+            fillColor = Color(fillRGB, space="rgb")
         # handle legacy border color attributes
         if lineColorSpace is not undefined:
             logging.warning(
@@ -178,7 +178,7 @@ class BaseShapeStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
             logging.warning(
                 "lineRGB parameter is deprecated. Please use lineColor and colorSpace instead"
             )
-            lineColor = Color(lineColor, space="rgb")
+            lineColor = Color(lineRGB, space="rgb")
         # Appearance
         self.colorSpace = colorSpace
         self.fillColor = fillColor
@@ -320,14 +320,20 @@ class BaseShapeStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
             angle.
         """
         # sin(theta) = opp / hyp, we want opp to be 1/8 (meaning gap between rects is 1/4px, 1/2px in retina)
-        opp = 1/8
+        opp = 1 / 8
         hyp = lineWidth / 2
-        thetaR = numpy.arcsin(opp / hyp)
-        theta = numpy.degrees(thetaR)
-        # If theta is below threshold, use threshold instead
+        if hyp <= opp:
+            # Borderless or sub-0.25px lines cannot exceed the gap limit, so
+            # fall back to the maximum corner half-angle instead of dividing
+            # by zero or passing out-of-domain values to arcsin.
+            theta = 90.0
+        else:
+            thetaR = numpy.arcsin(opp / hyp)
+            theta = numpy.degrees(thetaR)
+        # If theta is above threshold, use threshold instead
         theta = min(theta, threshold / 2)
         # Angles in a shape add up to 360, so theta is 360/2n, solve for n
-        return int((360 / theta) / 2)
+        return max(3, int((360 / theta) / 2))
 
     def _drawLegacyGL(self, win, keepMatrix):
         """Legacy draw the stimulus in its relevant window.
