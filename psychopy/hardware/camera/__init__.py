@@ -2353,16 +2353,13 @@ class FFPyPlayerCameraDevice(BaseCameraDevice, isBackend=True):
         # frame sizes, frame rates, pixel formats, and codec formats
         allCaps = FFPyPlayerCameraDevice.getDeviceCapabilities(self._device)
 
-        # get the best matching capabilities for the requested frame size and frame rate
-        for cap in allCaps:
-            if cap['frameSize'] == self._frameSize and cap['frameRate'] == self._frameRate:
-                self._pixelFormat = cap['pixelFormat']
-                self._codecFormat = cap['codecFormat']
-                break
-        else:
-            # if no exact match, use the first available capability
-            self._pixelFormat = allCaps[0]['pixelFormat']
-            self._codecFormat = allCaps[0]['codecFormat']
+        # get the formats of the mode the camera reports for the requested frame
+        # size and rate, or of its first mode if it reports no such mode
+        cap = self.findCaptureMode(allCaps, self._frameSize, self._frameRate)
+        if cap is None:
+            cap = allCaps[0]
+        self._pixelFormat = cap['pixelFormat']
+        self._codecFormat = cap['codecFormat']
 
         if platform.system() == 'Darwin':
             self._captureAPI = CAMERA_API_AVFOUNDATION
@@ -2370,7 +2367,17 @@ class FFPyPlayerCameraDevice(BaseCameraDevice, isBackend=True):
             self._codecFormat = codecFormat if codecFormat is not None else 'h264'
         elif platform.system() == 'Windows':
             self._captureAPI = CAMERA_API_DIRECTSHOW
-            self._pixelFormat = pixelFormat if pixelFormat is not None else 'yuyv422'
+            # Use the format asked for, otherwise the one the mode is in. A
+            # DirectShow mode is in either a pixel format (raw video) or a codec
+            # (e.g. 'mjpeg'), and only one of them can be given when opening
+            # the camera (see `open()`), so they're kept together as a pair.
+            if pixelFormat is not None or codecFormat is not None:
+                self._pixelFormat = pixelFormat
+                self._codecFormat = codecFormat
+            elif _isNullFormat(self._pixelFormat) and \
+                    _isNullFormat(self._codecFormat):
+                # the camera didn't say, so ask for the usual raw format
+                self._pixelFormat = 'yuyv422'
         elif platform.system() == 'Linux':
             self._captureAPI = CAMERA_API_VIDEO4LINUX2
             self._pixelFormat = pixelFormat if pixelFormat is not None else 'yuyv422'
@@ -2644,10 +2651,12 @@ class FFPyPlayerCameraDevice(BaseCameraDevice, isBackend=True):
             ff_opts['f'] = 'dshow'
             _camera = 'video={}'.format(self.info['name'])
             _frameRate = self._frameRate
-            if self._pixelFormat:
-                ff_opts['pixel_format'] = self._pixelFormat
-            if self._codecFormat:
+            # DirectShow refuses a pixel format alongside a codec other than
+            # raw video, so give the codec if there is one, else the format
+            if not _isNullFormat(self._codecFormat):
                 ff_opts['vcodec'] = self._codecFormat
+            elif not _isNullFormat(self._pixelFormat):
+                ff_opts['pixel_format'] = self._pixelFormat
         elif self._captureAPI == CAMERA_API_AVFOUNDATION:  # darwin
             ff_opts['f'] = 'avfoundation'
             ff_opts['i'] = _camera = self._device
