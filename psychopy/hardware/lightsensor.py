@@ -376,7 +376,7 @@ class BaseLightSensorGroup(base.BaseResponseDevice):
                 if "return" in keys:
                     return (
                         layout.Position(self.pos, units="norm", win=win),
-                        layout.Position(self.size, units="norm", win=win),
+                        layout.Size(self.size, units="norm", win=win),
                     )
                 # move rect according to arrow keys
                 pos = list(rect.pos)
@@ -403,7 +403,7 @@ class BaseLightSensorGroup(base.BaseResponseDevice):
                 win.flip()
 
         # reset state
-        self.state = [None] * self.channels
+        self.state = ExpandingList([None] * self.channels)
         self.dispatchMessages()
         self.clearResponses()
         # recursively shrink rect around the light sensor
@@ -415,13 +415,13 @@ class BaseLightSensorGroup(base.BaseResponseDevice):
             )
             return (
                 layout.Position(self.pos, units="norm", win=win),
-                layout.Position(self.size, units="norm", win=win),
+                layout.Size(self.size, units="norm", win=win),
             )
         # if we didn't get any responses at all, prompt to try again
         if not responsive:
             return handleNonResponse(label=label, rect=rect)
         # clear all the events created by this process
-        self.state = [None] * self.channels
+        self.state = ExpandingList([None] * self.channels)
         self.dispatchMessages()
         self.clearResponses()
         # reinstate autodraw
@@ -436,7 +436,7 @@ class BaseLightSensorGroup(base.BaseResponseDevice):
 
         return (
             layout.Position(lastGood['pos'], units="norm", win=win),
-            layout.Position(lastGood['size'], units="norm", win=win),
+            layout.Size(lastGood['size'], units="norm", win=win),
         )
 
     def findThreshold(self, win, channel=None):
@@ -482,8 +482,8 @@ class BaseLightSensorGroup(base.BaseResponseDevice):
             )
             # work out current
             current = sum(threshRange) / 2
-            # set threshold and get value
-            value = self._setThreshold(current, channel=channel)
+            # set threshold so both stored threshold and hardware stay in sync
+            value = self.setThreshold(current, channel=channel)
 
             if value:
                 # if expecting light and got light, we have an upper bound
@@ -531,14 +531,17 @@ class BaseLightSensorGroup(base.BaseResponseDevice):
                 f"Could not detect a reasonable threshold for channel {channel}, sensor may be "
                 f"unplugged."
             )
-            self._setThreshold(0, channel=channel)
+            bg.setAutoDraw(False)
+            win.retrieveAutoDraw()
+            win.flip()
+            self.setThreshold(0, channel=channel)
             return None
         # pick a threshold between white and black (i.e. one that's safe)
         threshold = (thresholds['white'] + thresholds['black']) / 2
         # clear bg rect
         bg.setAutoDraw(False)
         # clear all the events created by this process
-        self.state = [None] * self.channels
+        self.state = ExpandingList([None] * self.channels)
         self.dispatchMessages()
         self.clearResponses()
         # reinstate autodraw
@@ -546,9 +549,9 @@ class BaseLightSensorGroup(base.BaseResponseDevice):
         # flip
         win.flip()
         # set to found threshold
-        self._setThreshold(int(threshold), channel=channel)
+        self.setThreshold(threshold, channel=channel)
 
-        return int(threshold)
+        return threshold
 
     def checkSensor(self, win, channels=None, reps=1):
         """
