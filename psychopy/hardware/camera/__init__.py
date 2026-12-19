@@ -2147,8 +2147,69 @@ class BaseCameraDevice(BaseDevice):
                             "Invalid filter attribute '{}'. Must be one of: "
                             "'frameSize', 'frameRate', 'pixelFormat', "
                             "'codecFormat'.".format(by))
-            
+
         return deviceModes
+
+    # Cameras report frame rates a hair off the nominal rate, such as
+    # 30.00003000003 for 30 fps on macOS, so rates closer than this are taken
+    # to be the same. It's the tolerance FFmpeg allows when opening a camera
+    # with AVFoundation, and small enough to keep 29.97 and 30 fps apart.
+    frameRateTolerance = 0.01
+
+    @classmethod
+    def frameRatesMatch(cls, frameRate, otherFrameRate):
+        """Check whether two frame rates refer to the same camera mode.
+
+        Parameters
+        ----------
+        frameRate, otherFrameRate : float
+            Frame rates in frames per second.
+
+        Returns
+        -------
+        bool
+            `True` if the rates differ by no more than `frameRateTolerance`.
+
+        """
+        return abs(float(frameRate) - float(otherFrameRate)) <= \
+            cls.frameRateTolerance
+
+    @classmethod
+    def findCaptureMode(cls, capabilities, frameSize, frameRate):
+        """Find the mode a camera reports for a frame size and rate.
+
+        Frame rates are matched to within `frameRateTolerance`, as cameras
+        report rates slightly off the nominal one. If more than one mode
+        matches, the one with the closest rate is used, and of those the one
+        the camera lists first.
+
+        Parameters
+        ----------
+        capabilities : list[dict]
+            Modes the camera reports, as `getDeviceCapabilities()` gives them.
+        frameSize : ArrayLike
+            Frame size `(w, h)` in pixels.
+        frameRate : float
+            Frame rate in frames per second.
+
+        Returns
+        -------
+        dict or None
+            The matching mode, or `None` if the camera reports none.
+
+        """
+        found = None
+        foundDiff = None
+        for mode in capabilities:
+            if list(mode['frameSize']) != list(frameSize):
+                continue
+            if not cls.frameRatesMatch(mode['frameRate'], frameRate):
+                continue
+            diff = abs(float(mode['frameRate']) - float(frameRate))
+            if found is None or diff < foundDiff:
+                found, foundDiff = mode, diff
+
+        return found
 
     @classmethod
     def getSupportedFrameRates(cls, index, resolution=None):
@@ -2207,7 +2268,8 @@ class BaseCameraDevice(BaseDevice):
         # detail has to come from the capability list.
         for mode in cls.getDeviceCapabilities(index):
             # skip non-matching frame rates
-            if frameRate is not None and mode['frameRate'] != frameRate:
+            if frameRate is not None and \
+                    not cls.frameRatesMatch(mode['frameRate'], frameRate):
                 continue
             # append if we got this far
             resolutions.add(tuple(mode['frameSize']))
@@ -3030,9 +3092,10 @@ class PyAVCameraDevice(BaseCameraDevice, isBackend=True):
 
         Sets `_pixelFormat` and `_codecFormat` to the formats belonging to the
         mode which matches the requested frame size and rate, or to those of the
-        first mode the camera reports if there is no exact match. Both are left
-        as `None` if the camera reports no capabilities at all, in which case
-        FFmpeg is left to pick a format itself.
+        first mode the camera reports if there is no match (see
+        `findCaptureMode()`). Both are left as `None` if the camera reports no
+        capabilities at all, in which case FFmpeg is left to pick a format
+        itself.
 
         """
         try:
@@ -3054,11 +3117,8 @@ class PyAVCameraDevice(BaseCameraDevice, isBackend=True):
                 "one.".format(self._device))
             return
 
-        for cap in allCaps:
-            if (list(cap['frameSize']) == list(self._frameSize) and
-                    cap['frameRate'] == self._frameRate):
-                break
-        else:
+        cap = self.findCaptureMode(allCaps, self._frameSize, self._frameRate)
+        if cap is None:
             cap = allCaps[0]
             logging.warning(
                 "Camera '{}' does not report a {}x{}@{}fps mode, using "
@@ -3955,9 +4015,10 @@ class OpenCVCameraDevice(BaseCameraDevice, isBackend=True):
 
         Sets `_pixelFormat` and `_codecFormat` to the formats belonging to the
         mode which matches the requested frame size and rate, or to those of the
-        first mode the camera reports if there is no exact match. Both are left
-        as `None` if the camera reports no capabilities at all, in which case
-        OpenCV is left to pick a format itself.
+        first mode the camera reports if there is no match (see
+        `findCaptureMode()`). Both are left as `None` if the camera reports no
+        capabilities at all, in which case OpenCV is left to pick a format
+        itself.
 
         """
         try:
@@ -3978,11 +4039,8 @@ class OpenCVCameraDevice(BaseCameraDevice, isBackend=True):
                 "one.".format(self._device))
             return
 
-        for cap in allCaps:
-            if (list(cap['frameSize']) == list(self._frameSize) and
-                    cap['frameRate'] == self._frameRate):
-                break
-        else:
+        cap = self.findCaptureMode(allCaps, self._frameSize, self._frameRate)
+        if cap is None:
             cap = allCaps[0]
             logging.warning(
                 "Camera '{}' does not report a {}x{}@{}fps mode, using "
