@@ -66,10 +66,11 @@ class ParallelDevice(BaseResponseDevice):
                 # if we don't have the driver, try the next
                 try:
                     getattr(windll, key)
-                except FileNotFoundError:
+                except (OSError, AttributeError):
                     continue
-                # if we do, use the corresponding backend
+                # if we do, use the corresponding backend and stop searching
                 self.backend = cls(self.address)
+                break
             # if no drivers, error
             if self.backend is None:
                 raise SystemError(
@@ -192,32 +193,25 @@ class _BaseParallelBackend:
         # store address
         self.address = address
 
-    def setData(self, address, data):
+    def setData(self, data):
         """
-        Set data on the given port
+        Set data on the configured port
 
         Parameters
         ----------
-        address : int
-            Port to set data on
-        data : bytes
-            Data to set
+        data : int
+            Data byte to set
         """
         raise NotImplementedError()
 
-    def readData(self, address):
+    def readData(self):
         """
-        Read data from the given port
+        Read data from the configured port
 
-        Parameters
-        ----------
-        address : int
-            Port to read data from
-        
         Returns
         -------
-        bytes
-            Data from the port
+        int
+            Data byte from the port
         """
         raise NotImplementedError()
 
@@ -266,10 +260,10 @@ class _InpOutParallelBackend(_BaseParallelBackend):
         )
 
     def setData(self, data):
-        self.functions.DlPortWritePortUchar(self.address, data)
+        self.functions.Out32(self.address, data)
 
     def readData(self):
-        return self.functions.DlPortReadPortUchar(self.address)
+        return self.functions.Inp32(self.address)
 
 
 class _LinuxParallelBackend(_BaseParallelBackend):
@@ -283,5 +277,5 @@ class _LinuxParallelBackend(_BaseParallelBackend):
     def setData(self, data):
         self.functions.setData(data)
 
-    def getData(self, data):
+    def readData(self):
         return self.functions.PPRDATA()
