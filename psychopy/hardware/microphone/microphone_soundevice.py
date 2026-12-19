@@ -273,6 +273,8 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         # open stream
         self._stream = None
         self._opening = self._closing = False
+        # whether the stream has given any sound yet, see `open()`
+        self._heardSound = False
 
         self.open()
 
@@ -696,6 +698,10 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         if not len(indata):
             return
 
+        # for `open()`, which waits for the device to warm up
+        if not self._heardSound and np.any(indata):
+            self._heardSound = True
+
         # compute the absolute time the block started
         positionSecs = self._nCountedSamples / self._sampleRateHz
         absBlockStartTime = self._getBlockStartTime(timedat, frames, status)
@@ -870,8 +876,12 @@ class SoundDeviceMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microph
         self._resetStreamClock()
         # nor is the volume taken from an earlier stream's audio
         self._recentSamples = None
+        self._heardSound = False
 
         self._stream.start()
+        # a device starting up may give silence at first (see
+        # `_waitOutWarmUp`), which recordings started now would start with
+        self._waitOutWarmUp(lambda: self._heardSound)
 
     def _getInputLatency(self, sd):
         """Get how long after being captured samples arrive from the stream,

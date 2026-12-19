@@ -99,6 +99,8 @@ class _SharedStream:
         # stream as not active until it has got going, for 50 ms or so after starting it, which
         # would otherwise be taken for a stream needing starting.
         self._streamStarted = False
+        # whether the stream has given any sound since it was (last) started, see `start()`
+        self.heardSound = False
         self.lastRead = (None, None)  # position and overflow, from the latest read
         # Held for each read, and for any change to the stream or to which device objects get its
         # samples, so that none happens during a read.
@@ -244,6 +246,10 @@ class _SharedStream:
         """Have a device object get the stream's samples, starting the stream (and the reader)
         if it isn't running.
 
+        Starting the stream waits for the device to give sound, as one starting up may give
+        silence at first, which recordings started then would start with (see
+        `BaseMicrophoneDevice._waitOutWarmUp`).
+
         Parameters
         ----------
         device : PsychtoolboxMicrophoneDevice
@@ -259,7 +265,9 @@ class _SharedStream:
             with self._streamLock:
                 if self.stream is None:
                     raise AudioStreamError("The microphone's audio stream has been closed.")
-                if not self._streamStarted and not self.isActive:
+                startingStream = not self._streamStarted and not self.isActive
+                if startingStream:
+                    self.heardSound = False
                     self.startTime = self.stream.start(
                         repetitions=0, when=0, wait_for_start=0, stop_time=None)
                     self._possiblyAsleep = False
@@ -270,6 +278,10 @@ class _SharedStream:
                 if _indexOf(self.started, device) is None:
                     self.started.append(device)
             self._startReader()
+            if startingStream:
+                # (read sooner than the reader would, to stop waiting as soon as there's sound)
+                device._waitOutWarmUp(
+                    lambda: self.heardSound, poll=lambda: self.read(), interval=0.01)
 
         return self.startTime
 
@@ -390,6 +402,9 @@ class _SharedStream:
                 "`poll()` if that's `None`), or increase the size of the audio buffer with "
                 "`streamBufferSecs`.")
 
+        if not self.heardSound and len(audioData) and np.any(audioData):
+            self.heardSound = True
+
         for device in list(self.started):
             device._handleBlock(audioData, absRecPosition, overflow, cStartTime)
 
@@ -408,6 +423,7 @@ class _SharedStream:
         self.stream = None
         self.stream = self._openStream(self.settings)
         self._stopReaderAtExit()  # (registered after the new stream's own handler)
+        self.heardSound = False
         self.startTime = self.stream.start(
             repetitions=0, when=0, wait_for_start=0, stop_time=None)
         for device in self.started:

@@ -69,6 +69,15 @@ def frozenClock(monkeypatch):
         micModule, "clock", types.SimpleNamespace(getTime=lambda: CLOCK_NOW))
 
 
+@pytest.fixture(autouse=True)
+def noWarmUpWait(monkeypatch):
+    """Don't have devices wait, as their streams start, for sound which
+    stand-in streams don't give (see `BaseMicrophoneDevice._waitOutWarmUp`),
+    except in the tests of that wait, which set it themselves."""
+    from psychopy.hardware.microphone._base import BaseMicrophoneDevice
+    monkeypatch.setattr(BaseMicrophoneDevice, "_warmUpTimeout", 0)
+
+
 def test_recordWithoutWhenStartsNow():
     mic = _MicrophoneStandIn()
 
@@ -166,6 +175,7 @@ def _makeSoundDeviceDevice():
 
     device = SoundDeviceMicrophoneDevice.__new__(SoundDeviceMicrophoneDevice)
     device._opening = device._closing = False
+    device._heardSound = False
     device._rtBuffer = None
     device._inputLatency = INPUT_LATENCY
     device._absLastBlockEndTime = float('-inf')
@@ -1993,9 +2003,10 @@ LOW_LATENCY = 0.022  # as PortAudio gave a 'low' WASAPI stream
 
 
 def _openSoundDeviceDevice(monkeypatch, hostAPIName="Windows WASAPI", probeFails=False,
-                           **kwargs):
+                           feed=None, **kwargs):
     """Make a sounddevice backend device on stand-in streams, and get the
-    streams it opened."""
+    streams it opened. `feed`, if given, is called with a stream as it starts,
+    to give its callback blocks (see `_feedBlocks`)."""
     import sounddevice
     from psychopy.hardware.microphone.microphone_soundevice import \
         SoundDeviceMicrophoneDevice
@@ -2017,6 +2028,11 @@ def _openSoundDeviceDevice(monkeypatch, hostAPIName="Windows WASAPI", probeFails
 
         def start(self):
             self.active = True
+            if feed is not None:
+                feed(self)
+
+        def stop(self):
+            self.active = False
 
         def close(self):
             self.closed = True
@@ -2089,6 +2105,114 @@ def test_psychtoolboxAcceptsStreamLatency():
 
     assert 'streamLatency' in inspect.signature(
         PsychtoolboxMicrophoneDevice.__init__).parameters
+
+
+# --- Waiting for a sounddevice microphone to warm up ---
+#
+# A device starting up may give silence for a while: a webcam's microphone
+# gave 0.96 s of samples of exactly 0, with its timestamps carrying on as
+# usual, so a recording started then (by a camera recording straight after
+# it's made, say) started silent. Opening waits for sound instead.
+# (Psychtoolbox's is tested with its stream, in test_microphone_ptb_open.py.)
+
+_SILENCE = np.zeros((10, 1), dtype=np.float32)
+_SOUND = np.full((10, 1), 0.1, dtype=np.float32)
+
+
+def _feedBlocks(blocks, interval=0.005):
+    """For `_openSoundDeviceDevice`: have a started stream give its callback
+    `blocks`, one every `interval` (s), from a thread of its own as
+    PortAudio's would, until it's stopped."""
+    def feed(stream):
+        def run():
+            for samples in blocks:
+                if not stream.active:
+                    return
+                tNow = time.monotonic()
+                stream.settings['callback'](
+                    samples, len(samples),
+                    types.SimpleNamespace(
+                        currentTime=tNow, inputBufferAdcTime=tNow - INPUT_LATENCY),
+                    None)
+                time.sleep(interval)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    return feed
+
+
+def test_soundDeviceOpenWaitsForSound(monkeypatch):
+    from psychopy.hardware.microphone._base import BaseMicrophoneDevice
+    monkeypatch.setattr(BaseMicrophoneDevice, "_warmUpTimeout", 1.5)
+    warnings = _collectLogged(monkeypatch, "warning")
+
+    device, _ = _openSoundDeviceDevice(
+        monkeypatch, feed=_feedBlocks([_SILENCE] * 20 + [_SOUND] * 1000))
+    try:
+        assert device._heardSound
+        assert warnings == []
+    finally:
+        device.close()
+
+
+def test_soundDeviceOpenWarnsAboutSilence(monkeypatch):
+    """A device giving only silence (a muted microphone, or a virtual device
+    with nothing playing into it) is waited for until the timeout, with a
+    warning."""
+    from psychopy.hardware.microphone._base import BaseMicrophoneDevice
+    monkeypatch.setattr(BaseMicrophoneDevice, "_warmUpTimeout", 0.1)
+    warnings = _collectLogged(monkeypatch, "warning")
+
+    tStart = time.monotonic()
+    device, _ = _openSoundDeviceDevice(
+        monkeypatch, feed=_feedBlocks([_SILENCE] * 1000))
+    try:
+        assert time.monotonic() - tStart >= 0.1
+        assert not device._heardSound
+        assert len(warnings) == 1 and "only silence" in warnings[0]
+    finally:
+        device.close()
+
+
+def test_soundDeviceOpenOnARunningDeviceDoesntWait(monkeypatch):
+    """A device already running (opened by something else) gives sound from
+    its first block, so isn't waited for."""
+    from psychopy.hardware.microphone import _base
+    monkeypatch.setattr(_base.BaseMicrophoneDevice, "_warmUpTimeout", 1.5)
+    slept = []
+
+    class _Time:
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def sleep(self, secs):
+            slept.append(secs)
+            time.sleep(secs)
+
+    monkeypatch.setattr(_base, "time", _Time())
+
+    def feedAtOnce(stream):
+        tNow = time.monotonic()
+        stream.settings['callback'](
+            _SOUND, len(_SOUND),
+            types.SimpleNamespace(
+                currentTime=tNow, inputBufferAdcTime=tNow - INPUT_LATENCY),
+            None)
+
+    device, _ = _openSoundDeviceDevice(monkeypatch, feed=feedAtOnce)
+
+    assert device._heardSound
+    assert slept == []
+
+
+def test_warmUpNotWaitedForWithNoTimeout(monkeypatch):
+    """`_warmUpTimeout` of 0 opens a device without waiting, or warning."""
+    warnings = _collectLogged(monkeypatch, "warning")
+
+    device, _ = _openSoundDeviceDevice(monkeypatch)
+
+    assert not device._heardSound
+    assert warnings == []
 
 
 # --- Choosing a sounddevice microphone on Linux ---

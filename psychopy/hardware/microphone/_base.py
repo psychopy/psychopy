@@ -48,6 +48,10 @@ class BaseMicrophoneDevice(BaseDevice):
     # only a few ms of audio, shorter than the time frame asked for.
     _recentSecs = 2.0
     _recentSamples = None
+    # Longest to wait (s), once the stream has started capturing, for the
+    # device to give sound rather than silence (see `_waitOutWarmUp`), 0 not
+    # to wait
+    _warmUpTimeout = 1.5
 
     @staticmethod
     def isAvailable():
@@ -433,6 +437,65 @@ class BaseMicrophoneDevice(BaseDevice):
                 return False
             self._pollForSamples()
             time.sleep(0.001)
+
+        return True
+
+    def _waitOutWarmUp(self, heardSound, poll=None, interval=0.005):
+        """Wait, once the stream has started capturing, for the device to give
+        sound rather than silence.
+
+        Some devices give silence (samples of exactly 0) for a while after
+        capture starts on them: a webcam's microphone (Live! Cam Sync 1080p,
+        Core Audio) gave 0.96-0.97 s of it, through sounddevice and
+        Psychtoolbox alike (0.48 s once, after being left closed for 20 s).
+        The stream's timestamps carry on as usual through it, so the silence
+        stands in for what was captured then, rather than delaying it: a
+        recording started then starts silent, by up to a second, and nothing
+        says so. That's the device starting up, not the stream: a second
+        stream opened on it while one was running got sound from its first
+        sample, so waiting here costs nothing for a device already running.
+
+        An input which is silent (a muted microphone, or a virtual device with
+        nothing playing into it) can't be told apart from one still starting
+        up, so it's waited for until `_warmUpTimeout`, with a warning.
+
+        Parameters
+        ----------
+        heardSound : callable
+            Returns whether the stream has given any sound yet.
+        poll : callable or None
+            Called each time round, for backends whose stream has to be read
+            for its samples.
+        interval : float
+            How often (s) to check.
+
+        Returns
+        -------
+        bool
+            `True` if the device gave sound in time.
+
+        """
+        if not self._warmUpTimeout:
+            return heardSound()
+
+        tStart = time.monotonic()
+        while not heardSound():
+            waited = time.monotonic() - tStart
+            if waited >= self._warmUpTimeout:
+                logging.warning(
+                    "Microphone #{} gave only silence for {:.1f} s after "
+                    "starting, so recordings may be silent. That's to be "
+                    "expected of a muted microphone or a virtual device; "
+                    "otherwise it may be taking longer than that to start "
+                    "up.".format(self._device.deviceIndex, waited))
+                return False
+            if poll is not None:
+                poll()
+            time.sleep(interval)
+
+        logging.debug(
+            "Microphone #{} gave sound {:.3f} s after starting.".format(
+                self._device.deviceIndex, time.monotonic() - tStart))
 
         return True
 
