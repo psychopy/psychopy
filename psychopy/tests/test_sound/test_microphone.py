@@ -1344,6 +1344,14 @@ def _makeCameraClient(mic, tStart, tStop):
     cam._tRecordingStopRequested = tStop
     cam._recordingBuffer = []
     cam._nRecordedFrames = 0
+    cam._tFirstAudioSample = -1.0
+    # no video: no frames have been recorded, and the video side has finished
+    cam._recordingRequested = False
+    cam._tRecordingStart = -1.0
+    cam._tLastRecordedFrame = -1.0
+    cam._capture = None
+    cam._movieWriterLock = threading.RLock()
+    cam._movieWriter = None
     if hasattr(mic, 'bind'):
         mic.bind(cam)
 
@@ -1507,6 +1515,60 @@ def test_cameraRecordLeavesOutAudioFromBetweenRecordings(backend):
     giveBlock(_blockSamples(DEVICE_NOW + 0.4), DEVICE_NOW + 0.4)
 
     assert _bufferTimes(cam._recordingBuffer) == _msRange(400, 500)
+
+
+# --- When a recording's audio began ---
+#
+# The Camera lines its audio track up with its video track. For that it has to
+# know when the first sample of its recording was captured, which is the
+# requested start if the stream was already running then, but later if not.
+
+@pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
+def test_firstSampleTimeIsTheRequestedStart(backend):
+    device, giveBlock = _makeStreamingDevice(backend)
+    cam = _makeCameraClient(device, DEVICE_NOW + 0.030, None)
+
+    giveBlock(_blockSamples(DEVICE_NOW), DEVICE_NOW)
+    assert cam._tFirstAudioSample == pytest.approx(DEVICE_NOW + 0.030)
+
+    # and later blocks leave it where it is
+    giveBlock(_blockSamples(DEVICE_NOW + 0.1), DEVICE_NOW + 0.1)
+    assert cam._tFirstAudioSample == pytest.approx(DEVICE_NOW + 0.030)
+
+
+@pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
+def test_firstSampleTimeWhenStreamStartedLate(backend):
+    """The stream's first block came after the requested start."""
+    device, giveBlock = _makeStreamingDevice(backend)
+    cam = _makeCameraClient(device, DEVICE_NOW, None)
+
+    giveBlock(_blockSamples(DEVICE_NOW + 0.2), DEVICE_NOW + 0.2)
+    assert cam._tFirstAudioSample == pytest.approx(DEVICE_NOW + 0.2)
+
+
+@pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
+def test_firstSampleTimeNotSetBeforeTheRecording(backend):
+    device, giveBlock = _makeStreamingDevice(backend)
+    cam = _makeCameraClient(device, DEVICE_NOW + 0.5, None)
+
+    giveBlock(_blockSamples(DEVICE_NOW), DEVICE_NOW)
+    assert cam._tFirstAudioSample == -1.0
+
+
+@pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
+def test_cameraAudioStartsAtTheFirstFrame(backend):
+    """The audio track was saved from the requested start, and the video
+    track from the first frame after it, so the sound led the picture."""
+    device, giveBlock = _makeStreamingDevice(backend)
+    cam = _makeCameraClient(device, DEVICE_NOW, None)
+    cam._tRecordingStart = DEVICE_NOW + 0.025  # the first frame
+
+    giveBlock(_blockSamples(DEVICE_NOW), DEVICE_NOW)
+    giveBlock(_blockSamples(DEVICE_NOW + 0.1), DEVICE_NOW + 0.1)
+
+    audio = cam._getRecordedAudio()
+    times = (np.round(audio.samples[:, 0] * TIME_SCALE) + TIME_OFFSET)
+    assert times.astype(int).tolist() == _msRange(25, 200)
 
 
 # --- Psychtoolbox clock drift ---

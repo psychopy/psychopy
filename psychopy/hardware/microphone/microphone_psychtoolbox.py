@@ -1950,8 +1950,11 @@ class PsychtoolboxMicrophoneDevice(BaseMicrophoneDevice, aliases=["mic", "microp
                 if reqStartTime < absBlockEndTime and (
                         reqStopTime is None or absBlockStartTime < reqStopTime):
                     # drop samples from before the requested start or after the requested stop
-                    block = self._rtBuffer[
-                        self._getRecordingSlice(mic, absBlockStartTime, sampleCount)]
+                    recordingSlice = self._getRecordingSlice(
+                        mic, absBlockStartTime, sampleCount)
+                    block = self._rtBuffer[recordingSlice]
+                    self._noteFirstSample(
+                        mic, absBlockStartTime, recordingSlice)
                     if len(block):
                         mic._recordingBuffer.append(block)
                         mic._nRecordedFrames += len(block)

@@ -604,27 +604,39 @@ class TestCameraScheduledRecording:
                 savedFrames, framesAtStopCall))
 
     def test_stopWithoutWhenStopsImmediately(self):
-        """`stop()` with no `when` should end the recording there and then."""
+        """`stop()` with no `when` should end the recording there and then.
+
+        Frames captured before the stop which are still on their way from the
+        camera go into the recording as they arrive, but nothing captured
+        after it does.
+
+        """
         self.cam.open()
 
         self.cam.record()
         self._pumpFor(0.5)
 
         self.cam.stop()
-        framesAtStopCall = self.cam.frameCount
+        stopTime = self.cam._tRecordingStopRequested
 
         assert not self.cam.isRecording, (
             "Still recording after an immediate `stop()`.")
-        # an immediate stop takes effect as it is called, so it never shows up
-        # as pending
-        assert not self.cam.isStopping, (
-            "Reported a pending stop after an immediate `stop()`.")
 
         self._pumpFor(0.5)
 
-        assert self.cam.frameCount == framesAtStopCall, (
+        # the last of the frames have arrived by now
+        assert not self.cam.isStopping, (
+            "Still waiting on frames 0.5s after an immediate `stop()`.")
+        assert self.cam._tLastRecordedFrame < stopTime, (
+            "Recorded a frame captured {:.3f}s after an immediate "
+            "`stop()`.".format(self.cam._tLastRecordedFrame - stopTime))
+
+        framesAfterTail = self.cam.frameCount
+        self._pumpFor(0.3)
+
+        assert self.cam.frameCount == framesAfterTail, (
             "Frame count moved from {} to {} after an immediate "
-            "`stop()`.".format(framesAtStopCall, self.cam.frameCount))
+            "`stop()`.".format(framesAfterTail, self.cam.frameCount))
 
     def test_scheduledStopClosesWithoutPolling(self):
         """A scheduled stop should still complete if frames stop arriving.

@@ -370,6 +370,36 @@ class BaseMicrophoneDevice(BaseDevice):
 
         return slice(start, stop)
 
+    def _noteFirstSample(self, client, absBlockStartTime, recordingSlice):
+        """Note when the first sample of a client's recording was captured.
+
+        Call this with the slice `_getRecordingSlice()` gave for a block before
+        its samples are added to the client's recording. The first block to
+        add any sets the client's `_tFirstAudioSample` to the capture time of
+        its first sample in the recording, in this device's timebase. That is
+        the requested start time if the stream was already running then, and
+        later if it was not. Clients which line their recording up with
+        something else, such as a camera lining its audio track up with its
+        video track, read it from there.
+
+        Parameters
+        ----------
+        client : object
+            Bound client, which has the attribute `_nRecordedFrames`.
+        absBlockStartTime : float
+            Time the first sample in the block was captured, in this device's
+            timebase.
+        recordingSlice : slice
+            Samples of the block within the client's recording.
+
+        """
+        if client._nRecordedFrames or \
+                recordingSlice.stop <= recordingSlice.start:
+            return  # not the first samples of the recording
+
+        client._tFirstAudioSample = \
+            absBlockStartTime + recordingSlice.start / self._sampleRateHz
+
     def waitForSamples(self, untilTime, timeout=0.5):
         """Wait until the stream has delivered the samples captured up to a
         given time.
