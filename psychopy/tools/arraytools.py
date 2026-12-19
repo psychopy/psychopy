@@ -284,24 +284,32 @@ def snapto(values, points):
         assert snappedLabelPositions = [-1, -0.6, -0.4, 0.4, 0.6, 1]
     """
 
-    # Force values to 1d numpy arrays, though keep track of original shape of x
-    ogShape = numpy.asarray(values).shape
-    values = numpy.asarray(values).reshape((1, -1))
-    points = numpy.asarray(points).reshape((1, -1))
+    # Flatten values and points to 1D while preserving the original shape of values
+    valuesArr = numpy.asarray(values)
+    ogShape = valuesArr.shape
+    values1d = valuesArr.reshape(-1)
+    points1d = numpy.asarray(points).reshape(-1)
 
-    # Get sort order of values and points
-    valuesi = numpy.argsort(values[0])
-    pointsi = numpy.argsort(points[0])
-    # Shift values indices to sit evenly within points indices
-    valuesi -= min(pointsi)
-    valuesi = valuesi / max(valuesi) * max(pointsi)
-    valuesi = valuesi.round().astype(int)
-    # Get indices of points corresponding to each x value
-    i = pointsi[valuesi]
-    # Get corresponding points
-    snapped1d = points[0, i]
-    # Reshape to original shape of x
-    snapped = snapped1d.reshape(ogShape)
+    if values1d.size == 0:
+        return numpy.empty(ogShape, dtype=points1d.dtype)
+    if points1d.size == 0:
+        raise ValueError("parameter `points` must contain at least one value")
+
+    # For a single value, avoid 0/0 rank scaling and pick the closest target point
+    if values1d.size == 1:
+        nearestIdx = int(numpy.argmin(numpy.abs(points1d - values1d[0])))
+        return numpy.asarray(points1d[nearestIdx]).reshape(ogShape)
+
+    # Compute each value's rank (0 = smallest .. n-1 = largest) so unsorted inputs
+    # map in rank order rather than via the inverse sort permutation, while keeping
+    # Slider's even rank distribution across clustered ticks intact.
+    valueRanks = numpy.argsort(numpy.argsort(values1d))
+    pointOrder = numpy.argsort(points1d)
+    # Map value ranks evenly across the sorted point indices
+    scaledIdx = (valueRanks / (values1d.size - 1)) * (points1d.size - 1)
+    i = pointOrder[numpy.rint(scaledIdx).astype(int)]
+    # Get corresponding points and reshape back to original shape
+    snapped = points1d[i].reshape(ogShape)
 
     return snapped
 
@@ -359,12 +367,12 @@ def createLumPattern(patternType, res, texParams=None, maskParams=None):
     else:
         raise TypeError('parameter `texParams` must be type `dict` or `None`')
 
-    # mask parameters for additional parameters to control how maks are applied
+    # mask parameters for additional parameters to control how masks are applied
     allMaskParams = {'fringeWidth': 0.2, 'sd': 3}
     if isinstance(maskParams, dict):  # specified, override defaults if so
         allMaskParams.update(maskParams)
-    elif maskParams is None:  # if not specified, use empty dict
-        allMaskParams = {}
+    elif maskParams is None:  # if not specified, keep default mask parameters
+        pass
     else:
         raise TypeError('parameter `maskParams` must be type `dict` or `None`')
 
@@ -445,8 +453,8 @@ def createLumPattern(patternType, res, texParams=None, maskParams=None):
     elif patternType == "radRamp":  # a radial ramp
         rad = _makeRadialMatrix(res)
         intensity = 1 - 2 * rad
-        # clip off the corners (circular)
-        intensity = numpy.where(rad < -1, intensity, -1)
+        # Keep radial gradient inside the unit circle (rad <= 1) and clip corners to -1
+        intensity = numpy.where(rad <= 1, intensity, -1)
     elif patternType == "raisedCos":  # A raised cosine
         hammingLen = 1000  # affects the 'granularity' of the raised cos
         rad = _makeRadialMatrix(res)
