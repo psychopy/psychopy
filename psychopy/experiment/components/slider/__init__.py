@@ -361,7 +361,8 @@ class SliderComponent(BaseVisualComponent):
 
         # write the actual code
         storeTime = self.params['storeRatingTime'].val
-        if self.params['storeRating'].val or storeTime:
+        storeHistory = self.params['storeHistory'].val
+        if self.params['storeRating'].val or storeTime or storeHistory:
             if currLoop.type in ['StairHandler', 'QuestHandler']:
                 msg = ("# NB PsychoPy doesn't handle a 'correct answer' "
                        "for Slider events so doesn't know what to "
@@ -395,7 +396,8 @@ class SliderComponent(BaseVisualComponent):
 
         # write the actual code
         storeTime = self.params['storeRatingTime'].val
-        if self.params['storeRating'].val or storeTime:
+        storeHistory = self.params['storeHistory'].val
+        if self.params['storeRating'].val or storeTime or storeHistory:
             if currLoop.type in ['StairHandler', 'QuestHandler']:
                 msg = ("/* NB PsychoPy doesn't handle a 'correct answer' "
                        "for Slider events so doesn't know what to "
