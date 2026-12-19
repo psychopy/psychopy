@@ -743,7 +743,7 @@ class TrialHandler(_BaseTrialHandler):
     def addData(self, thisType, value, position=None):
         """Add data for the current trial
         """
-        self.data.add(thisType, value, position=None)
+        self.data.add(thisType, value, position=position)
         if self.getExp() != None:  # update the experiment handler too
             self.getExp().addData(thisType, value)
 
@@ -1348,17 +1348,58 @@ class TrialHandler2(_BaseTrialHandler, FileSaveMixin):
         isTrials : bool
             Filter for only loops which have isTrials checked
         """
+        if self.upcomingTrials is None:
+            self.calculateUpcoming()
         # if given an integer, assume they're wanting to replay an elapsed trial
-        if isinstance(trial, int):
-            if trial < len(self.elapsedTrials):
-                trial = self.elapsedTrials[trial]
+        if isinstance(trial, int) and not isinstance(trial, bool):
+            if 0 <= trial < len(self.elapsedTrials):
+                prevTrial = self.elapsedTrials[trial]
+                trial = Trial(
+                    self,
+                    thisN=prevTrial.thisN,
+                    thisRepN=prevTrial.thisRepN,
+                    thisTrialN=prevTrial.thisTrialN,
+                    thisIndex=prevTrial.thisIndex,
+                    data=dict(prevTrial),
+                )
             else:
-                raise IndexError(f"Cannot replay trial {trial} as fewer than {trial} trials have elapsed.")
-        # if given a dict, create a Trial from it
-        if isinstance(trial, dict):
-            trial = Trial(self, **trial)
+                raise IndexError(
+                    f"Cannot replay trial {trial} as only "
+                    f"{len(self.elapsedTrials)} trials have elapsed."
+                )
+        # if given a plain dict (not already a Trial, since Trial subclasses dict),
+        # create a Trial from it
+        elif isinstance(trial, dict) and not isinstance(trial, Trial):
+            if (
+                trial.get('type') == 'trial_data'
+                and {'thisN', 'thisRepN', 'thisTrialN', 'thisIndex'}.issubset(trial)
+            ):
+                trial = Trial(
+                    self,
+                    thisN=trial['thisN'],
+                    thisRepN=trial['thisRepN'],
+                    thisTrialN=trial['thisTrialN'],
+                    thisIndex=trial['thisIndex'],
+                    data=trial.get('data'),
+                )
+            else:
+                thisIndex = (
+                    self.trialList.index(trial) if trial in self.trialList else -1
+                )
+                trial = Trial(
+                    self,
+                    thisN=self.thisN + 1,
+                    thisRepN=max(self.thisRepN, 0),
+                    thisTrialN=self.thisTrialN + 1,
+                    thisIndex=thisIndex,
+                    data=trial,
+                )
+        elif not isinstance(trial, Trial):
+            raise TypeError(
+                f"Expected Trial, dict, or int for trial, got {type(trial).__name__}."
+            )
         # set the given trial to be the first upcoming trial
-        self.upcomingTrials.prepend(trial)
+        self.upcomingTrials.insert(0, trial)
     
     def getCurrentTrial(self):
         """
@@ -1522,7 +1563,7 @@ class TrialHandler2(_BaseTrialHandler, FileSaveMixin):
                 if hasattr(tmpData, 'tolist'):  # is a numpy array
                     strVersion = str(tmpData.tolist())
                     # for numeric data replace None with a blank cell
-                    if tmpData.dtype.kind not in ['SaUV']:
+                    if tmpData.dtype.kind not in 'SaUV':
                         strVersion = strVersion.replace('None', '')
                 elif tmpData in [None, 'None']:
                     strVersion = ''
@@ -2068,8 +2109,8 @@ class TrialHandlerExt(TrialHandler):
         # if there's no trial weights, then the current position is simply
         # [trialIndex, nRepetition]
         if self.trialWeights is None:
-            repN = sum(self['ran'][self.trials.thisIndex]) - 1
-            position = [self.trials.thisIndex, repN]
+            repN = int(round(np.sum(self.data['ran'][self.thisIndex]))) - 1
+            position = [self.thisIndex, repN]
         else:
             # if there are trial weights, the situation is slightly more
             # involved, because the same index can be repeated for a number
@@ -2107,8 +2148,8 @@ class TrialHandlerExt(TrialHandler):
         # if there's no trial weights, then the current position is
         # simply [trialIndex, nRepetition]
         if self.trialWeights is None:
-            repN = sum(self['ran'][self.trials.thisIndex])
-            position = [self.trials.thisIndex, repN]
+            repN = int(round(np.sum(self.data['ran'][self.thisIndex])))
+            position = [self.thisIndex, repN]
         else:
             # if there are trial weights, the situation is slightly more
             # involved, because the same index can be repeated for a
@@ -2434,8 +2475,8 @@ class TrialHandlerExt(TrialHandler):
                         else:
                             firstRowIndex = sum(self.trialWeights[:tti])
                             _tw = self.trialWeights[tti]
-                            row = firstRowIndex + rep % _tw
-                            col = int(rep // _tw)
+                            row = firstRowIndex + trep % _tw
+                            col = int(trep // _tw)
                             nextEntry[prmName] = self.data[prmName][row][col]
                     else:
                         # allow a null value if this parameter wasn't
