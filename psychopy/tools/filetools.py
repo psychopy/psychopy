@@ -51,8 +51,8 @@ def _synonymiseExtensions(assets):
         # Skip if no ext
         if "." not in key:
             continue
-        # Get stem and ext
-        stem, ext = key.split(".")
+        # Split on the final dot so filenames containing extra dots keep their full stem
+        stem, ext = key.rsplit(".", 1)
         # Synonymise image types
         imgTypes = ("png", "jpg", "jpeg")
         if ext in imgTypes:
@@ -357,10 +357,10 @@ class DictStorage(dict):
         """
         if filename is None:
             filename = self.filename
-        # make sure the folder exists
+        # Make sure the parent folder exists when filename includes a directory
         folder = os.path.split(filename)[0]
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
+        if folder and not os.path.isdir(folder):
+            os.makedirs(folder, exist_ok=True)
         # save the file as json
         with open(filename, 'wb') as f:
             json_str = json.dumps(self, indent=2, sort_keys=True)
