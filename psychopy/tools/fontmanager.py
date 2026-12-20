@@ -543,8 +543,9 @@ class GLFont:
                       .format(note, self.name))
         face = ft.Face(str(self.filename))  # ft.Face doesn't support Pathlib
 
+        # FreeType's `get_chars()` yields `(charcode, glyph_index)` pairs.
         chrs = (list(face.get_chars()))[:nMax]
-        charcodes = [chr(c[1]) for c in chrs]
+        charcodes = [chr(c[0]) for c in chrs]
         self.fetch(charcodes, face=face)
         logging.debug("Preloading of glyph set for Texture Font {} complete"
                       .format(self.name))
@@ -1004,7 +1005,14 @@ class FontManager():
         """For the given family, a list of style names supported is
         returned.
         """
-        style_dict = self._fontInfos.get(family_name)
+        style_dict = None
+        if isinstance(family_name, str):
+            # FontManager keys `_fontInfos` by filesystem-encoded bytes from
+            # FreeType, so check the encoded key before falling back to raw.
+            encoded_name = family_name.encode(sys.getfilesystemencoding())
+            style_dict = self._fontInfos.get(encoded_name)
+        if style_dict is None:
+            style_dict = self._fontInfos.get(family_name)
         if style_dict:
             return list(style_dict.keys())
 
@@ -1026,10 +1034,12 @@ class FontManager():
         if type(fontName) != bytes:
             fontName = bytes(fontName, sys.getfilesystemencoding())
         # Convert value of "bold" to a numeric font weight
-        if bold in _weightMap or str(bold).lower().strip() in _weightMap:
+        if bold in _weightMap:
             bold = _weightMap[bold]
+        elif str(bold).lower().strip() in _weightMap:
+            bold = _weightMap[str(bold).lower().strip()]
         else:
-            bold = _weightMap[False] # Default to regular
+            bold = _weightMap[False]  # Default to regular
         style_dict = self._fontInfos.get(fontName)
         if not style_dict:
             if not fallback:
@@ -1176,7 +1186,9 @@ class FontManager():
 
         fi_list = []
         for fp in fontPaths:
-            self.addFontFile(fp, monospaceOnly)
+            added = self.addFontFile(fp, monospaceOnly)
+            if added:
+                fi_list.extend(added)
         self.fontStyles.sort()
 
         return fi_list
@@ -1258,11 +1270,19 @@ class FontManager():
         italic = False # Default false
         if s.find('italic') >= 0 or s.find('oblique') >= 0:
             italic = True
-        # Work out font weight
-        bold = _weightMap[False] # Default regular weight
-        for key in _weightMap:
+        # Work out font weight by matching longer weight names first so
+        # compound names like "semibold" or "extralight" are not overwritten
+        # by shorter substrings such as "bold" or "light".
+        bold = _weightMap[False]  # Default regular weight
+        weight_keys = sorted(
+            (key for key in _weightMap if not isinstance(key, bool)),
+            key=lambda key: len(str(key)),
+            reverse=True,
+        )
+        for key in weight_keys:
             if s.find(str(key)) >= 0:
                 bold = _weightMap[key]
+                break
         return bold, italic
 
     def _createFontInfo(self, fp, fface):
@@ -1292,11 +1312,15 @@ class FontManager():
 
     def __del__(self):
         self.font_store = None
-        if self._glFonts:
-            self._glFonts.clear()
+        # Only clear caches owned directly by this instance so deleting a
+        # temporary FontManager never wipes the shared class-level caches.
+        if '_glFonts' in self.__dict__:
+            if self._glFonts:
+                self._glFonts.clear()
             self._glFonts = None
-        if self._fontInfos:
-            self._fontInfos.clear()
+        if '_fontInfos' in self.__dict__:
+            if self._fontInfos:
+                self._fontInfos.clear()
             self._fontInfos = None
 
 class FontFinder:
