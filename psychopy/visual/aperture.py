@@ -96,7 +96,7 @@ class Aperture(MinimalStim, ContainerMixin):
         if self.__dict__['filename']:
             self._shape = ImageStim(
                 win=self.win, image=self.__dict__['filename'],
-                pos=pos, size=size, autoLog=False, units=self.units)
+                pos=pos, size=size, ori=ori, autoLog=False, units=self.units)
         else:
             # With a multisampled FBO, the mask is drawn multisampled so that
             # every sample of the stencil buffer gets its own value. Drawn
@@ -107,7 +107,8 @@ class Aperture(MinimalStim, ContainerMixin):
             msaaFBO = getattr(self.win, '_frameBufferResolve', None) is not None
             self._shape = ShapeStim(
                 win=self.win, vertices=vertices, fillColor=1, lineColor=None, colorSpace='rgb',
-                interpolate=msaaFBO, pos=pos, size=size, anchor=anchor, autoLog=False, units=self.units)
+                interpolate=msaaFBO, pos=pos, size=size, ori=ori, anchor=anchor, autoLog=False,
+                units=self.units)
             self.vertices = self._shape.vertices
             self._needVertexUpdate = True
 
@@ -264,6 +265,7 @@ class Aperture(MinimalStim, ContainerMixin):
     @anchor.setter
     def anchor(self, value):
         WindowMixin.anchor.fset(self._shape, value)
+        self._shape._needVertexUpdate = True
 
     def setAnchor(self, value, log=None):
         setAttribute(self, 'anchor', value, log)
@@ -312,6 +314,18 @@ class Aperture(MinimalStim, ContainerMixin):
         """The size of the aperture in pixels
         """
         return self._shape._size.pix
+
+    @property
+    def verticesPix(self):
+        """The vertices of the aperture in pixels, accounting for size, ori,
+        pos, anchor, flip and units.
+        """
+        # ShapeStim keeps tessellated triangles in verticesPix and the polygon
+        # outline in _borderPix; use the outline when available so contains()
+        # and overlaps() do not fail on internal seams or concave cutouts.
+        if hasattr(self._shape, 'border'):
+            return self._shape._borderPix
+        return self._shape.verticesPix
 
     @attributeSetter
     def enabled(self, value):
