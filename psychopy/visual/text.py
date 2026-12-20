@@ -9,6 +9,8 @@
 # Distributed under the terms of the GNU General Public License (GPL).
 
 
+import os
+
 from .textbox2 import TextBox2
 from psychopy.tools.attributetools import attributeSetter, setAttribute
 
@@ -80,6 +82,10 @@ class TextStim(TextBox2):
             height = defaultLetterHeight[units]
         if wrapWidth is None:
             wrapWidth = defaultWrapWidth[units]
+        # Register custom font files before TextBox2 resolves the requested font.
+        fontFiles = self._normalizeFontFiles(fontFiles)
+        if fontFiles:
+            self.fontMGR.addFontFiles(fontFiles)
         # initialise a textbox
         TextBox2.__init__(
             self,
@@ -115,15 +121,29 @@ class TextStim(TextBox2):
             editable=False,
             padding=0
         )
-        # add any font files
-        self.fontFiles = fontFiles
+        # Store the normalized list without registering or reloading twice.
+        self.__dict__['fontFiles'] = fontFiles
         # legacy attributes
         self.antialias = True
 
+    @staticmethod
+    def _normalizeFontFiles(value):
+        if not value:
+            return []
+        if isinstance(value, (str, os.PathLike)):
+            return [value]
+        return list(value)
+
     @attributeSetter
     def fontFiles(self, value):
-        # any font files added this way, add them to font manager
-        self.fontMGR.addFontFiles(value)
+        files = self._normalizeFontFiles(value)
+        # Store in __dict__ so reading stim.fontFiles returns the file list.
+        self.__dict__['fontFiles'] = files
+        # Register newly supplied font files and reload the active font if loaded.
+        if files:
+            self.fontMGR.addFontFiles(files)
+            if self.__dict__.get('glFont') is not None and 'font' in self.__dict__:
+                self.font = self.font
         
     @attributeSetter
     def anchorHoriz(self, value):
@@ -161,8 +181,9 @@ class TextStim(TextBox2):
     @attributeSetter
     def wrapWidth(self, value):
         self.__dict__['wrapWidth'] = value
-        # wrap width sets the horizontal size
-        self.size = [value, self.size[1]]
+        # Keep auto-height enabled when height was left unset.
+        height = None if self.__dict__.get('_sizeFits', (False, False))[1] else self.size[1]
+        self.size = [value, height]
 
     @property
     def posPix(self):
@@ -173,11 +194,3 @@ class TextStim(TextBox2):
         Legacy function, does nothing. Opacity is updated as soon as it's set now.
         """
         pass
-    
-    def _updateVertices(self):
-        # update as normal
-        TextBox2._updateVertices(self)
-        # shrinkwrap to text height
-        tight = getattr(self._tightSize, self.units)
-        if tight[1] > 0 and tight[1] != self.size[1]:
-            self.size = [self.size[0], tight[1]]
