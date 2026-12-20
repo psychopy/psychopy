@@ -25,6 +25,7 @@ __all__ = [
 ]
 
 import importlib
+import importlib.util
 import json
 import sys
 import os
@@ -160,14 +161,12 @@ class TranscriptionResult:
         self._confidence = 0.0  
         self._response = None
         self._expectedWords = None
-        self._requestFailed = True
-        self._unknownValue = True
 
     def __repr__(self):
         return (f"TranscriptionResult(words={self._words}, "
-                f"unknownValue={self._unknownValue}, ",
-                f"requestFailed={self._requestFailed}, ",
-                f"engine={self._engine}, ",
+                f"unknownValue={self._unknownValue}, "
+                f"requestFailed={self._requestFailed}, "
+                f"engine={self._engine}, "
                 f"language={self._language})")
 
     def __str__(self):
@@ -211,11 +210,18 @@ class TranscriptionResult:
         """
         Values from self.response, parsed into a `dict`.
         """
+        if self.response is None:
+            return None
+        if isinstance(self.response, dict):
+            return self.response
         return json.loads(self.response)
 
     @responseData.setter
     def responseData(self, val):
-        self._response = str(val)
+        if val is None:
+            self._response = None
+        else:
+            self._response = json.dumps(val)
 
     @property
     def wordData(self):
@@ -325,7 +331,7 @@ class TranscriptionResult:
     @engine.setter
     def engine(self, value):
         if value == 'sphinx':
-            if not haveSphinx:
+            if importlib.util.find_spec("pocketsphinx") is None:
                 raise ModuleNotFoundError(
                     "To perform built-in (local) transcription you need to "
                     "have pocketsphinx installed (pip install pocketsphinx)")
@@ -489,6 +495,15 @@ class PocketSphinxTranscriber(BaseTranscriber):
 
         return toReturn
     
+    @staticmethod
+    def _importBackends():
+        import speech_recognition as sr
+        try:
+            import pocketsphinx
+        except (ImportError, ModuleNotFoundError):
+            raise RecognizerEngineNotFoundError()
+        return sr, pocketsphinx
+
     def transcribe(self, audioClip, modelConfig=None, decoderConfig=None):
         """Perform speech-to-text conversion on the provided audio samples using
         CMU Pocket Sphinx.
@@ -510,11 +525,7 @@ class PocketSphinxTranscriber(BaseTranscriber):
             Transcription result object.
 
         """
-        import speech_recognition as sr
-        try:
-            import pocketsphinx
-        except (ImportError, ModuleNotFoundError):
-            raise RecognizerEngineNotFoundError()
+        sr, pocketsphinx = self._importBackends()
         
         # warmup the engine, not used here but needed for compatibility
         if audioClip is None:
@@ -543,6 +554,8 @@ class PocketSphinxTranscriber(BaseTranscriber):
                 "Invalid type for parameter `language`, must be type `str`.")
 
         language = language.lower()
+        # Check requested language against the installed PocketSphinx model packs.
+        sphinxLangs = [lang.lower() for lang in self.getAllModels()]
         if language not in sphinxLangs:  # missing a language pack error
             url = "https://sourceforge.net/projects/cmusphinx/files/" \
                 "Acoustic%20and%20Language%20Models/"
@@ -636,6 +649,11 @@ class GoogleCloudTranscriber(BaseTranscriber):
 
         self._googleCloudClient = client
 
+    @staticmethod
+    def _importSpeechModule():
+        import google.cloud.speech as speech
+        return speech
+
     def transcribe(self, audioClip, modelConfig=None, decoderConfig=None):
         """Transcribe text using Google Cloud.
 
@@ -670,11 +688,11 @@ class GoogleCloudTranscriber(BaseTranscriber):
                 "`psychopy.sound.AudioClip`.")
         
         # import here the first time
-        import google.cloud.speech as speech
-        import google.auth.exceptions
+        speech = self._importSpeechModule()
 
         # defaults
-        languageCode = modelConfig.get('language', 'language_code')
+        modelConfig = {} if modelConfig is None else modelConfig
+        languageCode = modelConfig.get('language', TRANSCR_LANG_DEFAULT)
         model = modelConfig.get('model', 'command_and_search')
         expectedWords = modelConfig.get('expectedWords', None)
 
@@ -694,12 +712,12 @@ class GoogleCloudTranscriber(BaseTranscriber):
         if expectedWords is not None:
             expectedWords, _ = _parseExpectedWords(expectedWords)
             params['speech_contexts'] = \
-                [google.cloud.speech.SpeechContext(phrases=expectedWords)]
+                [speech.SpeechContext(phrases=expectedWords)]
 
         # Detects speech in the audio file
         response = self._googleCloudClient.recognize(
-            config=google.cloud.speech.RecognitionConfig(**params),
-            audio=google.cloud.speech.RecognitionAudio(
+            config=speech.RecognitionConfig(**params),
+            audio=speech.RecognitionAudio(
                 content=audioClip.convertToWAV()))
 
         # package up response
@@ -858,12 +876,12 @@ def setupTranscriber(engine, config=None):
         # try to import it
         try:
             if ":" in engine:
-                group, name = engine.split(":")
+                group, name = engine.split(":", 1)
             else:
-                group, name = str.rsplit(".")
+                group, name = engine.rsplit(".", 1)
             mod = importlib.import_module(group)
             transcriber = getattr(mod, name)
-        except ModuleNotFoundError:
+        except (ModuleNotFoundError, ValueError, AttributeError):
             raise KeyError(
                 f"Could not find transcriber engine from '{engine}'"
             )
