@@ -54,13 +54,13 @@ class PenPositionStim(MinimalStim):
         self.tiltline_width = tiltline_width
         self.tiltline_scalar = tiltline_scalar
         # Create a Gaussian blob stim to use for pen position graphic
-        self.pen_guass = visual.PatchStim(win, units='norm', tex='none',
-                                          mask='gauss', pos=(0, 0),
-                                          colorSpace='rgb255',
-                                          size=(self.min_size, self.min_size),
-                                          color=self.hover_color,
-                                          autoLog=False,
-                                          opacity=0.0)
+        self.pen_guass = visual.GratingStim(win, units='norm', tex='none',
+                                            mask='gauss', pos=(0, 0),
+                                            colorSpace='rgb255',
+                                            size=(self.min_size, self.min_size),
+                                            color=self.hover_color,
+                                            autoLog=False,
+                                            opacity=0.0)
 
         # Create a line stim to use for pen position graphic
         self.pen_tilt_line = visual.Line(win, units='norm', start=[0, 0],
