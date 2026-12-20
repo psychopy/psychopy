@@ -122,9 +122,9 @@ class FFPyPlayerMovieFileReader(MovieFileReader):
                 'FFPyPlayer failed to start decoding the movie. Check the '
                 'movie file and decoder options.')
         
-        # go back to first frame
-        self._player.set_pause(True)  # pause the player again
-        self._player.set_mute(False)  # unmute the player
+        # Pause the player and keep it muted while seeking back to the start so
+        # no audio leaks out before playback is explicitly started.
+        self._player.set_pause(True)
 
         # seek to the beginning of the movie
         self._player.seek(0.0, relative=False, accurate=False)
@@ -506,7 +506,17 @@ class FFPyPlayerMovieFileReader(MovieFileReader):
         if self._player is None:
             return
 
-        self._player.set_pause(bool(state))
+        state = bool(state)
+        if state:
+            # Mute before pausing so SDL2 does not play leftover audio buffers
+            # while the video is paused.
+            self._player.set_mute(True)
+            self._player.set_pause(True)
+        else:
+            # Restore the requested mute state before resuming playback.
+            noAudio = bool(self._decoderOpts.get('an', False))
+            self._player.set_mute(self._muted or noAudio)
+            self._player.set_pause(False)
 
     def mute(self, state=True):
         super().mute(state)

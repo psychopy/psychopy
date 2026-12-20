@@ -337,7 +337,8 @@ class VLCMovieFileReader(MovieFileReader):
         self._vlcPlayer.set_time(0)
         self._vlcStreamEnded = False
         self._anchorVLCPTS(0.0)
-        self._vlcPlayer.audio_set_mute(self._muted or noAudio)
+        # Keep VLC muted while paused after loading so no audio bursts out
+        # before playback is explicitly started.
 
         # Hold the first frame at a PTS of exactly zero so that it is the frame
         # found for the start of the movie, as with the other backends.
@@ -804,7 +805,17 @@ class VLCMovieFileReader(MovieFileReader):
         if self._vlcPlayer is None:
             return
 
-        self._setVLCPaused(state)
+        state = bool(state)
+        if state:
+            # Mute before pausing so VLC does not emit queued audio while
+            # paused.
+            self._vlcPlayer.audio_set_mute(True)
+            self._setVLCPaused(True)
+        else:
+            # Restore the requested mute state before resuming playback.
+            noAudio = bool(self._decoderOpts.get('an', False))
+            self._vlcPlayer.audio_set_mute(self._muted or noAudio)
+            self._setVLCPaused(False)
 
     def mute(self, state=True):
         super().mute(state)

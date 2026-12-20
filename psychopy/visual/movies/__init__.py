@@ -1092,9 +1092,9 @@ class MovieStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
         
         self._player.open()
 
-        if self._noAudio and self._decoderPlaysAudio:
-            # and muted too, should the decoder not leave the audio out (the
-            # `ffpyplayer` reader unmutes itself once it has opened)
+        if self._decoderPlaysAudio:
+            # Keep self-playing decoders muted after loading until
+            # `_startPlayer()` unmutes them on `play()`.
             self._player.mute(True)
 
         logging.debug(
@@ -1645,7 +1645,7 @@ class MovieStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
             Path to movie file. Must be a format that FFMPEG supports.
 
         """
-        self.setMovie(filename=filename)
+        self.setMovie(filename)
 
     def unload(self, log=True):
         """Stop and unload the movie.
@@ -1656,8 +1656,11 @@ class MovieStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
             Log this event.
 
         """
-        if self._isLoaded:
-            self._player.close()
+        # Guard against partially initialized instances when `__del__` runs
+        # after an early error in `__init__`.
+        if getattr(self, '_isLoaded', False):
+            if getattr(self, '_player', None) is not None:
+                self._player.close()
             self._freeTextureBuffers()  # free buffer before creating a new one
             self._cleanupAudioTrack()
             self._isLoaded = False
@@ -2741,6 +2744,9 @@ class MovieStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
             Log this event.
 
         """
+        if self._player is None:
+            return
+
         if not self._noAudio:
             if self._decoderPlaysAudio:
                 self._player.mute(True)
@@ -2951,6 +2957,8 @@ class MovieStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
         """`True` if the stream audio is muted (`bool`).
         """
         if self._decoderPlaysAudio:
+            if self._player is None:
+                return False
             return self._player.muted
         else:
             if self._audioTrack is not None and hasattr(self._audioTrack, 'volume'):
@@ -2961,7 +2969,8 @@ class MovieStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
     @muted.setter
     def muted(self, value):
         if self._decoderPlaysAudio:
-            self._player.mute(value)
+            if self._player is not None:
+                self._player.mute(value)
         else:
             if self._audioTrack is not None and hasattr(self._audioTrack, 'volume'):
                 self._audioTrack.volume = 0.0 if value else self._volume
@@ -2976,11 +2985,20 @@ class MovieStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
 
         """
         if self._decoderPlaysAudio:
-            currentVolume = self._player.volume
-            self._player.setVolume(currentVolume + amount)
+            currentVolume = (
+                self._player.volume if self._player is not None else self._volume
+            )
+            newVolume = min(max(currentVolume + amount, 0.0), 1.0)
+            self._volume = newVolume
+            if self._player is not None:
+                self._player.setVolume(newVolume)
         else:
             if self._audioTrack is not None and hasattr(self._audioTrack, 'volume'):
-                self._audioTrack.volume = min(self._audioTrack.volume + amount, 1.0)
+                newVolume = min(max(self._audioTrack.volume + amount, 0.0), 1.0)
+                self._audioTrack.volume = newVolume
+                self._volume = newVolume
+            else:
+                self._volume = min(max(self._volume + amount, 0.0), 1.0)
 
     def volumeDown(self, amount=0.05):
         """Decrease the volume by a fixed amount.
@@ -2992,17 +3010,28 @@ class MovieStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
 
         """
         if self._decoderPlaysAudio:
-            currentVolume = self._player.volume
-            self._player.setVolume(currentVolume - amount)
+            currentVolume = (
+                self._player.volume if self._player is not None else self._volume
+            )
+            newVolume = min(max(currentVolume - amount, 0.0), 1.0)
+            self._volume = newVolume
+            if self._player is not None:
+                self._player.setVolume(newVolume)
         else:
             if self._audioTrack is not None and hasattr(self._audioTrack, 'volume'):
-                self._audioTrack.volume = max(self._audioTrack.volume - amount, 0.0)
+                newVolume = min(max(self._audioTrack.volume - amount, 0.0), 1.0)
+                self._audioTrack.volume = newVolume
+                self._volume = newVolume
+            else:
+                self._volume = min(max(self._volume - amount, 0.0), 1.0)
 
     @property
     def volume(self):
         """Volume for the audio track for this movie (`int` or `float`).
         """
         if self._decoderPlaysAudio:
+            if self._player is None:
+                return self._volume
             return self._player.volume
         else:
             if self._audioTrack is not None and hasattr(self._audioTrack, 'volume'):
@@ -3012,12 +3041,15 @@ class MovieStim(BaseVisualStim, DraggingMixin, ColorMixin, ContainerMixin):
 
     @volume.setter
     def volume(self, value):
+        # Always store volume so `_startPlayer()` and reloaded movies preserve
+        # levels configured before playback starts.
+        self._volume = value
         if self._decoderPlaysAudio:
-            self._player.setVolume(value)
+            if self._player is not None:
+                self._player.setVolume(value)
         else:
             if self._audioTrack is not None and hasattr(self._audioTrack, 'volume'):
                 self._audioTrack.volume = value
-            self._volume = value  # store the volume for later use when loading new movies
 
     # --------------------------------------------------------------------------
     # Video and playback information
