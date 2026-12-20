@@ -3313,20 +3313,27 @@ class Caret(ColorMixin):
             self._drawLegacyGL()
             return
 
+        # Look up the window through the owning textbox since Caret stores no
+        # win attribute of its own.
+        textbox = self.textbox
+        win = None if textbox is None else textbox.win
+        if win is None:
+            return
+
         # If no override and conditions are met, or override is True, draw
-        prog = self.win._progSignedFrag
+        prog = win._progSignedFrag
         gt.useProgram(prog)
         gt.setLineWidth(self.width)
         gt.setUniformValue(prog, 'uColor', self._foreColor.rgba1)
         gt.setUniformMatrix(
-            prog, 
-            b'uProjectionMatrix', 
-            self.win.projectionMatrix,
+            prog,
+            b'uProjectionMatrix',
+            win.projectionMatrix,
             transpose=True)
         gt.setUniformMatrix(
-            prog, 
-            b'uModelViewMatrix', 
-            self.win._getPixViewMatrix(),
+            prog,
+            b'uModelViewMatrix',
+            win._getPixViewMatrix(),
             transpose=True)
         gt.drawClientArrays({
             'gl_Vertex': self.vertices}, 'lines')
@@ -3389,9 +3396,13 @@ class Caret(ColorMixin):
         # Figure out how many characters into previous row the cursor was
         charsIn = self.char
         nRows = len(self.textbox._lineLenChars)
-        # If new row is more than total number of rows, move to end of last row
+        if nRows == 0:
+            self.index = 0
+            return
+        # Clamp past-the-end rows to the last row index so summing line lengths
+        # before it does not double-count the final line.
         if value >= nRows:
-            value = nRows
+            value = nRows - 1
             charsIn = self.textbox._lineLenChars[-1]
         # If new row is less than 0, move to beginning of first row
         elif value < 0:
