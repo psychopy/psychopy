@@ -50,6 +50,8 @@ class DataStoreFile():
         self.folderPath = folderPath
         self.filePath = os.path.join(folderPath, fileName)
 
+        if iohub_settings is None:
+            iohub_settings = {}
         if iohub_settings.get('multiple_sessions', False) is False:
             fmode = 'w'
 
@@ -57,6 +59,8 @@ class DataStoreFile():
 
         self.active_experiment_id = None
         self.active_session_id = None
+        self._EXP_COND_DTYPE = None
+        self._activeRunTimeConditionVariableTable = None
 
         self.flushCounter = self.settings.get('flush_interval', 32)
         self._eventCounter = 0
@@ -121,6 +125,12 @@ class DataStoreFile():
         self.flush()
 
     @staticmethod
+    def _decodeText(value):
+        if isinstance(value, bytes):
+            return value.decode('utf-8')
+        return value
+
+    @staticmethod
     def eventTableLabel2ClassName(event_table_label):
         tokens = str(event_table_label[0] + event_table_label[1:].lower() + 'Event').split('_')
         return ''.join([t[0].upper() + t[1:] for t in tokens])
@@ -134,7 +144,7 @@ class DataStoreFile():
         except tables.NoSuchNodeError:
             # Create the group node for the event....
             egtitle = "%s%s Device Events." % (evt_group_label[0].upper(), evt_group_label[1:])
-            self.emrtFile.createGroup(datevts_node, evt_group_label, title=egtitle)
+            getattr(self.emrtFile, create_group)(datevts_node, evt_group_label, title=egtitle)
             return datevts_node._f_get_child(evt_group_label)
 
     def updateDataStoreStructure(self, device_instance, event_class_dict):
@@ -192,11 +202,13 @@ class DataStoreFile():
 
     def createOrUpdateExperimentEntry(self, experimentInfoList):
         experiment_metadata = self.TABLES['EXPERIMENT_METADETA']
-        result = [row for row in experiment_metadata.iterrows() if row['code'] == experimentInfoList[1]]
-        if len(result) > 0:
-            result = result[0]
-            self.active_experiment_id = result['experiment_id']
-            return self.active_experiment_id
+        target_code = self._decodeText(experimentInfoList[1])
+        # Read experiment_id during iteration because PyTables reuses one Row
+        # cursor object across every step of iterrows().
+        for row in experiment_metadata.iterrows():
+            if self._decodeText(row['code']) == target_code:
+                self.active_experiment_id = int(row['experiment_id'])
+                return self.active_experiment_id
         max_id = 0
         id_col = experiment_metadata.col('experiment_id')
         if len(id_col) > 0:
@@ -224,7 +236,6 @@ class DataStoreFile():
 
     def initConditionVariableTable(
             self, experiment_id, session_id, np_dtype):
-        expcv_table = None
         exp_session = [('EXPERIMENT_ID', 'i4'), ('SESSION_ID', 'i4')]
         exp_session.extend(np_dtype)
         np_dtype = []
@@ -265,7 +276,7 @@ class DataStoreFile():
             print2err('Error getting expcv_table for experiment %d, table name: %s' % (experiment_id, expCondTableName))
             printExceptionDetailsToStdErr()
             return False
-        self._activeRunTimeConditionVariableTable = expcv_table
+        self._activeRunTimeConditionVariableTable = experimentConditionVariableTable
         return True
 
     def extendConditionVariableTable(self, experiment_id, session_id, data):
@@ -301,11 +312,15 @@ class DataStoreFile():
 
     def checkIfSessionCodeExists(self, sessionCode):
         if self.emrtFile:
+            if self.active_experiment_id is None:
+                return False
             wclause = 'experiment_id == %d' % (self.active_experiment_id,)
             sessionsForExperiment = self.emrtFile.root.data_collection.session_meta_data.where(wclause)
-            sessionCodeMatch = [sess for sess in sessionsForExperiment if sess['code'] == sessionCode]
-            if len(sessionCodeMatch) > 0:
-                return True
+            target_code = self._decodeText(sessionCode)
+            # Compare decoded text values because PyTables StringCol yields bytes.
+            for sess in sessionsForExperiment:
+                if self._decodeText(sess['code']) == target_code:
+                    return True
             return False
 
     def _handleEvent(self, event):
