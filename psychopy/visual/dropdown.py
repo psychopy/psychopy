@@ -1,3 +1,6 @@
+import math
+import numbers
+
 from psychopy.visual.shape import ShapeStim
 from psychopy.visual.slider import Slider
 from psychopy.visual.button import ButtonStim
@@ -110,7 +113,9 @@ class DropDownCtrl(ButtonStim):
             self.icon.pos = (self.contentBox.pos[0] + self.contentBox.size[0] / 2, self.contentBox.pos[1])
         # Set menu pos
         if hasattr(self, "menu"):
-            pos = self.pos - (self.size * self._vertices.anchorAdjust)
+            # Add anchorAdjust from the outer box to move from anchor pos to box
+            # center, matching TextBox2._placeContent.
+            pos = self.pos + (self.size * self.box._vertices.anchorAdjust)
             pos[1] -= self.menu.size[1] / 2 + self.size[1]
             self.menu.pos = pos
 
@@ -136,6 +141,7 @@ class DropDownCtrl(ButtonStim):
         if value is None:
             value = ""
         self.menu.rating = self.choices.index(value)
+        self.text = value
 
     def draw(self):
         # Check mouse clicks
@@ -156,8 +162,20 @@ class DropDownCtrl(ButtonStim):
         if self.menu.active:
             self.menu.draw()
         # Update current value
-        if self.menu.rating is not None:
-            self.text = self.choices[self.menu.rating]
+        rating = self.menu.rating
+        if rating is not None:
+            if isinstance(rating, str):
+                if rating in self.choices:
+                    self.text = rating
+            elif (
+                isinstance(rating, numbers.Real)
+                and not isinstance(rating, bool)
+                and math.isfinite(rating)
+            ):
+                # Slider ratings with granularity=1 can be returned as floats.
+                idx = int(round(rating))
+                if 0 <= idx < len(self.choices):
+                    self.text = self.choices[idx]
             self.hideMenu()
         # Draw self
         ButtonStim.draw(self)
