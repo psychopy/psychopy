@@ -1957,23 +1957,38 @@ class MultiStairHandler(_BaseTrialHandler):
                 # do stuff here for the trial
 
         """
-        # create a new set for this pass if needed
-        if (not hasattr(self, 'thisPassRemaining') or
-                not self.thisPassRemaining):
-            if self.runningStaircases:
-                self._startNewPass()
-            else:
-                self.finished = True
-                raise StopIteration
+        while True:
+            while getattr(self, 'thisPassRemaining', None) and self.thisPassRemaining[0].finished:
+                finishedStair = self.thisPassRemaining.pop(0)
+                if finishedStair in self.runningStaircases:
+                    self.runningStaircases.remove(finishedStair)
 
-        # fetch next staircase/value
-        self.currentStaircase = self.thisPassRemaining.pop(
-            0)  # take the first and remove it
-        # if staircase.next() not called, staircaseHandler would not
-        # save the first intensity,
-        # Error: miss align intensities and responses
-        # gets updated by self.addResponse()
-        self._nextIntensity = next(self.currentStaircase)
+            # create a new set for this pass if needed
+            if (not hasattr(self, 'thisPassRemaining') or
+                    not self.thisPassRemaining):
+                if self.runningStaircases:
+                    self._startNewPass()
+                else:
+                    self.finished = True
+                    raise StopIteration
+
+            # fetch next staircase/value
+            self.currentStaircase = self.thisPassRemaining.pop(
+                0)  # take the first and remove it
+            # if staircase.next() not called, staircaseHandler would not
+            # save the first intensity,
+            # Error: miss align intensities and responses
+            # gets updated by self.addResponse()
+            try:
+                self._nextIntensity = next(self.currentStaircase)
+                break
+            except StopIteration:
+                if self.currentStaircase in self.runningStaircases:
+                    self.runningStaircases.remove(self.currentStaircase)
+                self.thisPassRemaining = [
+                    stair for stair in self.thisPassRemaining
+                    if stair is not self.currentStaircase and not stair.finished
+                ]
 
         # return value
         if not self.finished:
@@ -2082,7 +2097,11 @@ class MultiStairHandler(_BaseTrialHandler):
         """
         self.currentStaircase.addResponse(result, intensity)
         if self.currentStaircase.finished:
-            self.runningStaircases.remove(self.currentStaircase)
+            if self.currentStaircase in self.runningStaircases:
+                self.runningStaircases.remove(self.currentStaircase)
+            self.thisPassRemaining = [
+                stair for stair in self.thisPassRemaining if not stair.finished
+            ]
         # add the current data to experiment if poss
         if self.getExp() != None:  # update the experiment handler too
             self.getExp().addData(self.name + ".response", result)

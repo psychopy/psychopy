@@ -63,6 +63,10 @@ from psychopy.constants import NOT_STARTED
 
 # global variable to keep track of mouse buttons
 mouseButtons = [0, 0, 0]
+# Cumulative press counters and latched-since-reset flags so quick press and
+# release clicks occurring within one frame are still detected.
+_mouseClickCounts = [0, 0, 0]
+_mousePressedSinceReset = [0, 0, 0]
 
 
 if havePyglet or haveGLFW:
@@ -258,6 +262,7 @@ def _onPygletMousePress(x, y, button, modifiers, emulated=False):
     specify multiple buttons with | operator
     """
     global mouseButtons, mouseClick, mouseTimes
+    global _mouseClickCounts, _mousePressedSinceReset
     now = psychopy.clock.getTime()
     if emulated:
         label = 'Emulated'
@@ -265,14 +270,20 @@ def _onPygletMousePress(x, y, button, modifiers, emulated=False):
         label = ''
     if button & LEFT:
         mouseButtons[0] = 1
+        _mouseClickCounts[0] += 1
+        _mousePressedSinceReset[0] = 1
         mouseTimes[0] = now - mouseClick[0].getLastResetTime()
         label += ' Left'
     if button & MIDDLE:
         mouseButtons[1] = 1
+        _mouseClickCounts[1] += 1
+        _mousePressedSinceReset[1] = 1
         mouseTimes[1] = now - mouseClick[1].getLastResetTime()
         label += ' Middle'
     if button & RIGHT:
         mouseButtons[2] = 1
+        _mouseClickCounts[2] += 1
+        _mousePressedSinceReset[2] = 1
         mouseTimes[2] = now - mouseClick[2].getLastResetTime()
         label += ' Right'
     logging.data("Mouse: %s button down, pos=(%i,%i)" % (label.strip(), x, y))
@@ -821,10 +832,11 @@ class Mouse:
         default is to reset all, but they can be reset individually as
         specified in buttons list
         """
-        global mouseClick
+        global mouseClick, mouseTimes, _mousePressedSinceReset
         for c in buttons:
             mouseClick[c].reset()
             mouseTimes[c] = 0.0
+            _mousePressedSinceReset[c] = 0
 
     def getPressed(self, getTime=False):
         """Returns a 3-item list indicating whether or not buttons 0,1,2
@@ -844,7 +856,7 @@ class Mouse:
         was made.
 
         """
-        global mouseButtons, mouseTimes
+        global mouseButtons, mouseTimes, _mousePressedSinceReset
 
         if self.win is None:  # no backend specified
             return None
@@ -866,7 +878,12 @@ class Mouse:
         if not getTime:
             return copy.copy(mouseButtons)
         else:
-            return copy.copy(mouseButtons), copy.copy(mouseTimes)
+            # Include buttons pressed since clickReset even if already released
+            pressed = [
+                1 if (mouseButtons[i] or _mousePressedSinceReset[i]) else 0
+                for i in range(3)
+            ]
+            return pressed, copy.copy(mouseTimes)
 
     def isPressedIn(self, shape, buttons=(0, 1, 2)):
         """Returns `True` if the mouse is currently inside the shape and
@@ -1299,7 +1316,9 @@ def _onGLFWMouseButton(*args, **kwargs):
 
     """
     global mouseButtons, mouseClick, mouseTimes
-    now = psychopy.core.getTime()
+    global _mouseClickCounts, _mousePressedSinceReset
+    # Use monotonic clock to match mouseClick[i].getLastResetTime()
+    now = psychopy.clock.getTime()
     win_ptr, button, action, modifier = args
     # win = glfw.get_window_user_pointer(win_ptr)
 
@@ -1311,12 +1330,18 @@ def _onGLFWMouseButton(*args, **kwargs):
     if action == glfw.PRESS:
         if button == glfw.MOUSE_BUTTON_LEFT:
             mouseButtons[0] = 1
+            _mouseClickCounts[0] += 1
+            _mousePressedSinceReset[0] = 1
             mouseTimes[0] = now - mouseClick[0].getLastResetTime()
         elif button == glfw.MOUSE_BUTTON_MIDDLE:
             mouseButtons[1] = 1
+            _mouseClickCounts[1] += 1
+            _mousePressedSinceReset[1] = 1
             mouseTimes[1] = now - mouseClick[1].getLastResetTime()
         elif button == glfw.MOUSE_BUTTON_RIGHT:
             mouseButtons[2] = 1
+            _mouseClickCounts[2] += 1
+            _mousePressedSinceReset[2] = 1
             mouseTimes[2] = now - mouseClick[2].getLastResetTime()
     elif action == glfw.RELEASE:
         if button == glfw.MOUSE_BUTTON_LEFT:
