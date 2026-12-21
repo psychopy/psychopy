@@ -152,6 +152,19 @@ def test_concave_shape_aperture_contains_respects_outline(headless_aperture_env)
     assert not ap.contains((40, 0))
 
 
+def test_contains_updates_after_anchor_change(headless_aperture_env):
+    win = _make_fake_window()
+    ap = Aperture(win, shape="square", size=(100, 20), units="pix")
+
+    assert ap.contains((-25, 0))
+    assert not ap.contains((75, 0))
+
+    ap.anchor = "left"
+
+    assert not ap.contains((-25, 0))
+    assert ap.contains((75, 0))
+
+
 def test_overlaps_with_center_polygon_and_disjoint_polygon(headless_aperture_env):
     win = _make_fake_window()
     ap = Aperture(win, shape="square", size=(100, 100), pos=(0, 0), ori=0, units="pix")
