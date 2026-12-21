@@ -526,7 +526,7 @@ class PavloviaSession:
             if thisSpace.path == namespace:
                 return thisSpace
     
-    def doRefreshToken(self, refreshToken=None, force=False):
+    def doRefreshToken(self, refreshToken=None, force=False, prompt=True):
         """
         Refresh the current authentication token
 
@@ -537,6 +537,9 @@ class PavloviaSession:
         force : bool, optional
             If True, refresh even if the token is not thought to be expired (e.g. because the
             server has rejected it)
+        prompt : bool, optional
+            If True (default), then if the refresh token is rejected and we're in the app, ask the
+            user to log in again. If False, just stay logged out.
         """
         # if token isn't expired, do nothing
         if not force and not self.expired:
@@ -560,18 +563,25 @@ class PavloviaSession:
             # if the refresh token was rejected (e.g. it's expired, revoked or has already been
             # used), it will never work again, so forget it (here and in users.json)
             if resp.get('error') == "invalid_grant":
+                self.forgetTokens(
+                    token=self.getToken(),
+                    refreshToken=refreshToken or self.__dict__['refreshToken']
+                )
                 self.__dict__['refreshToken'] = None
-                self.saveTokens()
+                msg = "Pavlovia login has expired ({}: {})".format(
+                    resp.get('error'), resp.get('error_description')
+                )
+                # if not prompting, just stay logged out
+                if not prompt:
+                    logging.warning(msg)
+                    return
                 # if we're in the app, ask the user to log in again to get new tokens
                 try:
                     from psychopy_app.pavlovia_ui.functions import logInPavlovia
                 except ImportError:
                     logInPavlovia = None
                 if logInPavlovia is not None:
-                    logging.warning(
-                        "Pavlovia login has expired ({error}: {error_description}), please log "
-                        "in again.".format(**resp)
-                    )
+                    logging.warning(msg + ", please log in again.")
                     logInPavlovia(None)
                     return
             raise gitlab.GitlabAuthenticationError(
@@ -605,6 +615,33 @@ class PavloviaSession:
             return
         knownUsers[self.username]['token'] = self.getToken()
         knownUsers[self.username]['refresh_token'] = self.getRefreshToken()
+        knownUsers.save()
+
+    def forgetTokens(self, token=None, refreshToken=None):
+        """
+        Remove stored tokens from users.json (e.g. because the server has rejected them) so that
+        they aren't used again next session. Entries are matched by the current username, or by
+        either token if the username isn't known yet (e.g. while still authenticating).
+
+        Parameters
+        ----------
+        token : str, optional
+            Forget any user whose stored auth token matches this
+        refreshToken : str, optional
+            Forget any user whose stored refresh token matches this
+        """
+        if not knownUsers:
+            return
+        for username, userInfo in knownUsers.items():
+            if not isinstance(userInfo, dict):
+                continue
+            if (
+                (self.username and username == self.username)
+                or (token and userInfo.get('token') == token)
+                or (refreshToken and userInfo.get('refresh_token') == refreshToken)
+            ):
+                userInfo['token'] = None
+                userInfo['refresh_token'] = None
         knownUsers.save()
 
     def startSession(self, token, refreshToken=None):
@@ -642,9 +679,11 @@ class PavloviaSession:
                     return
                 # token was rejected, so refresh it regardless of when we think it expires
                 # (this updates self.gitlab in place)
-                self.doRefreshToken(refreshToken, force=True)
-                # if the token hasn't changed, then the refresh token was rejected and the user
-                # was asked to log in again (which starts its own session), so stop here
+                # (don't prompt to log in if it's rejected, as this can happen on startup when the
+                # user hasn't asked to do anything with Pavlovia)
+                self.doRefreshToken(refreshToken, force=True, prompt=False)
+                # if the token hasn't changed, then the refresh token was rejected, so stay logged
+                # out
                 if self.getToken() == token:
                     return
                 token = self.getToken()
