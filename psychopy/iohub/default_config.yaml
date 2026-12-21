@@ -11,6 +11,18 @@ data_store:
 # File is saved to experiment script folder, with name x11_events_{0}.log, 
 # where {0} = datetime.datetime.now().strftime("%Y_%m_%d_%H_%M")
 log_raw_kb_mouse_events: False
+# Linux only: how keyboard events are captured.
+#   auto: evdev when running under Wayland and a keyboard in /dev/input is
+#         readable, otherwise xrecord.
+#   evdev: read keyboards from /dev/input/event* (system wide, kernel event
+#          timestamps). Requires read access to the device nodes; see the
+#          psychopy.iohub.devices.evdevHook module docs. Falls back to xrecord
+#          if no keyboard can be read.
+#   xrecord: X11 RECORD extension. Under Wayland this only reports keys
+#            pressed while a PsychoPy (XWayland) window has focus.
+# Mouse events always use xrecord on Linux; under Wayland they are only
+# reported while the pointer is over a PsychoPy window.
+kb_backend: auto
 # Provides name of coverage config file for use when starting ioHub Process.
 # File name must exist in the psychopy\iohub folder of the PsychoPy package.
 # If None, or file does not exist, coverage env var is not set.

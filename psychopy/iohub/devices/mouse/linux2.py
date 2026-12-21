@@ -3,15 +3,73 @@
 # Copyright (C) 2012-2020 iSolver Software Solutions (C) 2021 Open Science Tools Ltd.
 # Distributed under the terms of the GNU General Public License (GPL).
 
+import ctypes as ct
+import ctypes.util
 from ctypes import cdll
 
 from . import MouseDevice
 from .. import Computer, Device, xlib
 from ..keyboard import Keyboard
-from ...constants import MouseConstants
+from ...constants import EventConstants, MouseConstants
 from ...errors import print2err, printExceptionDetailsToStdErr
 
 currentSec = Computer.getTime
+
+_MOTION_EVENT_TYPES = (EventConstants.MOUSE_MOVE, EventConstants.MOUSE_DRAG)
+
+
+class _XFixesCursorImage(ct.Structure):
+    _fields_ = [('x', ct.c_short), ('y', ct.c_short),
+                ('width', ct.c_ushort), ('height', ct.c_ushort),
+                ('xhot', ct.c_ushort), ('yhot', ct.c_ushort),
+                ('cursor_serial', ct.c_ulong),
+                ('pixels', ct.POINTER(ct.c_ulong)),
+                ('atom', ct.c_ulong),
+                ('name', ct.c_char_p)]
+
+
+_xfixes = None
+
+
+def _getXFixes():
+    """Load libXfixes for cursor image queries (None if unavailable)."""
+    global _xfixes
+    if _xfixes is None:
+        _xfixes = False
+        path = ctypes.util.find_library('Xfixes')
+        if path:
+            try:
+                lib = ct.CDLL(path)
+                lib.XFixesGetCursorImage.restype = ct.POINTER(_XFixesCursorImage)
+                lib.XFixesGetCursorImage.argtypes = [ct.POINTER(xlib.Display)]
+                _xfixes = lib
+            except (OSError, AttributeError):
+                pass
+    return _xfixes or None
+
+
+def isCursorHidden(xdisplay):
+    """Whether the X server's current cursor image is fully transparent.
+
+    PsychoPy (pyglet) hides the mouse cursor by giving its window a blank
+    cursor, so this is True while the pointer is over a PsychoPy window that
+    has ``mouseVisible = False``.
+
+    Returns:
+        bool or None: None if it could not be determined.
+    """
+    lib = _getXFixes()
+    if lib is None or not xdisplay:
+        return None
+    img = lib.XFixesGetCursorImage(xdisplay)
+    if not img:
+        return None
+    try:
+        c = img.contents
+        n = c.width * c.height
+        return not any((c.pixels[i] >> 24) & 0xff for i in range(n))
+    finally:
+        xlib.XFree(ct.cast(img, ct.c_void_p))
 
 
 class Mouse(MouseDevice):
@@ -28,12 +86,18 @@ class Mouse(MouseDevice):
     _xdisplay = None
     _xscreen_count = None
 
-    __slots__ = ['_cursorVisible']
+    __slots__ = ['_cursorVisible', '_lastMotionTime', '_lastMotionWindow',
+                 '_warnedSetPosition']
 
     def __init__(self, *args, **kwargs):
         MouseDevice.__init__(self, *args, **kwargs['dconfig'])
 
         self._cursorVisible = True
+        # time and PsychoPy window handle of the last mouse motion seen over
+        # a PsychoPy window; used to tell if setPosition can work on Wayland
+        self._lastMotionTime = None
+        self._lastMotionWindow = None
+        self._warnedSetPosition = False
 
         if Mouse._xdll is None:
             try:
@@ -72,7 +136,58 @@ class Mouse(MouseDevice):
             self._position = 0.0, 0.0
             self._lastPosition = 0.0, 0.0
 
+    def _setPositionProblem(self):
+        """Reason setPosition() can not move the system cursor, or None.
+
+        Under Wayland, XWayland can only move the pointer (by emulating the
+        warp) while the cursor is hidden over the X window that has pointer
+        focus; otherwise the warp only changes XWayland's idea of the pointer
+        position and the visible cursor does not move.
+        """
+        if not Computer.isWaylandSession():
+            return None
+        hidden = isCursorHidden(Mouse._xdisplay)
+        if hidden is False:
+            return ('the mouse cursor is visible; under Wayland the cursor '
+                    'can only be moved while it is hidden over a PsychoPy '
+                    'window (win.mouseVisible = False)')
+        wins = {}
+        if self._iohub_server is not None and self._iohub_server._psychopy_windows:
+            wins = self._iohub_server._psychopy_windows
+        winfo = wins.get(self._lastMotionWindow)
+        if (winfo is None or self._lastMotionTime is None
+                or self._lastMotionTime < winfo.get('registered_time', 0.0)):
+            return ("the mouse hasn't moved over a PsychoPy window since the "
+                    'window opened, so under Wayland the window does not have '
+                    'the pointer yet')
+        if hidden is None:
+            return ('could not check whether the mouse cursor is hidden '
+                    '(libXfixes not available)')
+        return None
+
+    def _noteMotion(self, event_array):
+        """Remember mouse motion over a PsychoPy window (desktop pixel
+        coordinates, before conversion to window units)."""
+        if event_array[4] not in _MOTION_EVENT_TYPES:
+            return
+        if self._iohub_server is None or not self._iohub_server._psychopy_windows:
+            return
+        wid, _, _ = self._desktopToWindowPos((event_array[15], event_array[16]))
+        if wid:
+            self._lastMotionTime = currentSec()
+            self._lastMotionWindow = wid
+
     def _nativeSetMousePos(self, px, py):
+        if not self._warnedSetPosition:
+            problem = self._setPositionProblem()
+            if problem:
+                self._warnedSetPosition = True
+                print2err('WARNING: Mouse.setPosition() will probably not move '
+                          'the mouse cursor: {}. The position iohub reports '
+                          'will change, but the cursor will not, and the next '
+                          'mouse movement continues from where the cursor '
+                          'really is. Use Mouse.canSetPosition() to check. '
+                          'This warning is only shown once.'.format(problem))
         Mouse._xdll.XWarpPointer(
             Mouse._xdisplay,
             None,
@@ -87,6 +202,7 @@ class Mouse(MouseDevice):
 
     def _nativeEventCallback(self, event):
         try:
+            self._noteMotion(event[0])
             if self.isReportingEvents():
                 logged_time = currentSec()
                 event_array = event[0]

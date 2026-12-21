@@ -198,6 +198,26 @@ class MouseDevice(Device):
             self._nativeSetMousePos(px, py)
         return self._position
 
+    def canSetPosition(self):
+        """Whether setPosition() is expected to move the system mouse cursor.
+
+        This is always True on Windows, macOS and Linux X11 sessions. On a
+        Linux Wayland session, applications can only move the cursor while it
+        is hidden over one of their windows, so this is True only if the
+        cursor is hidden (e.g. ``win.mouseVisible = False``) and the mouse has
+        moved over a PsychoPy window since that window opened. When the
+        cursor can not be moved, setPosition() still updates the position
+        reported by iohub, but the system cursor stays where it is.
+
+        Returns:
+            bool: True if setPosition() should move the system cursor.
+        """
+        return self._setPositionProblem() is None
+
+    def _setPositionProblem(self):
+        """Reason setPosition() can not move the system cursor, or None."""
+        return None
+
     def _desktopToWindowPos(self, dpos):
         winfos = self._iohub_server._psychopy_windows
         for w in winfos.values():
