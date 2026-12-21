@@ -12,7 +12,10 @@ line is slightly different to the documentation on LabJack's website
 """
 
 from psychopy import visual, core, event, sound
-from psychopy.hardware import labjacks
+try:
+    from labjack import u3
+except ImportError:
+    import u3
 
 # sound.setAudioAPI('pyaudio')
 
@@ -21,7 +24,7 @@ stim = visual.GratingStim(win, color=-1, sf=0)
 snd = sound.Sound(880)
 print(snd)
 # setup labjack U3
-ports = labjacks.U3()
+ports = u3.U3()
 FIO4 = 6004  # the address of line FIO4
 
 while True:

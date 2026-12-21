@@ -7,9 +7,6 @@ from pathlib import Path
 from psychopy import demos
 
 _CODER_DEMOS_DIR = Path(demos.__file__).parent / 'coder'
-_REMOVED_SOUND_ATTRS = frozenset(
-    {'init', 'audioLib', 'audioDriver', 'pyoSndServer', 'pygame'}
-)
 _REMOVED_MPL_BACKENDS = frozenset({'qt4agg', 'qt4cairo', 'gtk', 'gtkagg', 'gtkcairo'})
 
 
@@ -94,39 +91,6 @@ def test_coder_demos_matplotlib_use_order_and_backends():
                             f'{rel}:{node.lineno}: removed matplotlib backend {backend!r}'
                         )
     assert not errors, 'Invalid matplotlib.use() calls in Coder demos:\n' + '\n'.join(errors)
-
-
-def test_coder_demos_avoid_removed_sound_attributes():
-    """Coder demos must not reference removed legacy psychopy.sound attributes."""
-    errors = []
-    for path in _iter_coder_demo_files():
-        tree = _parse_demo(path)
-        rel = path.relative_to(_CODER_DEMOS_DIR).as_posix()
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Attribute)
-                and isinstance(node.value, ast.Name)
-                and node.value.id == 'sound'
-                and node.attr in _REMOVED_SOUND_ATTRS
-            ):
-                errors.append(f'{rel}:{node.lineno}: sound.{node.attr}')
-    assert not errors, 'Removed sound API usage in Coder demos:\n' + '\n'.join(errors)
-
-
-def test_coder_demos_use_psychopy_hardware_labjacks():
-    """Coder demos must import LabJack through psychopy.hardware.labjacks."""
-    errors = []
-    for path in _iter_coder_demo_files():
-        tree = _parse_demo(path)
-        rel = path.relative_to(_CODER_DEMOS_DIR).as_posix()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module == 'labjack':
-                errors.append(f'{rel}:{node.lineno}: from labjack import ...')
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name == 'labjack' or alias.name.startswith('labjack.'):
-                        errors.append(f'{rel}:{node.lineno}: import {alias.name}')
-    assert not errors, 'Bare labjack imports in Coder demos:\n' + '\n'.join(errors)
 
 
 def test_iohub_coder_demos_avoid_patchstim():

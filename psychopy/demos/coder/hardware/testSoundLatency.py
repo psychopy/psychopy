@@ -11,7 +11,7 @@ connect the earphones jack to the AIN0 (and GND) pins of the labjack.
 
 import psychopy
 from psychopy import visual, core, event, sound
-from psychopy.hardware import labjacks
+from labjack import u3
 import numpy, sys, platform
 
 # setup window (can use for visual pulses)
@@ -19,18 +19,13 @@ win = visual.Window([800, 800], monitor='testMonitor')
 win.recordFrameIntervals = False
 stim = visual.GratingStim(win, color=-1, sf=0)
 
-snd = sound.Sound(1000, secs=0.1, sampleRate=48000)
-audioLib = (
-    getattr(snd, 'backend', None)
-    or sound.Sound.backend
-    or type(snd).__module__
-)
-print('Using %s for sounds' % audioLib)
+sound.init(rate=48000, buffer=48)
+print('Using %s(with %s) for sounds' %(sound.audioLib, sound.audioDriver))
 timeWithLabjack = True
 maxReps = 100
 
 # setup labjack U3
-ports = labjacks.U3()
+ports = u3.U3()
 ports.__del__ = ports.close  # try to autoclose the ports if script crashes
 
 # get zero value of FIO6
@@ -40,6 +35,7 @@ print('AIN0 is at', ports.getAIN(0))
 if timeWithLabjack:
     print('OS\tOSver\taudioAPI\tPsychoPy\trate\tbuffer\tmean\tsd\tmin\tmax')
 
+snd = sound.Sound(1000, secs=0.1)
 core.wait(2)  # give the system time to settle?
 delays = []
 nReps = 0
@@ -104,8 +100,15 @@ elif sys.platform.startswith('linux'):
 else:
     sysName = sysVer = 'n/a'
 
-rate = getattr(snd, 'sampleRate', 48000) or 48000
-buff_size = 0
+audioLib = sound.audioLib
+if audioLib == 'pyo':
+    # for pyo we also want the undrelying driver (ASIO, windows etc)
+    audioLib = "%s_%s" % (sound.audioLib, sound.audioDriver)
+    rate = sound.pyoSndServer.getSamplingRate()
+    buff_size = sound.pyoSndServer.getBufferSize()
+else:
+    rate = sound.pygame.mixer.get_init()[0]
+    buff_size = 0
 
 # print('OS\tOSver\tPsychoPy\trate\tbuffer\tmean\tsd\tmin\tmax')
 if timeWithLabjack:
