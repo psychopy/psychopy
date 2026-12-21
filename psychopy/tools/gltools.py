@@ -5589,7 +5589,8 @@ def loadObjFile(objFile):
                     vertexAttrs[attrs] = vertexIdx
                     vertexIdx += 1
                 faceAttrs.append(vertexAttrs[attrs])
-            materialGroups[materialGroup].append(faceAttrs)
+            # faces before any `usemtl` statement are grouped under `None`
+            materialGroups.setdefault(materialGroup, []).append(faceAttrs)
             nFaces += 1
         elif line.startswith('o '):  # ignored for now
             pass
@@ -5612,30 +5613,25 @@ def loadObjFile(objFile):
     for key, val in materialGroups.items():
         materialGroups[key] = np.asarray(val, dtype=int)
 
-    # indicate if file has any texture coordinates of normals
-    hasTexCoords = nTextureCoords > 0
-    hasNormals = nNormals > 0
-
     # lists for vertex attributes
     vertexPos = []
     vertexTexCoord = []
     vertexNormal = []
 
-    # populate vertex attribute arrays
+    # populate vertex attribute arrays, texture coordinates and normals are
+    # optional so missing ones are filled with zeros, this keeps every array
+    # the same length as `vertexPos`
     for attrs, idx in vertexAttrs.items():
         attr = attrs.split('/')
         vertexPos.append(positionDefs[int(attr[0]) - 1])
-        if len(attr) > 1:  # has texture coords
-            if hasTexCoords:
-                if attr[1] != '':  # texcoord field not empty
-                    vertexTexCoord.append(texCoordDefs[int(attr[1]) - 1])
-                else:
-                    vertexTexCoord.append([0., 0.])  # fill with zeros
-        if len(attr) > 2:  # has normals too
-            if hasNormals:
-                vertexNormal.append(normalDefs[int(attr[2]) - 1])
-            else:
-                vertexNormal.append([0., 0., 0.])  # fill with zeros
+        if len(attr) > 1 and attr[1] != '':  # has texture coords
+            vertexTexCoord.append(texCoordDefs[int(attr[1]) - 1])
+        else:
+            vertexTexCoord.append([0., 0.])
+        if len(attr) > 2 and attr[2] != '':  # has normals
+            vertexNormal.append(normalDefs[int(attr[2]) - 1])
+        else:
+            vertexNormal.append([0., 0., 0.])
 
     # convert vertex attribute lists to numeric arrays
     vertexPos = np.asarray(vertexPos)
