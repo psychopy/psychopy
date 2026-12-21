@@ -557,6 +557,23 @@ class PavloviaSession:
         ).json()
         # surface error to user if request was rejects
         if 'access_token' not in resp:
+            # if the refresh token was rejected (e.g. it's expired, revoked or has already been
+            # used), it will never work again, so forget it (here and in users.json)
+            if resp.get('error') == "invalid_grant":
+                self.__dict__['refreshToken'] = None
+                self.saveTokens()
+                # if we're in the app, ask the user to log in again to get new tokens
+                try:
+                    from psychopy_app.pavlovia_ui.functions import logInPavlovia
+                except ImportError:
+                    logInPavlovia = None
+                if logInPavlovia is not None:
+                    logging.warning(
+                        "Pavlovia login has expired ({error}: {error_description}), please log "
+                        "in again.".format(**resp)
+                    )
+                    logInPavlovia(None)
+                    return
             raise gitlab.GitlabAuthenticationError(
                 "{error}: {error_description}".format(**resp)
             )
@@ -626,6 +643,10 @@ class PavloviaSession:
                 # token was rejected, so refresh it regardless of when we think it expires
                 # (this updates self.gitlab in place)
                 self.doRefreshToken(refreshToken, force=True)
+                # if the token hasn't changed, then the refresh token was rejected and the user
+                # was asked to log in again (which starts its own session), so stop here
+                if self.getToken() == token:
+                    return
                 token = self.getToken()
                 refreshed = True
                 self.gitlab.auth()
