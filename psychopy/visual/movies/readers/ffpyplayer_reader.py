@@ -90,93 +90,104 @@ class FFPyPlayerMovieFileReader(MovieFileReader):
             self._filename,
             ff_opts=self._decoderOpts)
 
-        self._player.set_mute(True)  # mute the player first
-        self._player.set_pause(False)
+        try:
+            self._player.set_mute(True)  # mute the player first
+            self._player.set_pause(False)
 
-        # Get metadata and 'warm-up' the player to ensure it is responsive 
-        # before we start decoding frames.
+            # Get metadata and 'warm-up' the player to ensure it is responsive
+            # before we start decoding frames.
 
-        # wait for valid metadata to be available
-        logging.debug("Waiting for movie metadata...")
-        startTime = time.time()
-        while time.time() - startTime < defaultTimeout:  # 5 second timeout
-            movieMetadata = self._player.get_metadata()
-            # keep calling until we get a valid frame size
-            if movieMetadata['src_vid_size'] != (0, 0):
-                break
-            time.sleep(0.001)  # yield, don't spin the CPU while waiting
-        else:
-            raise RuntimeError(
-                'FFPyPlayer failed to extract metadata from the movie. Check '
-                'the movie file and decoder options.')
+            # wait for valid metadata to be available
+            logging.debug("Waiting for movie metadata...")
+            startTime = time.time()
+            while time.time() - startTime < defaultTimeout:  # 5 second timeout
+                movieMetadata = self._player.get_metadata()
+                # keep calling until we get a valid frame size
+                srcVidSize = (
+                    movieMetadata.get('src_vid_size')
+                    if movieMetadata else None
+                )
+                if srcVidSize and srcVidSize != (0, 0):
+                    break
+                time.sleep(0.001)  # yield, don't spin the CPU while waiting
+            else:
+                raise RuntimeError(
+                    'FFPyPlayer failed to extract metadata from the movie. '
+                    'Check the movie file and decoder options.')
 
-        # warmup, takes a while before the video starts playing
-        startTime = time.time()
-        while time.time() - startTime < defaultTimeout:  # 5 second timeout
-            frame, _ = self._player.get_frame()
-            if frame is not None:
-                break
-            time.sleep(0.001)  # yield, don't spin the CPU while waiting
-        else:
-            raise RuntimeError(
-                'FFPyPlayer failed to start decoding the movie. Check the '
-                'movie file and decoder options.')
-        
-        # Pause the player and keep it muted while seeking back to the start so
-        # no audio leaks out before playback is explicitly started.
-        self._player.set_pause(True)
+            # warmup, takes a while before the video starts playing
+            startTime = time.time()
+            while time.time() - startTime < defaultTimeout:  # 5 second timeout
+                frame, _ = self._player.get_frame()
+                if frame is not None:
+                    break
+                time.sleep(0.001)  # yield, don't spin the CPU while waiting
+            else:
+                raise RuntimeError(
+                    'FFPyPlayer failed to start decoding the movie. Check the '
+                    'movie file and decoder options.')
 
-        # seek to the beginning of the movie
-        self._player.seek(0.0, relative=False, accurate=False)
-        
-        # wait until the player actually seeks to zero, this gets its own
-        # timeout budget since the warm-up above may have consumed most of it
-        startTime = time.time()
-        while time.time() - startTime < defaultTimeout:
-            curPts = self._player.get_pts()
-            if abs(curPts) < 1e-6:
-                break
-            time.sleep(0.001)  # wait a bit before checking again
-        else:
-            logging.warning(
-                "FFPyPlayer did not report seeking back to the start of the "
-                "movie within {} seconds; the first frame presented may not "
-                "be the first frame of the movie.".format(defaultTimeout))
+            # Pause the player and keep it muted while seeking back to the
+            # start so no audio leaks out before playback is explicitly
+            # started.
+            self._player.set_pause(True)
 
-        # compute frame rate and interval
-        numer, denom = movieMetadata['frame_rate']
-        if not denom or not numer:
-            raise RuntimeError(
-                'FFPyPlayer could not determine the frame rate of the movie '
-                'file (reported {}/{}).'.format(numer, denom))
-        frameRate = numer / denom
+            # seek to the beginning of the movie
+            self._player.seek(0.0, relative=False, accurate=False)
 
-        duration = movieMetadata['duration']
-        if not duration > 0.0:
-            raise RuntimeError(
-                'FFPyPlayer could not determine the duration of the movie '
-                'file (reported {}).'.format(duration))
+            # wait until the player actually seeks to zero, this gets its own
+            # timeout budget since the warm-up above may have consumed most of
+            # it
+            startTime = time.time()
+            while time.time() - startTime < defaultTimeout:
+                curPts = self._player.get_pts()
+                if curPts is not None and abs(curPts) < 1e-6:
+                    break
+                time.sleep(0.001)  # wait a bit before checking again
+            else:
+                logging.warning(
+                    "FFPyPlayer did not report seeking back to the start of "
+                    "the movie within {} seconds; the first frame presented "
+                    "may not be the first frame of the movie."
+                    .format(defaultTimeout))
 
-        # Report the pixel format frames are actually delivered in rather
-        # than `src_pix_fmt` (the format of the *source* stream). Frames are
-        # always converted to `FRAME_PIXEL_FORMAT`, whatever `out_fmt` the user
-        # passed, so reporting the source format here would disagree with
-        # what `getFrame()` returns and with the other decoder backends.
-        img, curPts = frame
-        initialFrameRGB = self._convertFrameToRGB(img)
-        deliveredPixFmt = initialFrameRGB.get_pixel_format()
+            # compute frame rate and interval
+            numer, denom = movieMetadata.get('frame_rate') or (0, 0)
+            if not denom or not numer:
+                raise RuntimeError(
+                    'FFPyPlayer could not determine the frame rate of the '
+                    'movie file (reported {}/{}).'.format(numer, denom))
+            frameRate = numer / denom
 
-        # populate the metadata object with the movie metadata we got
-        self._setMovieProperties(
-            movieMetadata['src_vid_size'], frameRate, duration,
-            deliveredPixFmt)
+            duration = movieMetadata.get('duration')
+            if duration is None or not duration > 0.0:
+                raise RuntimeError(
+                    'FFPyPlayer could not determine the duration of the movie '
+                    'file (reported {}).'.format(duration))
 
-        logging.debug("FFPyPlayer metadata: {}".format(movieMetadata))
+            # Report the pixel format frames are actually delivered in rather
+            # than `src_pix_fmt` (the format of the *source* stream). Frames
+            # are always converted to `FRAME_PIXEL_FORMAT`, whatever `out_fmt`
+            # the user passed, so reporting the source format here would
+            # disagree with what `getFrame()` returns and with the other
+            # decoder backends.
+            img, curPts = frame
+            initialFrameRGB = self._convertFrameToRGB(img)
+            deliveredPixFmt = initialFrameRGB.get_pixel_format()
 
-        # store the frame we got during warmup so it shows when the movie is
-        # stopped+idle but not paused
-        self._frameStore.append(
-            (initialFrameRGB, curPts, FFPYPLAYER_STATUS_PAUSED))
+            # populate the metadata object with the movie metadata we got
+            self._setMovieProperties(
+                srcVidSize, frameRate, duration, deliveredPixFmt)
+
+            logging.debug("FFPyPlayer metadata: {}".format(movieMetadata))
+
+            # store the frame we got during warmup so it shows when the movie
+            # is stopped+idle but not paused
+            self._frameStore.append(
+                (initialFrameRGB, curPts, FFPYPLAYER_STATUS_PAUSED))
+        except BaseException:
+            self._freePlayer()
+            raise
     
     def _seek(self, reqPTS):
         """FFPyPlayer specific seek routine.
@@ -490,17 +501,34 @@ class FFPyPlayerMovieFileReader(MovieFileReader):
         return toReturn
     
     def _freePlayer(self):
-        if self._player is None:
+        player = self._player
+        if player is None:
             return
 
-        self._player.set_mute(True)  # mute the player
-        self._player.set_pause(True)  # pause the player
-        self._player.close_player()
-
-        self._player = None
-        self._pendingSeekPTS = None
-        self._swsContext = None
-        self._swsContextKey = None
+        try:
+            try:
+                player.set_mute(True)  # mute the player
+            except Exception as err:
+                logging.debug(
+                    "FFPyPlayer failed to mute player during cleanup: {}"
+                    .format(err))
+            try:
+                player.set_pause(True)  # pause the player
+            except Exception as err:
+                logging.debug(
+                    "FFPyPlayer failed to pause player during cleanup: {}"
+                    .format(err))
+            try:
+                player.close_player()
+            except Exception as err:
+                logging.debug(
+                    "FFPyPlayer failed to close player during cleanup: {}"
+                    .format(err))
+        finally:
+            self._player = None
+            self._pendingSeekPTS = None
+            self._swsContext = None
+            self._swsContextKey = None
 
     def pause(self, state=True):
         if self._player is None:
