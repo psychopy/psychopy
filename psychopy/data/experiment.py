@@ -40,7 +40,8 @@ class ExperimentHandler(_ComparisonMixin, FileSaveMixin):
                  sortColumns=False,
                  dataFileName='',
                  autoLog=True,
-                 appendFiles=False):
+                 appendFiles=False,
+                 delim='auto'):
         """
         :parameters:
 
@@ -82,6 +83,15 @@ class ExperimentHandler(_ComparisonMixin, FileSaveMixin):
 
 
             autoLog : True (default) or False
+
+            appendFiles : True or False (default)
+
+            delim : str
+                Default delimiter to use when saving wide text data files if
+                none is given to ``saveAsWideText`` (including automatic saves
+                via ``save`` or ``close``). Can be ``'auto'`` (default),
+                ``'comma'``, ``'semicolon'``, ``'tab'``, or a single-character
+                delimiter string.
         """
         self.loops = []
         self.loopsUnfinished = []
@@ -113,6 +123,7 @@ class ExperimentHandler(_ComparisonMixin, FileSaveMixin):
         }
         self.autoLog = autoLog
         self.appendFiles = appendFiles
+        self.delim = delim
         self.status = constants.NOT_STARTED
         # list of call profiles for connected save methods
         self.connectedSaveMethods = []
@@ -702,7 +713,7 @@ class ExperimentHandler(_ComparisonMixin, FileSaveMixin):
                 )
             if self.saveWideText:
                 savedNames.append(
-                    self.saveAsWideText(self.dataFileName + '.csv')
+                    self.saveAsWideText(self.dataFileName + '.csv', delim=self.delim)
                 )
         else:
             logging.warn(

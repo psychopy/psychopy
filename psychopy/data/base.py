@@ -452,6 +452,7 @@ class FileSaveMixin:
     # attributes for handling file collision
     _nextSaveCollision = {}
     appendFiles = False
+    delim = 'auto'
     # attributes for column sorting
     sortColumns = False
     columnPriority = {}    
@@ -586,7 +587,7 @@ class FileSaveMixin:
     def saveAsWideText(
         self,
         fileName,
-        delim='auto',
+        delim=None,
         matrixOnly=False,
         appendFile=None,
         encoding='utf-8-sig',
@@ -617,7 +618,9 @@ class FileSaveMixin:
 
         delim:
             allows the user to use a delimiter other than the default
-            tab ("," is popular with file extension ".csv")
+            tab ("," is popular with file extension ".csv"). If ``None``,
+            falls back to ``self.delim`` (defaulting to ``'auto'``, which
+            selects a delimiter from ``fileName``).
 
         matrixOnly:
             outputs the data with no header row.
@@ -651,6 +654,8 @@ class FileSaveMixin:
             'semicolon': ";",
             'tab': "\t"
         }
+        if delim is None:
+            delim = getattr(self, 'delim', 'auto')
         if delim == 'auto' or delim is None:
             delim = genDelimiter(fileName)
         elif delim in delimOptions:
