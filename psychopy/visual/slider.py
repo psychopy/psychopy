@@ -243,6 +243,9 @@ class Slider(MinimalStim, WindowMixin, ColorMixin):
         self._updateMarkerPos = True
         self._dragging = False
         self.mouse = event.Mouse(win=win)
+        # Snapshot left-button click count so prior clicks are ignored and
+        # quick single-frame clicks can still be detected.
+        self._lastMouseClickCount = event._mouseClickCounts[0]
         self._mouseStateClick = None  # so we can rule out long click probs
         self._mouseStateXY = None  # so we can rule out long click probs
 
@@ -484,6 +487,11 @@ class Slider(MinimalStim, WindowMixin, ColorMixin):
         self.history = []
         self.rt = None
         self.responseClock.reset()
+        # Flush queued backend events before snapshotting click count so rapid
+        # clicks from earlier routines do not trigger after reset.
+        if getattr(self, 'mouse', None) is not None:
+            self.mouse.getPressed()
+        self._lastMouseClickCount = event._mouseClickCounts[0]
         self.status = NOT_STARTED
 
     def _createElements(self):
@@ -879,9 +887,25 @@ class Slider(MinimalStim, WindowMixin, ColorMixin):
             self.markerPos = rating
             self._updateMarkerPos = False
 
+    @attributeSetter
+    def autoDraw(self, value):
+        """Flush clicks made before delayed slider onset on autoDraw activation."""
+        wasDrawing = bool(self.__dict__.get('autoDraw', False))
+        if value and not wasDrawing:
+            if getattr(self, 'mouse', None) is not None:
+                self.mouse.getPressed()
+            self._lastMouseClickCount = event._mouseClickCounts[0]
+        MinimalStim.autoDraw.func(self, value)
+
     def draw(self):
         """Draw the Slider, with all its constituent elements on this frame
         """
+        # Flush clicks made while the slider was not yet drawn so delayed onset
+        # does not record a pre-onset click on the first visible frame.
+        if self.status == NOT_STARTED:
+            if getattr(self, 'mouse', None) is not None:
+                self.mouse.getPressed()
+            self._lastMouseClickCount = event._mouseClickCounts[0]
         self.getMouseResponses()
         if debug:
             self.validArea.draw()
@@ -921,6 +945,10 @@ class Slider(MinimalStim, WindowMixin, ColorMixin):
 
         """
         setAttribute(self, 'readOnly', value, log)
+        if not value:
+            if getattr(self, 'mouse', None) is not None:
+                self.mouse.getPressed()
+            self._lastMouseClickCount = event._mouseClickCounts[0]
         if value == True:
             self.contrast = 0.5
         else:
@@ -954,9 +982,17 @@ class Slider(MinimalStim, WindowMixin, ColorMixin):
         ----------
         A rating value or None
         """
+        click = bool(self.mouse.getPressed()[0])
+        # Track cumulative left-click count so rapid press+release clicks that
+        # complete before polling still register as a response. Always advance
+        # the snapshot (including while readOnly) and default missing baselines
+        # to currentCount so prior session clicks never fire as phantom ratings.
+        currentCount = event._mouseClickCounts[0]
+        lastCount = getattr(self, '_lastMouseClickCount', currentCount)
+        self._lastMouseClickCount = currentCount
         if self.readOnly:
             return
-        click = bool(self.mouse.getPressed()[0])
+        newClick = currentCount > lastCount
         xy = self.mouse.getPos()
 
         if click:
@@ -974,6 +1010,11 @@ class Slider(MinimalStim, WindowMixin, ColorMixin):
                 self._dragging = False
                 if self.markerPos is not None:
                     self.recordRating(self.markerPos)
+                return self.markerPos
+            elif newClick and self.validArea.contains(self.mouse, units=self.units):
+                self.markerPos = self._posToRating(xy)
+                self._updateMarkerPos = True
+                self.recordRating(self.markerPos)
                 return self.markerPos
             else:
                 # is up and was already up - move along

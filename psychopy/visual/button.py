@@ -37,8 +37,15 @@ class ButtonStim(TextBox2):
                                  alignment='center', editable=False, depth=depth, autoLog=None)
         self.listener = event.Mouse(win=win)
         self.buttonClock = core.Clock()
+        # Snapshot global click counts so prior clicks are ignored and quick
+        # press+release clicks within a single frame are detected.
+        self._lastClickCounts = list(event._mouseClickCounts)
+        self._lastClickWasTransient = False
+        self._sawFalseClickRead = False
+        self._midFrameTransientClick = False
+        self._pendingTransientClick = False
         # Attribute to save whether button was previously clicked
-        self.wasClicked = False
+        self._wasClicked = False
         # Arrays to store times of clicks on and off
         self.timesOn = []
         self.timesOff = []
@@ -49,13 +56,63 @@ class ButtonStim(TextBox2):
         return len(self.timesOn)
 
     @property
+    def wasClicked(self):
+        """Was this button being held down on the previous frame?"""
+        return getattr(self, '_wasClicked', False)
+
+    @wasClicked.setter
+    def wasClicked(self, value):
+        # For a rapid press+release click, the mouse button is already up so
+        # wasClicked stays False. Only re-queue the click for the next frame
+        # when it arrived mid-frame after an earlier False read (Builder's
+        # `wasClicked = btn.isClicked and btn.status == STARTED` pattern).
+        sawTransient = getattr(self, '_lastClickWasTransient', False)
+        sawMidFrame = getattr(self, '_midFrameTransientClick', False)
+        self._lastClickWasTransient = False
+        self._midFrameTransientClick = False
+        self._sawFalseClickRead = False
+        if value and sawTransient:
+            if sawMidFrame:
+                self._pendingTransientClick = True
+            self._wasClicked = False
+        else:
+            self._wasClicked = bool(value)
+
+    @property
     def isClicked(self):
         """Is this button currently being clicked on?"""
         # Update vertices
         if self._needVertexUpdate:
             self._updateVertices()
-        # Return True if pressed in
-        return bool(self.listener.isPressedIn(self))
+        # Poll live button press first so backend mouse events are dispatched.
+        pressedIn = bool(self.listener.isPressedIn(self))
+        currentCounts = list(event._mouseClickCounts)
+        lastCounts = getattr(self, '_lastClickCounts', currentCounts)
+        newClick = any(
+            curr > prev for curr, prev in zip(currentCounts, lastCounts)
+        )
+        self._lastClickCounts = currentCounts
+        if pressedIn:
+            self._lastClickWasTransient = False
+            self._sawFalseClickRead = False
+            self._midFrameTransientClick = False
+            self._pendingTransientClick = False
+            return True
+        if getattr(self, '_pendingTransientClick', False):
+            self._pendingTransientClick = False
+            self._midFrameTransientClick = False
+            self._sawFalseClickRead = False
+            self._lastClickWasTransient = True
+            return True
+        if newClick and bool(self.contains(self.listener)):
+            self._midFrameTransientClick = getattr(self, '_sawFalseClickRead', False)
+            self._sawFalseClickRead = False
+            self._lastClickWasTransient = True
+            return True
+        self._lastClickWasTransient = False
+        self._midFrameTransientClick = False
+        self._sawFalseClickRead = True
+        return False
 
     def reset(self):
         """
@@ -63,8 +120,16 @@ class ButtonStim(TextBox2):
 
         In Builder, this is called at the start of each routine.
         """
-        # Update wasClicked (so continued clicks at routine start are considered)
-        self.wasClicked = self.isClicked
+        # Flush queued backend events before snapshotting click counts so rapid
+        # clicks from earlier routines do not trigger or set wasClicked.
+        pressedIn = bool(self.listener.isPressedIn(self))
+        self._lastClickCounts = list(event._mouseClickCounts)
+        self._pendingTransientClick = False
+        self._lastClickWasTransient = False
+        self._midFrameTransientClick = False
+        self._sawFalseClickRead = False
+        # Update wasClicked (so continued holds at routine start are considered)
+        self.wasClicked = pressedIn
         # Clear on/off times
         self.timesOn = []
         self.timesOff = []
