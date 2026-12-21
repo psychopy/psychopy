@@ -9,7 +9,8 @@ On OSX this is an improvement (using coreaudio rather than SDL).
 On windows this should help on systems with good sound cards,
 but this is yet to be confirmed.
 
-See the demo hardware > testSoundLatency.py
+For testing sound latency with a LabJack, see the testSoundLatency.py demo in the
+psychopy-labjack plugin.
 """
 
 import sys
