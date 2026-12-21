@@ -69,6 +69,15 @@ def frozenClock(monkeypatch):
         micModule, "clock", types.SimpleNamespace(getTime=lambda: CLOCK_NOW))
 
 
+@pytest.fixture(autouse=True)
+def noWarmUpWait(monkeypatch):
+    """Don't have devices wait, as their streams start, for sound which
+    stand-in streams don't give (see `BaseMicrophoneDevice._waitOutWarmUp`),
+    except in the tests of that wait, which set it themselves."""
+    from psychopy.hardware.microphone._base import BaseMicrophoneDevice
+    monkeypatch.setattr(BaseMicrophoneDevice, "_warmUpTimeout", 0)
+
+
 def test_recordWithoutWhenStartsNow():
     mic = _MicrophoneStandIn()
 
@@ -166,6 +175,7 @@ def _makeSoundDeviceDevice():
 
     device = SoundDeviceMicrophoneDevice.__new__(SoundDeviceMicrophoneDevice)
     device._opening = device._closing = False
+    device._heardSound = False
     device._rtBuffer = None
     device._inputLatency = INPUT_LATENCY
     device._absLastBlockEndTime = float('-inf')
@@ -740,6 +750,138 @@ def test_recordingWithWASAPITimestamps(tmp_path, soundDeviceDevice):
     finally:
         mic.clear()
         DeviceManager.devices.pop(DEVICE_NAME, None)
+
+
+def test_countMovesOnByTheStepMeasured(soundDeviceDevice):
+    """Core Audio drops however much was captured while the callback was held
+    up, not whole blocks, and timestamps blocks to within 0.01 ms. A step
+    that close to a whole number of blocks was rounded to it all the same,
+    which put the count up to half a block out (2 ms, with 4 ms blocks)."""
+    device = soundDeviceDevice
+    nOff = device._blockTimeMaxErrorBlocks
+    _giveTimedBlocks(device, DEVICE_NOW + np.arange(10) * BLOCK_SECS)
+    # a block and 1.5 ms lost
+    tAfter = DEVICE_NOW + 11 * BLOCK_SECS + 0.0015 + np.arange(nOff + 5) * BLOCK_SECS
+
+    tBlocks = _giveTimedBlocks(device, tAfter)
+
+    np.testing.assert_allclose(tBlocks[nOff - 1:], tAfter[nOff - 1:], rtol=0, atol=1e-6)
+
+
+# --- Samples going missing from a recording ---
+#
+# The count moved on when samples went missing, so blocks after the loss were
+# timed right, but the recording went without the samples: it came out short
+# by as much, and everything after the loss early, as against when it was
+# captured (27.6 ms short, two losses in a 10 s camera recording, measured).
+# The blocks which showed the loss went to the recording timed by the old
+# count too, so were in the wrong place, which a stop among them would take.
+
+def _streamBlocks(device, tBlocks, lateBy=None):
+    """Give a device blocks captured at `tBlocks`, timestamped as a host API
+    which timestamps them properly would, unless `lateBy` (s) is given for a
+    block: then its callback was held up by that much, and it's timestamped
+    only by when that was, as WASAPI does."""
+    for i, tBlock in enumerate(tBlocks):
+        tArrived = tBlock + BLOCK_SECS + INPUT_LATENCY
+        if lateBy is not None and lateBy[i]:
+            timeInfo = _timeInfo(tArrived + lateBy[i], 0.0)
+        else:
+            timeInfo = _timeInfo(tArrived, tBlock)
+        device._callback(_blockSamples(tBlock), BLOCK, timeInfo, None)
+
+
+def _recordingOf(cam):
+    """Get the samples in a client's recording as times (ms), with `None`
+    for silence (so a sample captured at DEVICE_NOW reads as silence too)."""
+    samples = np.concatenate(cam._recordingBuffer)[:, 0]
+    times = (np.round(samples * TIME_SCALE) + TIME_OFFSET).astype(int)
+
+    return [None if value == 0 else int(t) for value, t in zip(samples, times)]
+
+
+def _withSilence(*parts):
+    """Times (ms) a recording should hold: `(start, stop)` for samples
+    captured from `start` to `stop` ms, and an `int` for that much silence."""
+    times = []
+    for part in parts:
+        times += [None] * part if isinstance(part, int) else _msRange(*part)
+
+    return times
+
+
+def test_missingSamplesFilledWithSilence():
+    device, _ = _makeStreamingDevice("sounddevice")
+    cam = _makeCameraClient(device, DEVICE_NOW + 0.050, DEVICE_NOW + 1.250)
+    # samples from 500 to 537 ms lost
+    tBlocks = np.concatenate([
+        DEVICE_NOW + np.arange(5) * BLOCK_SECS,
+        DEVICE_NOW + 0.537 + np.arange(8) * BLOCK_SECS])
+
+    _streamBlocks(device, tBlocks)
+
+    assert _recordingOf(cam) == _withSilence((50, 500), 37, (537, 1250))
+
+
+def test_stopAmongBlocksShowingMissingSamples():
+    """The blocks which showed samples going missing go to the recording
+    where they were captured, so a stop among them cuts it in the right
+    place."""
+    device, _ = _makeStreamingDevice("sounddevice")
+    cam = _makeCameraClient(device, DEVICE_NOW + 0.050, DEVICE_NOW + 0.600)
+    tBlocks = np.concatenate([
+        DEVICE_NOW + np.arange(5) * BLOCK_SECS,
+        DEVICE_NOW + 0.537 + np.arange(8) * BLOCK_SECS])
+
+    _streamBlocks(device, tBlocks)
+
+    assert _recordingOf(cam) == _withSilence((50, 500), 37, (537, 600))
+
+
+def test_heldUpCallbackNotTakenForMissingSamples():
+    """A block held back as it might show samples going missing, but whose
+    callback was only held up, goes to the recording as it was."""
+    device, _ = _makeStreamingDevice("sounddevice")
+    cam = _makeCameraClient(device, DEVICE_NOW + 0.050, DEVICE_NOW + 0.950)
+    tBlocks = DEVICE_NOW + np.arange(10) * BLOCK_SECS
+    lateBy = np.zeros(len(tBlocks))
+    lateBy[5] = 0.030
+
+    _streamBlocks(device, tBlocks, lateBy)
+
+    assert _recordingOf(cam) == _withSilence((50, 950))
+    assert not device._heldBlocks
+
+
+def test_heldBackBlocksWaitedFor():
+    """A block held back hasn't reached the clients, which those waiting for
+    the end of a recording wait on."""
+    device, _ = _makeStreamingDevice("sounddevice")
+    _makeCameraClient(device, DEVICE_NOW, None)
+    tBlocks = DEVICE_NOW + np.arange(6) * BLOCK_SECS
+    lateBy = np.zeros(len(tBlocks))
+    lateBy[5] = 0.030
+
+    _streamBlocks(device, tBlocks, lateBy)
+
+    assert len(device._heldBlocks) == 1
+    assert device._absLastBlockEndTime == pytest.approx(DEVICE_NOW + 5 * BLOCK_SECS)
+
+
+def test_heldBackBlocksPassedOnWhenCountStartsAgain():
+    """Blocks held back when the count starts again (a new stream) go to the
+    clients as they were timed, rather than being lost."""
+    device, _ = _makeStreamingDevice("sounddevice")
+    cam = _makeCameraClient(device, DEVICE_NOW + 0.050, None)
+    tBlocks = DEVICE_NOW + np.arange(6) * BLOCK_SECS
+    lateBy = np.zeros(len(tBlocks))
+    lateBy[5] = 0.030
+    _streamBlocks(device, tBlocks, lateBy)
+
+    device._resetBlockClock()
+
+    assert _recordingOf(cam) == _withSilence((50, 600))
+    assert not device._heldBlocks
 
 
 # --- Stopping a Microphone ---
@@ -1344,6 +1486,14 @@ def _makeCameraClient(mic, tStart, tStop):
     cam._tRecordingStopRequested = tStop
     cam._recordingBuffer = []
     cam._nRecordedFrames = 0
+    cam._tFirstAudioSample = -1.0
+    # no video: no frames have been recorded, and the video side has finished
+    cam._recordingRequested = False
+    cam._tRecordingStart = -1.0
+    cam._tLastRecordedFrame = -1.0
+    cam._capture = None
+    cam._movieWriterLock = threading.RLock()
+    cam._movieWriter = None
     if hasattr(mic, 'bind'):
         mic.bind(cam)
 
@@ -1507,6 +1657,60 @@ def test_cameraRecordLeavesOutAudioFromBetweenRecordings(backend):
     giveBlock(_blockSamples(DEVICE_NOW + 0.4), DEVICE_NOW + 0.4)
 
     assert _bufferTimes(cam._recordingBuffer) == _msRange(400, 500)
+
+
+# --- When a recording's audio began ---
+#
+# The Camera lines its audio track up with its video track. For that it has to
+# know when the first sample of its recording was captured, which is the
+# requested start if the stream was already running then, but later if not.
+
+@pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
+def test_firstSampleTimeIsTheRequestedStart(backend):
+    device, giveBlock = _makeStreamingDevice(backend)
+    cam = _makeCameraClient(device, DEVICE_NOW + 0.030, None)
+
+    giveBlock(_blockSamples(DEVICE_NOW), DEVICE_NOW)
+    assert cam._tFirstAudioSample == pytest.approx(DEVICE_NOW + 0.030)
+
+    # and later blocks leave it where it is
+    giveBlock(_blockSamples(DEVICE_NOW + 0.1), DEVICE_NOW + 0.1)
+    assert cam._tFirstAudioSample == pytest.approx(DEVICE_NOW + 0.030)
+
+
+@pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
+def test_firstSampleTimeWhenStreamStartedLate(backend):
+    """The stream's first block came after the requested start."""
+    device, giveBlock = _makeStreamingDevice(backend)
+    cam = _makeCameraClient(device, DEVICE_NOW, None)
+
+    giveBlock(_blockSamples(DEVICE_NOW + 0.2), DEVICE_NOW + 0.2)
+    assert cam._tFirstAudioSample == pytest.approx(DEVICE_NOW + 0.2)
+
+
+@pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
+def test_firstSampleTimeNotSetBeforeTheRecording(backend):
+    device, giveBlock = _makeStreamingDevice(backend)
+    cam = _makeCameraClient(device, DEVICE_NOW + 0.5, None)
+
+    giveBlock(_blockSamples(DEVICE_NOW), DEVICE_NOW)
+    assert cam._tFirstAudioSample == -1.0
+
+
+@pytest.mark.parametrize("backend", ["sounddevice", "ptb"])
+def test_cameraAudioStartsAtTheFirstFrame(backend):
+    """The audio track was saved from the requested start, and the video
+    track from the first frame after it, so the sound led the picture."""
+    device, giveBlock = _makeStreamingDevice(backend)
+    cam = _makeCameraClient(device, DEVICE_NOW, None)
+    cam._tRecordingStart = DEVICE_NOW + 0.025  # the first frame
+
+    giveBlock(_blockSamples(DEVICE_NOW), DEVICE_NOW)
+    giveBlock(_blockSamples(DEVICE_NOW + 0.1), DEVICE_NOW + 0.1)
+
+    audio = cam._getRecordedAudio()
+    times = (np.round(audio.samples[:, 0] * TIME_SCALE) + TIME_OFFSET)
+    assert times.astype(int).tolist() == _msRange(25, 200)
 
 
 # --- Psychtoolbox clock drift ---
@@ -1799,9 +2003,10 @@ LOW_LATENCY = 0.022  # as PortAudio gave a 'low' WASAPI stream
 
 
 def _openSoundDeviceDevice(monkeypatch, hostAPIName="Windows WASAPI", probeFails=False,
-                           **kwargs):
+                           feed=None, **kwargs):
     """Make a sounddevice backend device on stand-in streams, and get the
-    streams it opened."""
+    streams it opened. `feed`, if given, is called with a stream as it starts,
+    to give its callback blocks (see `_feedBlocks`)."""
     import sounddevice
     from psychopy.hardware.microphone.microphone_soundevice import \
         SoundDeviceMicrophoneDevice
@@ -1823,6 +2028,11 @@ def _openSoundDeviceDevice(monkeypatch, hostAPIName="Windows WASAPI", probeFails
 
         def start(self):
             self.active = True
+            if feed is not None:
+                feed(self)
+
+        def stop(self):
+            self.active = False
 
         def close(self):
             self.closed = True
@@ -1837,8 +2047,12 @@ def _openSoundDeviceDevice(monkeypatch, hostAPIName="Windows WASAPI", probeFails
     return device, streams
 
 
-def test_soundDeviceStreamLatencyDefaultWASAPI(monkeypatch):
-    device, streams = _openSoundDeviceDevice(monkeypatch)
+@pytest.mark.parametrize("hostAPIName", ["Windows WASAPI", "Core Audio"])
+def test_soundDeviceStreamLatencyDefaultWithRoom(monkeypatch, hostAPIName):
+    """WASAPI and Core Audio drop samples when the callback is held up for
+    longer than 'low' leaves room for (Core Audio: 7 ms, about 10 times a
+    minute while a camera recorded), so get 0.05 s."""
+    device, streams = _openSoundDeviceDevice(monkeypatch, hostAPIName=hostAPIName)
     probe, stream = streams
 
     assert stream.settings['latency'] == 0.05 and stream.active
@@ -1850,7 +2064,7 @@ def test_soundDeviceStreamLatencyDefaultWASAPI(monkeypatch):
 
 
 @pytest.mark.parametrize("hostAPIName", [
-    "MME", "Windows DirectSound", "Windows WDM-KS", "Core Audio", "ALSA",
+    "MME", "Windows DirectSound", "Windows WDM-KS", "ALSA",
 ])
 def test_soundDeviceStreamLatencyDefaultElsewhere(monkeypatch, hostAPIName):
     """With other host APIs a number gets a smaller buffer than 'low' (MME,
@@ -1891,6 +2105,114 @@ def test_psychtoolboxAcceptsStreamLatency():
 
     assert 'streamLatency' in inspect.signature(
         PsychtoolboxMicrophoneDevice.__init__).parameters
+
+
+# --- Waiting for a sounddevice microphone to warm up ---
+#
+# A device starting up may give silence for a while: a webcam's microphone
+# gave 0.96 s of samples of exactly 0, with its timestamps carrying on as
+# usual, so a recording started then (by a camera recording straight after
+# it's made, say) started silent. Opening waits for sound instead.
+# (Psychtoolbox's is tested with its stream, in test_microphone_ptb_open.py.)
+
+_SILENCE = np.zeros((10, 1), dtype=np.float32)
+_SOUND = np.full((10, 1), 0.1, dtype=np.float32)
+
+
+def _feedBlocks(blocks, interval=0.005):
+    """For `_openSoundDeviceDevice`: have a started stream give its callback
+    `blocks`, one every `interval` (s), from a thread of its own as
+    PortAudio's would, until it's stopped."""
+    def feed(stream):
+        def run():
+            for samples in blocks:
+                if not stream.active:
+                    return
+                tNow = time.monotonic()
+                stream.settings['callback'](
+                    samples, len(samples),
+                    types.SimpleNamespace(
+                        currentTime=tNow, inputBufferAdcTime=tNow - INPUT_LATENCY),
+                    None)
+                time.sleep(interval)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    return feed
+
+
+def test_soundDeviceOpenWaitsForSound(monkeypatch):
+    from psychopy.hardware.microphone._base import BaseMicrophoneDevice
+    monkeypatch.setattr(BaseMicrophoneDevice, "_warmUpTimeout", 1.5)
+    warnings = _collectLogged(monkeypatch, "warning")
+
+    device, _ = _openSoundDeviceDevice(
+        monkeypatch, feed=_feedBlocks([_SILENCE] * 20 + [_SOUND] * 1000))
+    try:
+        assert device._heardSound
+        assert warnings == []
+    finally:
+        device.close()
+
+
+def test_soundDeviceOpenWarnsAboutSilence(monkeypatch):
+    """A device giving only silence (a muted microphone, or a virtual device
+    with nothing playing into it) is waited for until the timeout, with a
+    warning."""
+    from psychopy.hardware.microphone._base import BaseMicrophoneDevice
+    monkeypatch.setattr(BaseMicrophoneDevice, "_warmUpTimeout", 0.1)
+    warnings = _collectLogged(monkeypatch, "warning")
+
+    tStart = time.monotonic()
+    device, _ = _openSoundDeviceDevice(
+        monkeypatch, feed=_feedBlocks([_SILENCE] * 1000))
+    try:
+        assert time.monotonic() - tStart >= 0.1
+        assert not device._heardSound
+        assert len(warnings) == 1 and "only silence" in warnings[0]
+    finally:
+        device.close()
+
+
+def test_soundDeviceOpenOnARunningDeviceDoesntWait(monkeypatch):
+    """A device already running (opened by something else) gives sound from
+    its first block, so isn't waited for."""
+    from psychopy.hardware.microphone import _base
+    monkeypatch.setattr(_base.BaseMicrophoneDevice, "_warmUpTimeout", 1.5)
+    slept = []
+
+    class _Time:
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def sleep(self, secs):
+            slept.append(secs)
+            time.sleep(secs)
+
+    monkeypatch.setattr(_base, "time", _Time())
+
+    def feedAtOnce(stream):
+        tNow = time.monotonic()
+        stream.settings['callback'](
+            _SOUND, len(_SOUND),
+            types.SimpleNamespace(
+                currentTime=tNow, inputBufferAdcTime=tNow - INPUT_LATENCY),
+            None)
+
+    device, _ = _openSoundDeviceDevice(monkeypatch, feed=feedAtOnce)
+
+    assert device._heardSound
+    assert slept == []
+
+
+def test_warmUpNotWaitedForWithNoTimeout(monkeypatch):
+    """`_warmUpTimeout` of 0 opens a device without waiting, or warning."""
+    warnings = _collectLogged(monkeypatch, "warning")
+
+    device, _ = _openSoundDeviceDevice(monkeypatch)
+
+    assert not device._heardSound
+    assert warnings == []
 
 
 # --- Choosing a sounddevice microphone on Linux ---

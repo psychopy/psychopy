@@ -2147,8 +2147,69 @@ class BaseCameraDevice(BaseDevice):
                             "Invalid filter attribute '{}'. Must be one of: "
                             "'frameSize', 'frameRate', 'pixelFormat', "
                             "'codecFormat'.".format(by))
-            
+
         return deviceModes
+
+    # Cameras report frame rates a hair off the nominal rate, such as
+    # 30.00003000003 for 30 fps on macOS, so rates closer than this are taken
+    # to be the same. It's the tolerance FFmpeg allows when opening a camera
+    # with AVFoundation, and small enough to keep 29.97 and 30 fps apart.
+    frameRateTolerance = 0.01
+
+    @classmethod
+    def frameRatesMatch(cls, frameRate, otherFrameRate):
+        """Check whether two frame rates refer to the same camera mode.
+
+        Parameters
+        ----------
+        frameRate, otherFrameRate : float
+            Frame rates in frames per second.
+
+        Returns
+        -------
+        bool
+            `True` if the rates differ by no more than `frameRateTolerance`.
+
+        """
+        return abs(float(frameRate) - float(otherFrameRate)) <= \
+            cls.frameRateTolerance
+
+    @classmethod
+    def findCaptureMode(cls, capabilities, frameSize, frameRate):
+        """Find the mode a camera reports for a frame size and rate.
+
+        Frame rates are matched to within `frameRateTolerance`, as cameras
+        report rates slightly off the nominal one. If more than one mode
+        matches, the one with the closest rate is used, and of those the one
+        the camera lists first.
+
+        Parameters
+        ----------
+        capabilities : list[dict]
+            Modes the camera reports, as `getDeviceCapabilities()` gives them.
+        frameSize : ArrayLike
+            Frame size `(w, h)` in pixels.
+        frameRate : float
+            Frame rate in frames per second.
+
+        Returns
+        -------
+        dict or None
+            The matching mode, or `None` if the camera reports none.
+
+        """
+        found = None
+        foundDiff = None
+        for mode in capabilities:
+            if list(mode['frameSize']) != list(frameSize):
+                continue
+            if not cls.frameRatesMatch(mode['frameRate'], frameRate):
+                continue
+            diff = abs(float(mode['frameRate']) - float(frameRate))
+            if found is None or diff < foundDiff:
+                found, foundDiff = mode, diff
+
+        return found
 
     @classmethod
     def getSupportedFrameRates(cls, index, resolution=None):
@@ -2207,7 +2268,8 @@ class BaseCameraDevice(BaseDevice):
         # detail has to come from the capability list.
         for mode in cls.getDeviceCapabilities(index):
             # skip non-matching frame rates
-            if frameRate is not None and mode['frameRate'] != frameRate:
+            if frameRate is not None and \
+                    not cls.frameRatesMatch(mode['frameRate'], frameRate):
                 continue
             # append if we got this far
             resolutions.add(tuple(mode['frameSize']))
@@ -2291,16 +2353,13 @@ class FFPyPlayerCameraDevice(BaseCameraDevice, isBackend=True):
         # frame sizes, frame rates, pixel formats, and codec formats
         allCaps = FFPyPlayerCameraDevice.getDeviceCapabilities(self._device)
 
-        # get the best matching capabilities for the requested frame size and frame rate
-        for cap in allCaps:
-            if cap['frameSize'] == self._frameSize and cap['frameRate'] == self._frameRate:
-                self._pixelFormat = cap['pixelFormat']
-                self._codecFormat = cap['codecFormat']
-                break
-        else:
-            # if no exact match, use the first available capability
-            self._pixelFormat = allCaps[0]['pixelFormat']
-            self._codecFormat = allCaps[0]['codecFormat']
+        # get the formats of the mode the camera reports for the requested frame
+        # size and rate, or of its first mode if it reports no such mode
+        cap = self.findCaptureMode(allCaps, self._frameSize, self._frameRate)
+        if cap is None:
+            cap = allCaps[0]
+        self._pixelFormat = cap['pixelFormat']
+        self._codecFormat = cap['codecFormat']
 
         if platform.system() == 'Darwin':
             self._captureAPI = CAMERA_API_AVFOUNDATION
@@ -2308,7 +2367,17 @@ class FFPyPlayerCameraDevice(BaseCameraDevice, isBackend=True):
             self._codecFormat = codecFormat if codecFormat is not None else 'h264'
         elif platform.system() == 'Windows':
             self._captureAPI = CAMERA_API_DIRECTSHOW
-            self._pixelFormat = pixelFormat if pixelFormat is not None else 'yuyv422'
+            # Use the format asked for, otherwise the one the mode is in. A
+            # DirectShow mode is in either a pixel format (raw video) or a codec
+            # (e.g. 'mjpeg'), so they're kept together as a pair. Only the pixel
+            # format can be asked for when opening the camera, see `open()`.
+            if pixelFormat is not None or codecFormat is not None:
+                self._pixelFormat = pixelFormat
+                self._codecFormat = codecFormat
+            elif _isNullFormat(self._pixelFormat) and \
+                    _isNullFormat(self._codecFormat):
+                # the camera didn't say, so ask for the usual raw format
+                self._pixelFormat = 'yuyv422'
         elif platform.system() == 'Linux':
             self._captureAPI = CAMERA_API_VIDEO4LINUX2
             self._pixelFormat = pixelFormat if pixelFormat is not None else 'yuyv422'
@@ -2388,10 +2457,55 @@ class FFPyPlayerCameraDevice(BaseCameraDevice, isBackend=True):
 
         return 1.0 / self._frameRate if self._frameRate > 0 else -1.0
 
+    @property
+    def pixelFormat(self):
+        """Pixel format the camera is streaming in (`str`).
+
+        While the stream is open, this is the format FFmpeg reports the stream
+        is in, e.g. `'yuyv422'`. Otherwise it's the format which will be asked
+        for when the stream opens, or `''` if none will be.
+
+        """
+        # the format FFmpeg is reading the stream in, once it's open
+        if self.isOpen:
+            metadata = getattr(self, '_metadata', None) or {}
+            streamFormat = metadata.get('src_pix_fmt', None)
+            if isinstance(streamFormat, bytes):
+                streamFormat = streamFormat.decode('utf-8', errors='replace')
+            if not _isNullFormat(streamFormat):
+                return str(streamFormat)
+
+        # otherwise the format we'll ask for
+        if _isNullFormat(self._pixelFormat):
+            return ''
+
+        return str(self._pixelFormat)
+
+    @property
+    def codecFormat(self):
+        """Codec the camera is streaming with (`str`), e.g. `'rawvideo'`.
+
+        FFPyPlayer doesn't report the codec of the stream, so this comes from
+        how the stream is opened, where that settles it. FFmpeg reads
+        AVFoundation cameras as raw video, and DirectShow cameras as raw video
+        when they're asked for a pixel format. Otherwise, for a compressed mode
+        over DirectShow or any camera over Video4Linux2, the camera or its
+        driver picks the format, and this is `''`.
+
+        """
+        captureAPI = getattr(self, '_captureAPI', None)
+        if captureAPI == CAMERA_API_AVFOUNDATION:
+            return 'rawvideo'
+        if captureAPI == CAMERA_API_DIRECTSHOW and \
+                not _isNullFormat(self._pixelFormat):
+            return 'rawvideo'
+
+        return ''
+
     def _getFrames(self):
         """Get the most recent frames from the camera stream.
 
-        This is called by the `poll()` method to read frames from the camera 
+        This is called by the `poll()` method to read frames from the camera
         stream. It reads all available frames until there are no more and 
         dispatches them to bound clients via the `_onNewFrames()` method.
         
@@ -2582,10 +2696,15 @@ class FFPyPlayerCameraDevice(BaseCameraDevice, isBackend=True):
             ff_opts['f'] = 'dshow'
             _camera = 'video={}'.format(self.info['name'])
             _frameRate = self._frameRate
-            if self._pixelFormat:
+            # Only the pixel format can be asked of DirectShow through
+            # FFPyPlayer: its `vcodec` option forces the decoder rather than
+            # choosing the camera's format, so would fail to decode a stream
+            # DirectShow gave in any other format. A raw mode is asked for by
+            # its pixel format, and for a compressed one (e.g. MJPEG) DirectShow
+            # picks the format at the size and rate, with FFmpeg picking the
+            # decoder to go with it.
+            if not _isNullFormat(self._pixelFormat):
                 ff_opts['pixel_format'] = self._pixelFormat
-            if self._codecFormat:
-                ff_opts['vcodec'] = self._codecFormat
         elif self._captureAPI == CAMERA_API_AVFOUNDATION:  # darwin
             ff_opts['f'] = 'avfoundation'
             ff_opts['i'] = _camera = self._device
@@ -3030,9 +3149,10 @@ class PyAVCameraDevice(BaseCameraDevice, isBackend=True):
 
         Sets `_pixelFormat` and `_codecFormat` to the formats belonging to the
         mode which matches the requested frame size and rate, or to those of the
-        first mode the camera reports if there is no exact match. Both are left
-        as `None` if the camera reports no capabilities at all, in which case
-        FFmpeg is left to pick a format itself.
+        first mode the camera reports if there is no match (see
+        `findCaptureMode()`). Both are left as `None` if the camera reports no
+        capabilities at all, in which case FFmpeg is left to pick a format
+        itself.
 
         """
         try:
@@ -3054,11 +3174,8 @@ class PyAVCameraDevice(BaseCameraDevice, isBackend=True):
                 "one.".format(self._device))
             return
 
-        for cap in allCaps:
-            if (list(cap['frameSize']) == list(self._frameSize) and
-                    cap['frameRate'] == self._frameRate):
-                break
-        else:
+        cap = self.findCaptureMode(allCaps, self._frameSize, self._frameRate)
+        if cap is None:
             cap = allCaps[0]
             logging.warning(
                 "Camera '{}' does not report a {}x{}@{}fps mode, using "
@@ -3955,9 +4072,10 @@ class OpenCVCameraDevice(BaseCameraDevice, isBackend=True):
 
         Sets `_pixelFormat` and `_codecFormat` to the formats belonging to the
         mode which matches the requested frame size and rate, or to those of the
-        first mode the camera reports if there is no exact match. Both are left
-        as `None` if the camera reports no capabilities at all, in which case
-        OpenCV is left to pick a format itself.
+        first mode the camera reports if there is no match (see
+        `findCaptureMode()`). Both are left as `None` if the camera reports no
+        capabilities at all, in which case OpenCV is left to pick a format
+        itself.
 
         """
         try:
@@ -3978,11 +4096,8 @@ class OpenCVCameraDevice(BaseCameraDevice, isBackend=True):
                 "one.".format(self._device))
             return
 
-        for cap in allCaps:
-            if (list(cap['frameSize']) == list(self._frameSize) and
-                    cap['frameRate'] == self._frameRate):
-                break
-        else:
+        cap = self.findCaptureMode(allCaps, self._frameSize, self._frameRate)
+        if cap is None:
             cap = allCaps[0]
             logging.warning(
                 "Camera '{}' does not report a {}x{}@{}fps mode, using "
@@ -5227,16 +5342,24 @@ class Camera:
         self._tRecordingStartRequested = float('inf')
         self._tRecordingStopRequested = None
         self._tRecordingStart = -1.0  # when the first frame actually arrived
+        # capture time of the last frame written to the recording
+        self._tLastRecordedFrame = -1.0
         # how long `record(waitForStart=True)` waits for both streams to come up
         self._startTimeout = 10.0
+        # How long after the stop time to wait for the frame which closes the
+        # recording off, see `_checkScheduledStop()`. Frames reach us some time
+        # after they are captured, so the last ones of a recording are still on
+        # their way when the stop time comes.
+        self._stopTimeout = 0.5
         self._recordingBuffer = []  # buffer for storing frames during recording
         self._nRecordedFrames = 0  # number of frames recorded during recording
 
-        # Computed timestamps for when the first audio within the recording
-        # interval was received. This is used to compute the offset within the
-        # audio track to start merging with the video track.
-        self._tFirstAudioBlockStart = -1.0
-    
+        # Capture time of the first audio sample of the recording, which
+        # microphone backends that stream into their clients' buffers set on
+        # us as it arrives. The audio track is lined up with the video track
+        # from this, see `_alignAudioToVideo()`.
+        self._tFirstAudioSample = -1.0
+
         self._absAudioRecStartPos = -1.0  # in samples
         self._absAudioRecStopPos = -1.0
 
@@ -5406,9 +5529,12 @@ class Camera:
         that stop takes effect. The recording is still running and frames are
         still going into it, but it has been told when to end.
 
-        An immediate `stop()` never shows up here, since it takes effect as it
-        is called. This goes back to `False` once the recording has been closed
-        off, at which point `isRecording` is `False` too.
+        An immediate `stop()` shows up here too, for the short time it takes
+        the frames captured before it to arrive from the camera (usually a
+        frame interval or two). Those frames still go into the recording,
+        although `isRecording` is already `False`. This goes back to `False`
+        once the recording has been closed off, at which point `isRecording`
+        is `False` too.
 
         """
         return self._recordingRequested and \
@@ -5946,12 +6072,18 @@ class Camera:
                 "than expected delay in the recording start time."
             )
         
-        if self._isRecording:
+        if self._isRecordingUnstopped():
             logging.warning(
                 "Called `Camera.record()` while already recording, stopping "
                 "the previous recording first."
             )
             self.stop()
+
+        # A previous recording which has been stopped may still be waiting on
+        # the last of its frames. It is about to be discarded, so close it off
+        # now rather than let them reach this one.
+        if self._recordingRequested:
+            self._finaliseRecordingStop()
 
         # clear previous frames
         if clearLastRecording:
@@ -5962,6 +6094,7 @@ class Camera:
         # reset per-recording counters and flags
         self._frameCount = 0
         self._tRecordingStart = -1.0
+        self._tLastRecordedFrame = -1.0
         self._videoRecordingStarted = False
         self._audioReady = self._videoReady = False
 
@@ -5974,6 +6107,7 @@ class Camera:
         self._tRecordingStartRequested = float('inf')
         self._recordingBuffer = []
         self._nRecordedFrames = 0
+        self._tFirstAudioSample = -1.0
         self._tRecordingStopRequested = None
 
         # reset the last frame
@@ -6056,18 +6190,29 @@ class Camera:
     def stop(self, when=None):
         """Stop recording frames and audio (if available).
 
-        A scheduled stop applies to both tracks, so the video ends as close to
+        The stop time applies to both tracks, so the video ends as close to
         the same moment as the audio as the camera's frame rate allows. The
         recording runs on until the first frame captured at or after the stop
         time, which is left out of it, so the footage ends within one frame
         interval of the requested time.
 
-        Keep calling `update()` (or drawing a stimulus which polls the camera)
-        until the stop time has passed. The recording closes itself off on the
-        frame which crosses the stop time, and `update()` closes it off on the
-        clock if the camera stops delivering frames first, so a camera nobody
-        is polling will not stop when asked. Calling `save()` before then ends
-        the recording early and warns.
+        This holds for an immediate stop too. Frames reach us a little after
+        they are captured, so those captured just before the stop are still
+        on their way when it is called, and they go into the recording as they
+        arrive. `isRecording` goes `False` when this is called, and
+        `isStopping` stays `True` until those frames are in. `save()` waits
+        for them, so it can be called straight after this.
+
+        For a stop scheduled for later, keep calling `update()` (or drawing a
+        stimulus which polls the camera) until the stop time has passed. The
+        recording closes itself off on the frame which crosses the stop time,
+        and `update()` closes it off on the clock if the camera stops
+        delivering frames first, so a camera nobody is polling will not stop
+        when asked. Calling `save()` before then ends the recording early and
+        warns.
+
+        Calling this again once the recording has stopped does nothing: it
+        stays stopped where it was.
 
         Parameters
         ----------
@@ -6081,8 +6226,12 @@ class Camera:
             events.
 
         """
-        # poll any remaining frames and stop
-        # self.update()
+        # A recording which has already stopped stays stopped where it was.
+        # Moving its stop time later would let in the frames, and the audio,
+        # captured since then, which the recording was meant to leave out.
+        previousStop = self._tRecordingStopRequested
+        if previousStop is not None and previousStop <= self._getTime():
+            return
 
         # stop the camera stream
         self._absVideoRecStopTime = self._whenToLocalTime(when)
@@ -6100,12 +6249,60 @@ class Camera:
             # the microphone calls its scheduled stop time `stopTime`
             self.mic.stop(stopTime=self._absVideoRecStopTime)
 
-        # A stop scheduled for the future leaves the recording running until a
-        # frame captured at or after that time comes through `_onNewFrames()`,
-        # so that the video track ends alongside the audio track rather than
-        # when this was called. An immediate stop is torn down here and now.
-        if self._absVideoRecStopTime <= self._getTime():
+        if not self._recordingRequested:
+            # nothing is recording, so there are no frames to wait for
             self._finaliseRecordingStop()
+            return
+
+        # Either way the recording runs on until a frame captured at or after
+        # the stop time comes through `_onNewFrames()`, which closes it off, so
+        # that the video track ends alongside the audio track. For an immediate
+        # stop that is no time at all, but frames captured before this call
+        # are still on their way from the camera, and still belong in the
+        # recording. `isRecording` goes `False` here all the same.
+        if self._absVideoRecStopTime <= self._getTime():
+            self._isRecording = False
+
+    def _isRecordingUnstopped(self):
+        """Whether a recording is under way which has not been asked to stop,
+        or only at a time still to come (`bool`).
+        """
+        if not self._recordingRequested:
+            return False
+
+        stopTime = self._tRecordingStopRequested
+        return stopTime is None or stopTime > self._getTime()
+
+    def _waitForVideoTail(self):
+        """Wait for the last frames of a stopped recording to arrive, then
+        close it off.
+
+        Frames reach us some time after they are captured, so those captured
+        just before the stop time are still on their way when it comes. The
+        recording is normally closed off by the first frame captured at or
+        after the stop time, see `_onNewFrames()`. This polls the camera until
+        that frame has arrived, or `_stopTimeout` seconds after the stop time if
+        it never does.
+
+        A stop which is not due yet is not waited for: the recording is closed
+        off straight away, so whatever it holds so far is kept. This does
+        nothing if no stop is pending.
+
+        """
+        stopTime = self._tRecordingStopRequested
+        if not self._recordingRequested or stopTime is None:
+            return
+
+        if stopTime <= self._getTime():
+            deadline = stopTime + self._stopTimeout
+            while self._recordingRequested and self._getTime() < deadline:
+                capture = self._capture
+                if capture is not None and capture.isOpen:
+                    capture._poll()
+                time.sleep(0.001)
+
+        # closed off already if the frame which crosses the stop time arrived
+        self._finaliseRecordingStop()
 
     def _finaliseRecordingStop(self):
         """Close a recording off once its stop time has arrived.
@@ -6113,13 +6310,14 @@ class Camera:
         This ends the recording and closes the movie file writer, leaving the
         footage ready for `save()`. It is safe to call more than once, and on
         a camera which is not recording, so whichever of `_onNewFrames()`,
-        `update()`, `stop()` or `close()` gets there first can finish the
-        recording off.
+        `update()`, `save()`, `record()` or `close()` gets there first can
+        finish the recording off.
 
         This runs on the polling thread as well as the main one, hence the
         lock. Recording is closed off before the writer goes away, so frames
         still in flight are dropped rather than written to a file which is
-        about to be closed.
+        about to be closed. Callers which can wait for the last frames use
+        `_waitForVideoTail()` instead.
 
         """
         with self._movieWriterLock:
@@ -6131,13 +6329,15 @@ class Camera:
             self._closeMovieFileWriter()
 
     def _checkScheduledStop(self):
-        """Finish a scheduled stop whose time has passed without a frame.
+        """Finish a stop whose time has passed without a frame crossing it.
 
-        A stop scheduled by `stop(when=...)` is normally completed by the
-        frame which crosses it, so that the recording ends on real captured
-        footage. A camera which stops delivering frames before then would
+        A stop is normally completed by the frame which crosses it, so that
+        the recording ends on real captured footage and keeps the frames
+        captured before the stop which were still on their way from the
+        camera. A camera which stops delivering frames before then would
         otherwise leave the recording open indefinitely, so this closes it off
-        on the clock instead.
+        on the clock instead, once `_stopTimeout` seconds have passed since the
+        stop time.
 
         """
         stopTime = self._tRecordingStopRequested
@@ -6145,7 +6345,7 @@ class Camera:
         if stopTime is None or not self._recordingRequested:
             return  # nothing scheduled, or already finished
 
-        if self._getTime() >= stopTime:
+        if self._getTime() >= stopTime + self._stopTimeout:
             self._finaliseRecordingStop()
 
     def close(self):
@@ -6157,6 +6357,10 @@ class Camera:
         to save the frames to disk.
 
         """
+        # a recording which has been stopped keeps the frames captured before
+        # its stop which are still on their way from the camera
+        self._waitForVideoTail()
+
         self._recordingRequested = False
         self._videoRecordingStarted = False
         self._isRecording = False
@@ -6180,9 +6384,14 @@ class Camera:
         self._isStarted = False
 
     def _mergeAudioVideoTracks(self, videoTrackFile, audioTrackFile,
-                               filename, writerOpts=None):
+                               filename, writerOpts=None,
+                               audioSampleRateHz=None):
         """Use FFMPEG to merge audio and video tracks into a single file.
-        
+
+        The audio track is expected to be lined up with the video track
+        already, see `_alignAudioToVideo()`, so both are kept whole rather
+        than the longer one being cut down to the shorter.
+
         Parameters
         ----------
         videoTrackFile : str
@@ -6195,6 +6404,10 @@ class Camera:
             Options to pass to the movie writer. If `None`, default options
             will be used. This is useful for specifying the codec, bitrate,
             etc. for the output file.
+        audioSampleRateHz : int or None
+            Sample rate of the audio track. Below 48 kHz, the audio is
+            resampled to 48 kHz as it is encoded, see below. If `None`, it is
+            encoded at its own rate.
 
         Returns
         -------
@@ -6211,10 +6424,20 @@ class Camera:
             os.remove(filename)
 
         # `addAudioToMovie()` copies the video stream across and transcodes the
-        # audio to AAC, ending at the shorter of the two tracks
+        # audio to AAC, which encodes audio in blocks of 1024 samples. By
+        # default the merge ends at the shorter of the two tracks, and in doing
+        # so drops whole blocks from the end of the audio, which cut tens of
+        # milliseconds off a 16 kHz track. The audio has already been cut to
+        # the length of the video, so the merge is told to keep all of it
+        # instead. The last block is then padded out with silence, which is
+        # kept short by encoding at 48 kHz, where a block lasts 21 ms rather
+        # than 64 ms at 16 kHz.
         ffmpegOpts = {
             'strict': 'experimental',  # allow experimental codecs
-            'threads': 'auto'}  # use all available threads
+            'threads': 'auto',  # use all available threads
+            'shortest': False}  # keep the whole of both tracks
+        if audioSampleRateHz is not None and audioSampleRateHz < 48000:
+            ffmpegOpts['ar'] = 48000
         if writerOpts is not None:
             ffmpegOpts.update(writerOpts)
 
@@ -6324,12 +6547,15 @@ class Camera:
 
         # Backends which stream into their clients' buffers have left the
         # samples with us, so those are the recording. They are trimmed to the
-        # requested start and stop as they are written, so are used as they are.
+        # requested start and stop as they are written, and are lined up with
+        # the video track here.
         if self._recordingBuffer:
             self._mergeAudioFragments()
-            return AudioClip(
-                self._recordingBuffer[0],
-                sampleRateHz=self.mic.sampleRateHz)
+            samples = self._alignAudioToVideo(self._recordingBuffer[0])
+            if not len(samples):
+                return None
+
+            return AudioClip(samples, sampleRateHz=self.mic.sampleRateHz)
 
         # otherwise the recording is held by the device itself
         try:
@@ -6349,6 +6575,60 @@ class Camera:
         # some backends hand back a raw array of samples
         return AudioClip(
             np.asarray(recording), sampleRateHz=self.mic.sampleRateHz)
+
+    def _alignAudioToVideo(self, samples):
+        """Line the audio track up with the video track.
+
+        Both tracks are placed at the start of the saved movie, but they do not
+        begin at the same moment. The audio begins at the requested start time
+        (or when the microphone's stream came up, if that was later) and the
+        video on the first frame captured at or after it, up to a frame
+        interval later. Left as they are, the sound would lead the picture by
+        that much. So this drops the samples captured before the first frame,
+        or puts silence in front if the audio began after it.
+
+        It also drops any samples beyond the end of the video track, which is
+        a frame interval after the last frame was captured. There are none
+        unless the camera stopped delivering frames before the stop time. An
+        audio track shorter than the video is left as it is.
+
+        Parameters
+        ----------
+        samples : ndarray
+            Samples of the audio track, one row per sample, as the microphone
+            delivered them for this recording.
+
+        Returns
+        -------
+        ndarray
+            The samples which line up with the video track. These are the ones
+            given, unchanged, if there is no video track or it is not known when
+            the audio began.
+
+        """
+        tVideoStart = self._tRecordingStart
+        tAudioStart = self._tFirstAudioSample
+        if tVideoStart < 0 or tAudioStart < 0:
+            return samples  # nothing to line the audio up with
+
+        sampleRateHz = self.mic.sampleRateHz
+
+        # how many samples into the audio the first frame was captured
+        offset = round((tVideoStart - tAudioStart) * sampleRateHz)
+        if offset >= 0:
+            samples = samples[offset:]
+        else:
+            # the audio began after the first frame, so start it in silence
+            silence = np.zeros(
+                (-offset,) + samples.shape[1:], dtype=samples.dtype)
+            samples = np.concatenate([silence, samples], axis=0)
+
+        frameInterval = self.frameInterval
+        if self._tLastRecordedFrame >= tVideoStart and frameInterval > 0:
+            tVideoEnd = self._tLastRecordedFrame + frameInterval
+            samples = samples[:round((tVideoEnd - tVideoStart) * sampleRateHz)]
+
+        return samples
 
     def _mergeAudioFragments(self):
         """Merge audio fragments within the recording buffer.
@@ -6401,12 +6681,16 @@ class Camera:
 
         """
         # stop if still recording
-        if self._isRecording:
+        if self._isRecordingUnstopped():
             self.stop()
             logging.warning(
                 "Called `Camera.save()` while recording, stopping the "
                 "recording first."
             )
+
+        # a stopped recording may still be taking in the frames captured before
+        # its stop, so let them arrive before the file is finished off
+        self._waitForVideoTail()
         
         # if there's nothing to unsaved, do nothing
         if not self._unsaved:
@@ -6469,7 +6753,8 @@ class Camera:
                         videoTrackFile,
                         audioTrackFile,
                         filename,
-                        writerOpts=writerOpts) is not None
+                        writerOpts=writerOpts,
+                        audioSampleRateHz=audioTrack.sampleRateHz) is not None
                 finally:
                     os.remove(audioTrackFile)  # remove the temp file
 
@@ -6750,9 +7035,9 @@ class Camera:
         if not self._recordingRequested and not liveView:
             return  # not recording, nothing to do with these
 
-        # A stop scheduled by `stop(when=...)` ends the recording on the first
-        # frame captured at or after that time, so that the video track runs up
-        # to the same moment as the audio track rather than stopping when
+        # A stop ends the recording on the first frame captured at or after its
+        # time, so that the video track runs up to the same moment as the audio
+        # track, and keeps the frames captured before it which arrive after
         # `stop()` was called. `None` means no stop has been asked for.
         stopTime = self._tRecordingStopRequested
         reachedScheduledStop = False
@@ -6765,9 +7050,13 @@ class Camera:
             inRecording = (self._recordingRequested and
                            absTime >= self._tRecordingStartRequested)
 
-            if inRecording and stopTime is not None and absTime >= stopTime:
-                # the recording ends just before this frame, which goes on to
-                # the live view (if any) but not into the recording
+            if self._recordingRequested and stopTime is not None and \
+                    absTime >= stopTime:
+                # The recording ends just before this frame, which goes on to
+                # the live view (if any) but not into the recording. Frames
+                # arrive in the order they were captured, so all those from
+                # before the stop are in. This holds for a recording stopped
+                # before it was due to start too, which this closes off.
                 inRecording = False
                 reachedScheduledStop = True
 
@@ -6780,7 +7069,10 @@ class Camera:
                 # side rather than in `record()` because the camera may not
                 # reach the requested start time until some frames later.
                 self._videoRecordingStarted = True
-                self._isRecording = True
+                # unless the recording has already been asked to stop, and this
+                # frame is one of those captured before then, see `stop()`
+                self._isRecording = stopTime is None or \
+                    stopTime > self._getTime()
                 self._videoReady = True
                 self._tRecordingStart = absTime
                 logging.debug(
@@ -6801,6 +7093,7 @@ class Camera:
                 # if we are recording video, pass the frame to the movie writer
                 self._submitFrameToFile(
                     (colorData, frameIndex, pts, absTime))
+                self._tLastRecordedFrame = absTime
 
             # add the frame to the frame store
             cameraFrame = CameraFrame(
