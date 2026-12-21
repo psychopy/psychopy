@@ -444,13 +444,14 @@ class Window():
             contents of the FBO before it is copied to the back buffer. Default
             is `False`.
         useRetina : bool
-            In PsychoPy >1.85.3 this should always be `True` as pyglet
-            (or Apple) no longer allows us to create a non-retina display.
-            NB when you use Retina display the initial win size
-            request will be in the larger pixels but subsequent use of
-            ``units='pix'`` should refer to the tiny Retina pixels. Window.size
-            will give the actual size of the screen in Retina pixels.
-        gammaErrorPolicy: str
+            Prefer to use a full resolution (Retina) framebuffer on macOS high
+            DPI displays if supported. If not, a lower resolution framebuffer is
+            used. Note that `units='pix'` will correspond to points rather than 
+            pixels on the Retina display. This will ensure that visual stimuli
+            are rendered at the correct size on the Retina display. Whether the
+            window got a Retina framebuffer is given by
+            :py:attr:`~Window.useRetina` once it is made. Default is `True`.
+        gammaErrorPolicy : str
             If `raise`, an error is raised if the gamma table is unable to be
             retrieved or set. If `warn`, a warning is raised instead. If
             `ignore`, neither an error nor a warning are raised.
@@ -528,7 +529,8 @@ class Window():
         self.useFBO = useFBO
         # `useFBO` is set to False if an FBO turns out not to be supported
         self._requestedFBO = useFBO
-        self.useRetina = useRetina and sys.platform == 'darwin'
+        # resolved by the backend, which knows what it supports
+        self._requestedRetina = useRetina
 
         if gammaErrorPolicy not in ['raise', 'warn', 'ignore']:
             raise ValueError('Unexpected `gammaErrorPolicy`')
@@ -698,6 +700,7 @@ class Window():
         # done before `viewPos` is set, since converting it to framebuffer
         # pixels needs the scaling factor)
         self._contentScaleFactor = None
+        self.backend._logRetina()
 
         # parameters for transforming the overall view
         self.viewScale = val2array(viewScale)
@@ -2238,19 +2241,41 @@ class Window():
         return self.getContentScaleFactor()
 
     @property
+    def useRetina(self):
+        """`True` if the window has a high DPI (e.g. Retina) framebuffer,
+        with more than one pixel per 'pix' unit (`bool`, read-only).
+
+        This is the framebuffer the window got, which may not be what was
+        requested with the `useRetina` argument of the window, e.g. `False` on
+        a display which isn't a high DPI one. It is `False` until the window
+        has been made.
+
+        See Also
+        --------
+        pixScaleFactor
+
+        """
+        if self.backend is None:
+            return False
+
+        return self.pixScaleFactor > 1.0
+
+    @property
     def pixScaleFactor(self):
         """Number of framebuffer pixels per 'pix' unit (`float`).
 
-        When using `useRetina=True`, 'pix' units are window coordinates (points)
-        rather than framebuffer pixels, so this is the content scale factor of
-        the display (e.g. 2.0 on Retina displays). Otherwise this is 1.0.
+        'pix' units are window coordinates (points) rather than framebuffer
+        pixels, so this is the content scale factor of the window, e.g. 2.0 on
+        high DPI (Retina) displays and 1.0 when the framebuffer is the same
+        size as the window (e.g. with the 'glfw' backend and
+        `useRetina=False`).
 
         See Also
         --------
         getContentScaleFactor
 
         """
-        return self.getContentScaleFactor() if self.useRetina else 1.0
+        return self.getContentScaleFactor()
 
     @property
     def aspect(self):

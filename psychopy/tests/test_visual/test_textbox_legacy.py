@@ -21,13 +21,12 @@ def win():
 
 @pytest.fixture
 def scaledWin(win):
-    """`win` with a content scale factor of 3.0 and `useRetina=True`, to check
-    that nothing assumes Retina displays have a scale factor of 2.0."""
-    useRetina, contentScale = win.useRetina, win._contentScaleFactor
-    win.useRetina = True
+    """`win` with a content scale factor of 3.0, to check that nothing
+    assumes Retina displays have a scale factor of 2.0."""
+    contentScale = win._contentScaleFactor
     win._contentScaleFactor = 3.0
     yield win
-    win.useRetina, win._contentScaleFactor = useRetina, contentScale
+    win._contentScaleFactor = contentScale
 
 
 def makeTextBox(win, **kwargs):

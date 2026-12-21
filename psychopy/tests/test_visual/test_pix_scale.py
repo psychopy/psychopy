@@ -16,15 +16,12 @@ def win():
 
 @pytest.fixture
 def scaledWin(win):
-    """Window with a content scale factor of 3.0 and `useRetina=True`, to
-    check that nothing assumes Retina displays have a scale factor of 2.0."""
-    useRetina, contentScale, units = \
-        win.useRetina, win._contentScaleFactor, win.units
-    win.useRetina = True
+    """Window with a content scale factor of 3.0, to check that nothing
+    assumes Retina displays have a scale factor of 2.0."""
+    contentScale, units = win._contentScaleFactor, win.units
     win._contentScaleFactor = 3.0
     yield win
-    win.useRetina, win._contentScaleFactor, win.units = \
-        useRetina, contentScale, units
+    win._contentScaleFactor, win.units = contentScale, units
 
 
 @pytest.fixture
@@ -44,15 +41,21 @@ mouseUnits = ['pix', 'norm', 'height', 'cm', 'deg']
 
 
 def test_pixScaleFactor(win):
-    if win.useRetina:
-        assert win.pixScaleFactor == win.getContentScaleFactor()
-    else:
-        assert win.pixScaleFactor == 1.0
+    assert win.pixScaleFactor == win.getContentScaleFactor()
 
 
-def test_pixScaleFactor_without_retina(scaledWin):
-    scaledWin.useRetina = False
-    assert scaledWin.pixScaleFactor == 1.0
+def test_pixScaleFactor_follows_framebuffer(scaledWin):
+    # the scale comes from the framebuffer the window got
+    assert scaledWin.pixScaleFactor == 3.0
+
+
+def test_useRetina_follows_framebuffer(scaledWin):
+    # `useRetina` reports the framebuffer the window got, and can't be set
+    assert scaledWin.useRetina is True
+    scaledWin._contentScaleFactor = 1.0
+    assert scaledWin.useRetina is False
+    with pytest.raises(AttributeError):
+        scaledWin.useRetina = True
 
 
 def test_convertToPix(scaledWin):

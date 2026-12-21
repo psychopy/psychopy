@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from psychopy.iohub.client import windowInfoDict
 from psychopy.iohub.devices.mouse import MouseDevice
 
 
@@ -22,7 +23,7 @@ def makeMouse(monkeypatch):
         desktop and a scale factor of 3. Any of these can be replaced with
         `winfo`."""
         info = dict(handle=1, pos=np.array([100, 50]),
-                    size=np.array([600, 450]), units='pix', useRetina=True,
+                    size=np.array([600, 450]), units='pix',
                     pixScaleFactor=3.0, monitor=None)
         info.update(winfo)
         # the server is shared by all devices, so is set on the class
@@ -46,10 +47,21 @@ def test_desktopToWindowPos(makeMouse):
 def test_desktopToWindowPos_without_scale_factor(makeMouse):
     # window information from before `pixScaleFactor` was sent is taken to be
     # for a display with a scale factor of 2 if `useRetina` is set
-    mouse = makeMouse(size=np.array([400, 300]))
+    mouse = makeMouse(size=np.array([400, 300]), useRetina=True)
     del mouse._iohub_server._psychopy_windows[1]['pixScaleFactor']
     assert mouse._desktopToWindowPos((230, 140)) == (1, 30, -15)
     assert mouse._desktopToWindowPos((301, 125)) == (None, None, None)
+
+
+def test_windowInfoDict():
+    # the scale factor is sent as it is, rather than whether the window uses
+    # a Retina framebuffer
+    win = SimpleNamespace(_hw_handle=1, pos=(100, 50), size=np.array([600, 450]),
+                          units='pix', pixScaleFactor=3, monitor=None)
+    winfo = windowInfoDict(win)
+    assert winfo['pixScaleFactor'] == 3.0
+    assert isinstance(winfo['pixScaleFactor'], float)
+    assert 'useRetina' not in winfo
 
 
 @pytest.mark.parametrize('units, expected', [
