@@ -344,6 +344,18 @@ class KeyboardDevice(BaseResponseDevice, aliases=["keyboard"]):
         if device is None:
             device = -1
 
+        # the ptb backend needs psychtoolbox, so if it couldn't be imported then use event
+        # instead (otherwise we'd have no key buffers and never receive any keypresses)
+        if not havePTB and 'ptb' in (backend, KeyboardDevice._backend):
+            logging.warning(
+                "Keyboard backend 'ptb' was requested, but psychtoolbox could not be imported. "
+                "Using the 'event' (pyglet) backend instead."
+            )
+            if backend == 'ptb':
+                backend = 'event'
+            if KeyboardDevice._backend == 'ptb':
+                KeyboardDevice._backend = 'event'
+
         if self._backend is None and backend in ['iohub', 'ptb', 'event', '']:
             KeyboardDevice._backend = backend
 

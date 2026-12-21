@@ -23,7 +23,10 @@ Two scenarios are covered, because they reach different code:
     `KeyboardDevice._backend` is assigned from the requested backend, but
     `_buffers` is only created under ``_backend in ['', 'ptb'] and havePTB``,
     while every later use is guarded by the weaker ``_backend == 'ptb'``.
-    When those two conditions disagree the attribute is missing.
+    When those two conditions disagree the attribute is missing. Giving
+    `_buffers` a default stopped the crash but left `_backend` as 'ptb' with
+    no buffers, so no keypress was ever received, Escape included, and nothing
+    raised. The backend must now fall back to one which can receive keys.
 
 Each scenario needs its own interpreter. `KeyboardDevice._backend` is a class
 attribute that is only assigned on the first construction, so a `Keyboard()`
@@ -105,6 +108,20 @@ def keyboard_backend_is_not_ptb():
     backend = keyboard.KeyboardDevice._backend
     assert backend != "ptb", "keyboard backend was still 'ptb'"
 
+def ptb_request_still_receives_keys():
+    """Keys must still arrive when 'ptb' was asked for, as Builder does."""
+    from psychopy import core, event
+    from psychopy.hardware import keyboard
+    kb = keyboard.Keyboard(backend="ptb")
+    backend = keyboard.KeyboardDevice._backend
+    assert backend != "ptb", "keyboard backend was still 'ptb'"
+    kb.clearEvents()
+    # simulate a keypress arriving at the window, as pyglet would deliver it
+    event._keyBuffer.append(("space", 0, core.getTime()))
+    keys = kb.getKeys(keyList=["space"], waitRelease=False)
+    names = [k.name for k in keys]
+    assert names == ["space"], "keypress was not received, got %r" % names
+
 
 if scenario == "default":
     check("clock_falls_back", clock_falls_back)
@@ -117,6 +134,9 @@ elif scenario == "ptb_requested":
     # gh-7493: requesting the psychtoolbox backend when psychtoolbox is not
     # installed used to leave `_buffers` unset but `_backend` set to 'ptb'
     check("keyboard_api_usable", lambda: exercise_keyboard("ptb"))
+    # ...and once `_buffers` had a default, it left a keyboard which never
+    # received a keypress
+    check("ptb_request_still_receives_keys", ptb_request_still_receives_keys)
 else:
     raise SystemExit("unknown scenario %r" % scenario)
 
@@ -137,6 +157,7 @@ _EXPECTED_CHECKS = {
     "ptb_requested": [
         "clock_falls_back",
         "keyboard_api_usable",
+        "ptb_request_still_receives_keys",
     ],
 }
 
