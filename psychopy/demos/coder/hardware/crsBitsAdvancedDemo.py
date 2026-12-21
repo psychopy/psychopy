@@ -66,7 +66,7 @@ from psychopy.constants import (NOT_STARTED, STARTED, PLAYING, PAUSED,
 import numpy as np  # whole numpy lib is available, prepend 'np.'
 from numpy import (sin, cos, tan, log, log10, pi, average,
                    sqrt, std, deg2rad, rad2deg, linspace, asarray)
-from time import sleep, clock, time
+from time import sleep, perf_counter as clock, time
 import os  # handy system and path functions
 import sys  # to get file system encoding
 

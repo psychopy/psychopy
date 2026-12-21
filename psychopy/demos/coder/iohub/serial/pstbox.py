@@ -58,14 +58,14 @@ instruction = visual.TextStim(
 )
 
 # Fixation spot.
-fixSpot = visual.PatchStim(
+fixSpot = visual.GratingStim(
     win, tex='none', mask='gauss',
     pos=(0, 0), size=(30, 30), color='black',
     autoLog=False
 )
 
 # Visual stimulus.
-grating = visual.PatchStim(
+grating = visual.GratingStim(
     win, pos=(0, 0),
     tex='sin', mask='gauss',
     color=[1.0, 0.5, -1.0],

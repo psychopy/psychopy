@@ -95,8 +95,8 @@ def createPsychoGraphicsWindow():
 
     psychoWindow.setMouseVisible(False)
 
-    fixation = visual.PatchStim(psychoWindow, size=25, pos=[0, 0], sf=0,
-                                color=[-1, -1, -1], colorSpace='rgb')
+    fixation = visual.GratingStim(psychoWindow, size=25, pos=[0, 0], sf=0,
+                                  color=[-1, -1, -1], colorSpace='rgb')
     title = visual.TextStim(win=psychoWindow,
                             text="ioHub getEvents Delay Test", pos=[0, 125],
                             height=36, color=[1, .5, 0], colorSpace='rgb',
@@ -109,9 +109,9 @@ def createPsychoGraphicsWindow():
 
     psychoStim['static'] = visual.BufferImageStim(win=psychoWindow,
                                                   stim=(fixation, title, instr))
-    psychoStim['grating'] = visual.PatchStim(psychoWindow,
-                                             mask="circle", size=75, pos=[-100, 0],
-                                             sf=.075)
+    psychoStim['grating'] = visual.GratingStim(psychoWindow,
+                                               mask="circle", size=75, pos=[-100, 0],
+                                               sf=.075)
     psychoStim['keytext'] = visual.TextStim(win=psychoWindow,
                                             text='key', pos=[0, 300], height=48,
                                             color=[-1, -1, -1], colorSpace='rgb',
