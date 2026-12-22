@@ -996,7 +996,7 @@ class BaseComponent:
             if paramName == 'color':
                 buff.writeIndented(f"{compName}.setColor({params['color']}, colorSpace={params['colorSpace']}")
                 buff.write(f"{loggingStr}){endStr}\n")
-            elif paramName == 'movie' and params['backend'].val in ('moviepy', 'avbin', 'vlc'):
+            elif paramName == 'movie' and params['backend'].val in ('moviepy', 'avbin'):
                 # we're going to do this for now ...
                 if params['units'].val == 'from exp settings':
                     unitsStr = "units=''"
@@ -1008,12 +1008,8 @@ class BaseComponent:
                             "    win=win, name='%s', %s,\n" % (
                                 params['name'], unitsStr) +
                             "    noAudio = %(No audio)s,\n" % params)
-                elif params['backend'].val == 'avbin':
+                else:  # avbin
                     code = ("%s = visual.MovieStim(\n" % params['name'] +
-                            "    win=win, name='%s', %s,\n" % (
-                                params['name'], unitsStr))
-                else:  # vlc
-                    code = ("%s = visual.VlcMovieStim(\n" % params['name'] +
                             "    win=win, name='%s', %s,\n" % (
                                 params['name'], unitsStr))
 

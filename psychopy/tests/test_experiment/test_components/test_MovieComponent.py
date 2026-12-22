@@ -34,7 +34,7 @@ class TestMovieComponent:
         assert "movieLib='pyav'" in script
 
     @pytest.mark.parametrize('updates', ['constant', 'set every repeat'])
-    @pytest.mark.parametrize('backend', ['pyav', 'opencv'])
+    @pytest.mark.parametrize('backend', ['pyav', 'ffpyplayer', 'opencv', 'vlc'])
     def test_backendCompilesToMovieStim(self, backend, updates):
         """Each backend `MovieStim` supports compiles to a `MovieStim` using
         it, rather than to one of the movie classes which have since moved
@@ -44,12 +44,61 @@ class TestMovieComponent:
 
         assert "MovieStim2" not in script
         assert "MovieStim3" not in script
+        assert "VlcMovieStim" not in script
         assert "movie = visual.MovieStim(" in script
         assert "movieLib='{}'".format(backend) in script
+        assert "movie.play()" in script
+        compile(script, 'TestMovieComponentExp.py', 'exec')
         if updates == 'set every repeat':
             # one stimulus, given the movie for each repeat as it starts
             assert script.count("visual.MovieStim(") == 1
             assert "movie.setMovie(" in script
+
+    @pytest.mark.parametrize(
+        'backend,stim_cls',
+        [('moviepy', 'MovieStim3'), ('avbin', 'MovieStim')],
+    )
+    def test_legacyBackendSetEveryRepeatDefinesMovieBeforeUse(
+        self, backend, stim_cls
+    ):
+        """Legacy backends recreate the stimulus on each repeat and must still
+        bind the component name before `Routine(..., components=[...])` and
+        before any other 'set every repeat' parameter updates."""
+        exp = experiment.Experiment()
+        exp.name = "TestLegacyMovieExp"
+        rt = exp.addRoutine(routineName='trial')
+        exp.flow.addRoutine(rt, 0)
+        comp = MovieComponent(
+            exp=exp, parentName='trial', name='movie', movie='movie.mp4',
+            backend=backend)
+        comp.params['movie'].updates = 'set every repeat'
+        comp.params['pos'].updates = 'set every repeat'
+        rt.append(comp)
+
+        script = exp.writeScript(target="PsychoPy")
+        compile(script, 'TestLegacyMovieExp.py', 'exec')
+
+        assert "movie.setMovie(" not in script
+        assert "VlcMovieStim" not in script
+
+        init_idx = script.index(
+            '# --- Initialize components for Routine "trial" ---'
+        )
+        prepare_idx = script.index(
+            '# --- Prepare to start Routine "trial" ---'
+        )
+        comp_list_idx = script.index('components=[movie]')
+        update_idx = script.index(
+            '# update component parameters for each repeat'
+        )
+        create_idx = script.index(f"movie = visual.{stim_cls}(")
+        replace_idx = script.index('trial.components[0] = movie')
+        set_pos_idx = script.index('movie.setPos(')
+        loop_idx = script.index('for thisComponent in trial.components:')
+
+        assert init_idx < script.index('movie = None') < prepare_idx
+        assert prepare_idx < comp_list_idx < update_idx
+        assert update_idx < create_idx < replace_idx < set_pos_idx < loop_idx
 
     def test_hardwareDecodingOffByDefault(self):
         """Movies are decoded in software unless asked otherwise, and scripts

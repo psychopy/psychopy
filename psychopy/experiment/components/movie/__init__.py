@@ -218,12 +218,8 @@ class MovieComponent(BaseVisualComponent, BaseDeviceComponent):
                     "    win=win, name='%s', %s,\n" % (
                         params['name'], unitsStr) +
                     "    noAudio = %(No audio)s,\n" % params)
-        elif self.params['backend'].val == 'avbin':
+        else:  # avbin
             code = ("%s = visual.MovieStim(\n" % params['name'] +
-                    "    win=win, name='%s', %s,\n" % (
-                        params['name'], unitsStr))
-        else:  # vlc
-            code = ("%s = visual.VlcMovieStim(\n" % params['name'] +
                     "    win=win, name='%s', %s,\n" % (
                         params['name'], unitsStr))
 
@@ -253,10 +249,13 @@ class MovieComponent(BaseVisualComponent, BaseDeviceComponent):
             params["units"].val = None
 
         # Handle old backends
-        if self.params['backend'].val in ('moviepy', 'avbin', 'vlc'):
+        if self.params['backend'].val in ('moviepy', 'avbin'):
             if self.params['movie'].updates == 'constant':
                 # create the code using init vals
                 self._writeCreationCode(buff, useInits=True)
+            else:
+                # ensure name is bound before Routine(..., components=[...])
+                buff.writeIndented("%(name)s = None\n" % params)
             return
 
         code = (
@@ -321,6 +320,33 @@ class MovieComponent(BaseVisualComponent, BaseDeviceComponent):
         )
         buff.writeIndentedLines(code % inits)
 
+    def writeRoutineStartCode(self, buff):
+        if (
+            self.params['backend'].val in ('moviepy', 'avbin')
+            and self.params['movie'].updates != 'constant'
+        ):
+            # create the stimulus fresh each repeat using current params
+            self._writeCreationCode(buff, useInits=False)
+            routine = self.exp.routines.get(self.parentName)
+            if routine is not None:
+                comps = [
+                    c for c in routine
+                    if 'startType' in c.params and c.type != 'Variable'
+                ]
+                if self in comps:
+                    idx = comps.index(self)
+                    buff.writeIndented(
+                        f"{self.parentName}.components[{idx}] = {self.params['name']}\n"
+                    )
+            # update any other parameters set every repeat (skipping 'movie',
+            # which was already passed to the constructor)
+            otherParams = [p for p in self.params if p != 'movie']
+            self.writeParamUpdates(
+                buff, 'set every repeat', paramNames=otherParams
+            )
+            return
+        super().writeRoutineStartCode(buff)
+
     def writeFrameCode(self, buff):
         """Write the code that will be called every frame
         """
@@ -343,7 +369,7 @@ class MovieComponent(BaseVisualComponent, BaseDeviceComponent):
             code = (
                 "%(name)s.setAutoDraw(True)\n"
             )
-            if self.params['backend'].val not in ('moviepy', 'avbin', 'vlc'):
+            if self.params['backend'].val not in ('moviepy', 'avbin'):
                 code += "%(name)s.play()\n"
             buff.writeIndentedLines(code % self.params)
         # because of the 'if' statement of the time test
