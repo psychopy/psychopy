@@ -300,6 +300,27 @@ def _read_fbo_blitted_to_back(win):
     return pixels[..., :3]
 
 
+def _read_fbo_float(win):
+    """Read raw float32 RGB pixels from the resolved framebuffer texture."""
+    import psychopy.tools.opengl as GL
+
+    w, h = (int(dim) for dim in win.frameBufferSize)
+    pixels = np.empty((h, w, 4), dtype=np.float32)
+    win._resolveFrameBuffer()
+    read_fbo = win._frameBufferResolve if win._frameBufferResolve is not None else win.frameBuffer
+    GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, read_fbo)
+    GL.glReadBuffer(GL.GL_COLOR_ATTACHMENT0)
+    try:
+        GL.glReadPixels(
+            0, 0, w, h, GL.GL_RGBA, GL.GL_FLOAT,
+            pixels.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        )
+    finally:
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, win.frameBuffer)
+        GL.glReadBuffer(GL.GL_COLOR_ATTACHMENT0)
+    return pixels[..., :3]
+
+
 def test_dotstim_blendmode_add_fbo_renders_in_gamut_color():
     """DotStim with blendMode='add' and FBO renders signed color without clipping or noise."""
     try:
@@ -320,6 +341,16 @@ def test_dotstim_blendmode_add_fbo_renders_in_gamut_color():
         if not win.useFBO:
             pytest.skip("framebuffer objects are not supported here")
 
+        w, h = (int(dim) for dim in win.frameBufferSize)
+        cy, cx = h // 2, w // 2
+
+        # Use an interior positive-red color (R=+0.09 -> 0.545 in [0, 1], G=B=-0.8 -> 0.10)
+        # so unsigned addition overflows R=1.045>1.0 while signed addition stays strictly
+        # inside (0, 1) away from zero-boundary rounding differences across GL drivers.
+        interior_color = [0.09, -0.8, -0.8]
+        expected_float = np.array([0.545, 0.1, 0.1], dtype=np.float32)
+        expected_rgb = np.array([round(c * 255) for c in expected_float], dtype=np.int16)
+
         dots = visual.DotStim(
             win,
             units='pix',
@@ -329,16 +360,20 @@ def test_dotstim_blendmode_add_fbo_renders_in_gamut_color():
             dotSize=24.0,
             dotLife=-1,
             speed=0.0,
-            color=[0.09, -1.0, -1.0],
+            color=interior_color,
             colorSpace='rgb',
             autoLog=False,
         )
         dots._verticesBase[:] = [[0.0, 0.0]]
         dots.draw()
 
-        expected_rgb = np.array([round(0.545 * 255), 0, 0], dtype=np.int16)
-        w, h = (int(dim) for dim in win.frameBufferSize)
-        cy, cx = h // 2, w // 2
+        fbo_float = _read_fbo_float(win)
+        fbo_patch = fbo_float[cy - 4:cy + 4, cx - 4:cx + 4]
+        assert np.allclose(fbo_patch, expected_float, atol=0.01), (
+            f"Expected FBO float color near {expected_float.tolist()}, "
+            f"got mean={fbo_patch.mean(axis=(0, 1)).tolist()} "
+            f"(bg={fbo_float[0, 0].tolist()})"
+        )
 
         for mode in ('noise', 'clip'):
             win.outOfGamut = mode
@@ -350,16 +385,38 @@ def test_dotstim_blendmode_add_fbo_renders_in_gamut_color():
             # Dot renders uniformly at expected signed-added red without noise or clipping.
             assert patch[..., 0].std() < 1.0, (
                 f"Expected uniform red dot under outOfGamut={mode!r}, got std="
-                f"{patch[..., 0].std():.2f} (patch sample={patch[0, :4]})"
+                f"{patch[..., 0].std():.2f} (patch sample={patch[0, :4]}, "
+                f"fbo_mean={fbo_patch.mean(axis=(0, 1)).tolist()})"
             )
             assert np.all(np.abs(patch.astype(np.int16) - expected_rgb) <= 2), (
                 f"Expected dot color near {expected_rgb.tolist()} under outOfGamut={mode!r}, "
-                f"got mean={patch.mean(axis=(0, 1)).tolist()}"
+                f"got mean={patch.mean(axis=(0, 1)).tolist()} "
+                f"(fbo_mean={fbo_patch.mean(axis=(0, 1)).tolist()})"
             )
+
+        # Also check issue #830's exact boundary color [0.09, -1.0, -1.0] in FBO floats
+        # and under outOfGamut='clip' (pre-fix unsigned addition clipped R to 255 and G/B to 128).
+        win.clearBuffer()
+        dots.color = [0.09, -1.0, -1.0]
+        dots.draw()
+        boundary_float = _read_fbo_float(win)[cy - 4:cy + 4, cx - 4:cx + 4]
+        expected_boundary_float = np.array([0.545, 0.0, 0.0], dtype=np.float32)
+        assert np.allclose(boundary_float, expected_boundary_float, atol=0.01), (
+            f"Expected issue #830 FBO float near {expected_boundary_float.tolist()}, "
+            f"got mean={boundary_float.mean(axis=(0, 1)).tolist()}"
+        )
+        win.outOfGamut = 'clip'
+        boundary_patch = _read_fbo_blitted_to_back(win)[cy - 4:cy + 4, cx - 4:cx + 4]
+        expected_boundary_rgb = np.array([round(0.545 * 255), 0, 0], dtype=np.int16)
+        assert np.all(np.abs(boundary_patch.astype(np.int16) - expected_boundary_rgb) <= 2), (
+            f"Expected issue #830 clipped RGB near {expected_boundary_rgb.tolist()}, "
+            f"got mean={boundary_patch.mean(axis=(0, 1)).tolist()}"
+        )
 
         # Verify default blendMode='avg' still renders the same in-gamut color.
         win.blendMode = 'avg'
         win.clearBuffer()
+        dots.color = interior_color
         dots.draw()
         rgb_avg = _read_fbo_blitted_to_back(win)
         patch_avg = rgb_avg[cy - 4:cy + 4, cx - 4:cx + 4]
