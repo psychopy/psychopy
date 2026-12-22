@@ -324,6 +324,11 @@ def createLumPattern(patternType, res, texParams=None, maskParams=None):
         Passing valid values to this parameter do nothing yet.
     maskParams : dict or None
         Additional parameters to control how the texture's mask is applied.
+        For ``'gauss'``, ``'sd'`` specifies the number of standard deviations
+        from the center to the edge of the stimulus (default ``3``, so
+        ``SD = size / (2 * sd)`` or ``1 / sd`` in normalized radius units).
+        For ``'raisedCos'``, ``'fringeWidth'`` specifies the proportion of the
+        radius blurred by the raised cosine edge (default ``0.2``).
 
     Returns
     -------
@@ -333,11 +338,11 @@ def createLumPattern(patternType, res, texParams=None, maskParams=None):
 
     Examples
     --------
-    Create a gaussian bump luminance map with resolution 1024x1024 and standard
-    deviation of 0.5::
+    Create a gaussian bump luminance map with resolution 1024x1024 and 3
+    standard deviations from the center to the edge::
 
         res = 1024
-        maskParams = {'sd': 0.5}
+        maskParams = {'sd': 3}
         intensity = createLumPattern('gauss', res, None, maskParams)
 
     """
@@ -359,12 +364,12 @@ def createLumPattern(patternType, res, texParams=None, maskParams=None):
     else:
         raise TypeError('parameter `texParams` must be type `dict` or `None`')
 
-    # mask parameters for additional parameters to control how maks are applied
+    # mask parameters for additional parameters to control how masks are applied
     allMaskParams = {'fringeWidth': 0.2, 'sd': 3}
     if isinstance(maskParams, dict):  # specified, override defaults if so
         allMaskParams.update(maskParams)
-    elif maskParams is None:  # if not specified, use empty dict
-        allMaskParams = {}
+    elif maskParams is None:  # if not specified, keep defaults
+        pass
     else:
         raise TypeError('parameter `maskParams` must be type `dict` or `None`')
 

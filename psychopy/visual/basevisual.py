@@ -1495,8 +1495,9 @@ class TextureMixin:
         This is used to pass additional parameters to the mask if those are
         needed.
 
-            - For 'gauss' mask, pass dict {'sd': 5} to control
-                standard deviation.
+            - For 'gauss' mask, pass dict {'sd': 3} to set the number of
+                standard deviations from the center to the edge of the
+                stimulus (default 3, i.e. SD = size / (2 * sd)).
             - For the 'raisedCos' mask, pass a dict: {'fringeWidth':0.2},
                 where 'fringeWidth' is a parameter (float, 0-1), determining
                 the proportion of the patch that will be blurred by the raised
