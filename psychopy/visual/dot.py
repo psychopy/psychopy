@@ -496,22 +496,31 @@ class DotStim(BaseVisualStim, ColorMixin, ContainerMixin):
             # dot sizes are in 'pix' units, but drawn in framebuffer pixels
             GL.glPointSize(self.dotSize * win.pixScaleFactor)
 
-            # load Null textures into multitexteureARB - they modulate with
-            # glColor
-            GL.glActiveTexture(GL.GL_TEXTURE0)
-            GL.glEnable(GL.GL_TEXTURE_2D)
-            GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
-            GL.glActiveTexture(GL.GL_TEXTURE1)
-            GL.glEnable(GL.GL_TEXTURE_2D)
-            GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+            if win._haveShaders:
+                GL.glUseProgram(win._progSignedFrag)
 
-            CPCD = ctypes.POINTER(ctypes.c_double)
-            GL.glVertexPointer(2, GL.GL_DOUBLE, 0,
-                               self.verticesPix.ctypes.data_as(CPCD))
-            GL.glColor4f(*self._foreColor.render('rgba1'))
-            GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
-            GL.glDrawArrays(GL.GL_POINTS, 0, self.nDots)
-            GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
+            try:
+                # load Null textures into multitexteureARB - they modulate with
+                # glColor
+                GL.glActiveTexture(GL.GL_TEXTURE0)
+                GL.glEnable(GL.GL_TEXTURE_2D)
+                GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+                GL.glActiveTexture(GL.GL_TEXTURE1)
+                GL.glEnable(GL.GL_TEXTURE_2D)
+                GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+
+                CPCD = ctypes.POINTER(ctypes.c_double)
+                GL.glVertexPointer(2, GL.GL_DOUBLE, 0,
+                                   self.verticesPix.ctypes.data_as(CPCD))
+                GL.glColor4f(*self._foreColor.render('rgba1'))
+                GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+                try:
+                    GL.glDrawArrays(GL.GL_POINTS, 0, self.nDots)
+                finally:
+                    GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
+            finally:
+                if win._haveShaders:
+                    GL.glUseProgram(0)
         else:
             # we don't want to do the screen scaling twice so for each dot
             # subtract the screen centre
@@ -558,36 +567,37 @@ class DotStim(BaseVisualStim, ColorMixin, ContainerMixin):
             GL.glEnable(GL.GL_TEXTURE_2D)
             GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
 
-            _prog = win._shaders['signedColor']
+            _prog = win._progSignedFrag
             gt.useProgram(_prog)
 
-            # dot sizes are in 'pix' units, but drawn in framebuffer pixels
-            GL.glPointSize(self.dotSize * win.pixScaleFactor)
-            projectionMatrix = win._projectionMatrix
-            modelViewMatrix = win._getPixViewMatrix()
+            try:
+                # dot sizes are in 'pix' units, but drawn in framebuffer pixels
+                GL.glPointSize(self.dotSize * win.pixScaleFactor)
+                projectionMatrix = win._projectionMatrix
+                modelViewMatrix = win._getPixViewMatrix()
 
-            gt.setUniformValue(
-                _prog, 
-                b'uColor', 
-                self._foreColor.render('rgba1'))
-            alphaThreshold = getattr(self, 'alphaThreshold', 1.0)
-            gt.setUniformValue(
-                _prog, b'uAlphaThreshold', alphaThreshold, ignoreNotDefined=True)
-            gt.setUniformMatrix(
-                _prog, 
-                b'uModelViewMatrix', 
-                modelViewMatrix,
-                transpose=True)
-            gt.setUniformMatrix(
-                _prog, 
-                b'uProjectionMatrix', 
-                projectionMatrix,
-                transpose=True)
-            gt.drawClientArrays(
-                {'gl_Vertex': self.verticesPix},
-                'GL_POINTS')
-
-            gt.useProgram(None)
+                gt.setUniformValue(
+                    _prog,
+                    b'uColor',
+                    self._foreColor.render('rgba1'))
+                alphaThreshold = getattr(self, 'alphaThreshold', 1.0)
+                gt.setUniformValue(
+                    _prog, b'uAlphaThreshold', alphaThreshold, ignoreNotDefined=True)
+                gt.setUniformMatrix(
+                    _prog,
+                    b'uModelViewMatrix',
+                    modelViewMatrix,
+                    transpose=True)
+                gt.setUniformMatrix(
+                    _prog,
+                    b'uProjectionMatrix',
+                    projectionMatrix,
+                    transpose=True)
+                gt.drawClientArrays(
+                    {'gl_Vertex': self.verticesPix},
+                    'GL_POINTS')
+            finally:
+                gt.useProgram(None)
         else:
             # we don't want to do the screen scaling twice so for each dot
             # subtract the screen centre
