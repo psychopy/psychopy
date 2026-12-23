@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 
+import csv
 import weakref
 import pickle
 import os
@@ -34,6 +35,31 @@ except ImportError:
     haveOpenpyxl = False
 
 _experiments = weakref.WeakValueDictionary()
+
+
+def _writeDelimitedRows(f, rows, delim):
+    """Write rows of values to a text stream using RFC 4180 CSV quoting.
+
+    Uses Python's standard ``csv.writer`` for single-character delimiters so
+    embedded delimiters, double quotes, and newlines are properly quoted and
+    escaped (``"`` -> ``""``). Falls back to matching quoting rules when a
+    multi-character delimiter is supplied.
+    """
+    if len(delim) == 1:
+        writer = csv.writer(f, delimiter=delim, lineterminator='\n')
+        for row in rows:
+            writer.writerow([str(entry) for entry in row])
+        return
+
+    for row in rows:
+        formatted = []
+        for entry in row:
+            text = str(entry)
+            if delim in text or '"' in text or '\n' in text or '\r' in text:
+                formatted.append('"%s"' % text.replace('"', '""'))
+            else:
+                formatted.append(text)
+        f.write(delim.join(formatted) + '\n')
 
 
 class _ComparisonMixin():
@@ -211,17 +237,7 @@ class _BaseTrialHandler(_ComparisonMixin):
         with openOutputFile(fileName=fileName, append=appendFile,
                             fileCollisionMethod=fileCollisionMethod,
                             encoding=encoding) as f:
-            # loop through lines in the data matrix
-            for line in dataArray:
-                for cellN, entry in enumerate(line):
-                    # surround in quotes to prevent effect of delimiter
-                    if delim in str(entry):
-                        f.write(u'"%s"' % str(entry))
-                    else:
-                        f.write(str(entry))
-                    if cellN < (len(line) - 1):
-                        f.write(delim)
-                f.write("\n")  # add an EOL at end of each line
+            _writeDelimitedRows(f, dataArray, delim)
 
         if (fileName is not None) and (fileName != 'stdout') and self.autoLog:
             logging.info('saved data to %s' % f.name)

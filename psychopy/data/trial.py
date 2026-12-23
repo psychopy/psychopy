@@ -12,7 +12,62 @@ from psychopy import logging, constants
 from psychopy.tools.filetools import (openOutputFile, genDelimiter,
                                       genFilenameFromDelimiter)
 from .utils import importConditions
-from .base import _BaseTrialHandler, DataHandler, FileSaveMixin
+from .base import (_BaseTrialHandler, DataHandler, FileSaveMixin,
+                   _writeDelimitedRows)
+
+
+def _formatSequenceEntry(seq, replaceNone):
+    """Format a nested list or tuple for one summary cell without altering strings."""
+    items = []
+    for item in seq:
+        if item is None and replaceNone:
+            items.append('')
+        elif isinstance(item, (list, tuple)):
+            items.append(_formatSequenceEntry(item, replaceNone))
+        else:
+            items.append(repr(item))
+    if isinstance(seq, tuple):
+        if len(items) == 1:
+            return '(' + items[0] + ',)'
+        return '(' + ', '.join(items) + ')'
+    return '[' + ', '.join(items) + ']'
+
+
+def _appendOutputArrayCells(thisLine, tmpData):
+    """Append formatted cell value(s) from one analyzed data entry to ``thisLine``."""
+    replaceNone = False
+    if hasattr(tmpData, 'tolist'):  # numpy array or scalar
+        rawVal = tmpData.tolist()
+        if tmpData.dtype.kind not in 'SaUV':
+            replaceNone = True
+    else:
+        rawVal = tmpData
+
+    if isinstance(rawVal, tuple) and len(rawVal) == 0:
+        # 'no data' in masked array should show as "--"
+        thisLine.append('--')
+        return
+    if isinstance(rawVal, (list, tuple)):
+        if len(rawVal) == 0:
+            thisLine.append('')
+            return
+        for idx, entry in enumerate(rawVal):
+            if isinstance(entry, (list, tuple)):
+                currentEntry = _formatSequenceEntry(entry, replaceNone)
+            elif entry is None and replaceNone:
+                currentEntry = ' ' if idx > 0 else ''
+            else:
+                currentEntry = repr(entry)
+                if idx > 0:
+                    currentEntry = ' ' + currentEntry
+            thisLine.append(currentEntry)
+        return
+
+    if rawVal is None or (
+            not hasattr(tmpData, 'tolist') and isinstance(rawVal, str) and rawVal == 'None'):
+        thisLine.append('')
+    else:
+        thisLine.append(str(rawVal))
 
 
 class TrialType(dict):
@@ -421,45 +476,7 @@ class TrialHandler(_BaseTrialHandler):
             # then the data for this stim (from self.data)
             for thisDataOut in dataOut:
                 # make a string version of the data and then format it
-                tmpData = dataAnal[thisDataOut][stimN]
-                replaceNone = False
-                if hasattr(tmpData, 'tolist'):  # is a numpy array
-                    strVersion = str(tmpData.tolist())
-                    # for numeric data replace None with a blank cell
-                    if tmpData.dtype.kind not in 'SaUV':
-                        replaceNone = True
-                        strVersion = strVersion.replace('None', '')
-                elif tmpData in [None, 'None']:
-                    strVersion = ''
-                else:
-                    strVersion = str(tmpData)
-
-                if strVersion == '()':
-                    # 'no data' in masked array should show as "--"
-                    strVersion = "--"
-                # handle list of values (e.g. rt_raw )
-                if (len(strVersion) and
-                        strVersion[0] in '[(' and
-                        strVersion[-1] in '])'):
-                    strVersion = strVersion[1:-1]  # skip first and last chars
-                # handle lists of lists (e.g. raw of multiple key presses)
-                if (len(strVersion) and
-                        strVersion[0] in '[(' and
-                        strVersion[-1] in '])'):
-                    if replaceNone:
-                        # Add None back so that the str is valid for eval
-                        strVersion = strVersion.replace('[,', '[None,')
-                        strVersion = strVersion.replace(', ,', ', None,')
-                    tup = eval(strVersion)  # convert back to a tuple
-                    for entry in tup:
-                        # contents of each entry is a list or tuple so keep in
-                        # quotes to avoid probs with delim
-                        currentEntry = str(entry)
-                        if replaceNone:
-                            currentEntry = currentEntry.replace('None', '')
-                        thisLine.append(currentEntry)
-                else:
-                    thisLine.extend(strVersion.split(','))
+                _appendOutputArrayCells(thisLine, dataAnal[thisDataOut][stimN])
 
         # add self.extraInfo
         if (self.extraInfo != None) and not matrixOnly:
@@ -708,22 +725,12 @@ class TrialHandler(_BaseTrialHandler):
                 entriesList.append(nextEntry)
         df = pd.concat([df, pd.DataFrame(entriesList)])
 
+        rows = []
         if not matrixOnly:
-            # write the header row:
-            nextLine = ''
-            for prmName in header:
-                nextLine = nextLine + prmName + delim
-            # remove the final orphaned tab character
-            f.write(nextLine[:-1] + '\n')
-
-        # write the data matrix:
+            rows.append(header)
         for trial in dataOut:
-            nextLine = ''
-            for prmName in header:
-                nextLine = nextLine + str(trial[prmName]) + delim
-            # remove the final orphaned tab character
-            nextLine = nextLine[:-1]
-            f.write(nextLine + '\n')
+            rows.append([trial[prmName] for prmName in header])
+        _writeDelimitedRows(f, rows, delim)
 
         if f != sys.stdout:
             f.close()
@@ -1518,36 +1525,7 @@ class TrialHandler2(_BaseTrialHandler, FileSaveMixin):
             # then the data for this stim (from self.data)
             for thisDataOut in dataOut:
                 # make a string version of the data and then format it
-                tmpData = dataAnal[thisDataOut][stimN]
-                if hasattr(tmpData, 'tolist'):  # is a numpy array
-                    strVersion = str(tmpData.tolist())
-                    # for numeric data replace None with a blank cell
-                    if tmpData.dtype.kind not in ['SaUV']:
-                        strVersion = strVersion.replace('None', '')
-                elif tmpData in [None, 'None']:
-                    strVersion = ''
-                else:
-                    strVersion = str(tmpData)
-
-                if strVersion == '()':
-                    # 'no data' in masked array should show as "--"
-                    strVersion = "--"
-                # handle list of values (e.g. rt_raw )
-                if (len(strVersion) and
-                            strVersion[0] in '[(' and
-                            strVersion[-1] in '])'):
-                    strVersion = strVersion[1:-1]  # skip first and last chars
-                # handle lists of lists (e.g. raw of multiple key presses)
-                if (len(strVersion) and
-                            strVersion[0] in '[(' and
-                            strVersion[-1] in '])'):
-                    tup = eval(strVersion)  # convert back to a tuple
-                    for entry in tup:
-                        # contents of each entry is a list or tuple so keep in
-                        # quotes to avoid probs with delim
-                        thisLine.append(str(entry))
-                else:
-                    thisLine.extend(strVersion.split(','))
+                _appendOutputArrayCells(thisLine, dataAnal[thisDataOut][stimN])
 
         # add self.extraInfo
         if (self.extraInfo != None) and not matrixOnly:
@@ -2451,13 +2429,12 @@ class TrialHandlerExt(TrialHandler):
             for key in self.extraInfo:
                 header.insert(0, key)
 
-        # write a header row:
+        rows = []
         if not matrixOnly:
-            f.write(delim.join(header) + '\n')
-        # write the data matrix:
+            rows.append(header)
         for trial in dataOut:
-            line = delim.join([str(trial[prm]) for prm in header])
-            f.write(line + '\n')
+            rows.append([trial[prm] for prm in header])
+        _writeDelimitedRows(f, rows, delim)
 
         if (fileName is not None) and (fileName != 'stdout'):
             f.close()
