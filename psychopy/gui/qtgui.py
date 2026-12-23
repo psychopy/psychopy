@@ -224,6 +224,7 @@ class Dlg(QtWidgets.QDialog):
         self.setLayout(self.layout)
 
         self.setWindowTitle(title)
+        self.validate()
 
     def addText(self, text, color='', isFieldLabel=False):
         textLabel = QtWidgets.QLabel(text, parent=self)
@@ -250,9 +251,17 @@ class Dlg(QtWidgets.QDialog):
 
         Returns a handle to the field (but not to the label).
         """
+        # parse pipe syntax (including unescaped * shorthand for |req)
+        if isinstance(key, str):
+            parsedLabel, flags = util.parsePipeSyntax(key)
+        else:
+            parsedLabel, flags = str(key), []
         # if not given a label, use key (sans-pipe syntax)
         if label is None:
-            label, _ = util.parsePipeSyntax(key)
+            label = parsedLabel
+        required = bool(required) or ("req" in flags and enabled)
+        if required and "*" not in label:
+            label += "*"
 
         self.inputFieldNames.append(label)
         if choices:
@@ -373,6 +382,7 @@ class Dlg(QtWidgets.QDialog):
 
         self.inputFields.append(inputBox)  # store this to get data back on OK
         self.irow += 1
+        self.validate()
 
         return inputBox
 
@@ -441,6 +451,7 @@ class Dlg(QtWidgets.QDialog):
             self.requiredMsg.show()
         else:
             self.requiredMsg.hide()
+        return valid
 
     def show(self):
         """Presents the dialog and waits for the user to press OK or CANCEL.
@@ -467,6 +478,7 @@ class Dlg(QtWidgets.QDialog):
         """
 
         self.layout.addWidget(self.buttonBox, self.irow, 0, 1, 2)
+        self.validate()
 
         if self.pos is None:
             # Center Dialog on appropriate screen
