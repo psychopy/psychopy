@@ -384,6 +384,10 @@ class ImageStim(BaseVisualStim, DraggingMixin, ContainerMixin, ColorMixin,
         stimulus changes. Call it if you change a property manually
         rather than using the .set() command
         """
+        # access just once because it's slower than basic property; resolve
+        # pending vertex updates before clearing _needUpdate so _updateVertices
+        # does not immediately re-dirty the display list
+        vertsPix = self.verticesPix
         self._needUpdate = False
         GL.glNewList(self._listID, GL.GL_COMPILE)
 
@@ -415,8 +419,6 @@ class ImageStim(BaseVisualStim, DraggingMixin, ContainerMixin, ColorMixin,
         GL.glBindTexture(GL.GL_TEXTURE_2D, self._texID)
         GL.glEnable(GL.GL_TEXTURE_2D)
 
-        # access just once because it's slower than basic property
-        vertsPix = self.verticesPix
         GL.glBegin(GL.GL_QUADS)  # draw a 4 sided polygon
         # right bottom
         GL.glMultiTexCoord2f(GL.GL_TEXTURE0, 1, 0)
@@ -458,7 +460,7 @@ class ImageStim(BaseVisualStim, DraggingMixin, ContainerMixin, ColorMixin,
 
         if self._needTextureUpdate:
             self.setImage(value=self._imName, log=False)
-        if self._needUpdate:
+        if self._needUpdate or self._needVertexUpdate:
             self._updateList()
         GL.glCallList(self._listID)
 
