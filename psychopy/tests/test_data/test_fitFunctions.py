@@ -50,6 +50,19 @@ def test_fitNakaRushton():
         plotFit(modResps, thresh, 'Naka-Rushton (params=%s)' %(fit.params))
 
 
+def test_fitNakaRushton_baseline():
+    # a zero or negative baseline (e.g. baseline-subtracted responses) is
+    # valid and must not change the exponent
+    xx = numpy.linspace(0.05, 0.5, 10)
+    for rMin in [0.0, -0.1]:
+        params = [0.2, 2.0, rMin, 1.0]
+        yy = rMin + (1.0 - rMin) * xx**2 / (xx**2 + 0.2**2)
+        fit = data.FitNakaRushton(xx, yy, guess=[0.25, 2.5, rMin + 0.05, 0.9])
+        assert numpy.allclose(fit.eval(xx, params=params), yy)
+        assert numpy.allclose(fit.params, params, atol=1e-4)
+        assert numpy.allclose(fit.inverse(yy, params=params), xx)
+
+
 def test_fitCumNorm():
     #the data are actually from a cum norm so this should be exact
     fit = data.FitCumNormal(contrasts, responses, display=0, expectedMin=0.5)

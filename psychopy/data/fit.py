@@ -146,10 +146,6 @@ class FitNakaRushton(_baseFunctionFit):
             c50 = 0.001
         if n <= 0:
             n = 0.001
-        if rMax <= 0:
-            n = 0.001
-        if rMin <= 0:
-            n = 0.001
         yy = rMin + (rMax - rMin) * (xx**n / (xx**n + c50**n))
         return yy
 
