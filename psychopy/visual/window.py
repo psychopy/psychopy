@@ -493,8 +493,9 @@ class Window():
         size : array-like (float)
             Dimensions of the window's drawing area/buffer in pixels [w, h].
         monitorFramePeriod : float
-            Refresh rate of the display if ``checkTiming=True`` on window
-            instantiation.
+            Estimated frame duration of the display in seconds (``1.0 / rate``
+            from :meth:`getActualFrameRate` when measured, otherwise from the
+            operating system's reported refresh rate or ``1.0 / 60``).
 
         """
         # what local vars are defined (these are the init params) for use by
@@ -878,11 +879,7 @@ class Window():
         if checkTiming:
             self._monitorFrameRate = self.getActualFrameRate(infoMsg=infoMsg)
 
-        if self._monitorFrameRate is not None:
-            self.monitorFramePeriod = 1.0 / self._monitorFrameRate
-        else:
-            self.monitorFramePeriod = 1.0 / 60  # assume a flat panel?
-        self.refreshThreshold = self.monitorFramePeriod * 1.2
+        self._setMonitorFramePeriod(self._monitorFrameRate)
         openWindows.append(self)
 
         self.autoLog = autoLog
@@ -4874,13 +4871,27 @@ class Window():
         """Remove any message that is currently being displayed."""
         self._showSplash = False
 
+    def _setMonitorFramePeriod(self, rate=None):
+        """Update `monitorFramePeriod` and `refreshThreshold` from a frame rate
+        in Hz, falling back to the backend's OS refresh rate or 60 Hz when
+        `rate` is unavailable.
+        """
+        if rate is None or rate <= 0:
+            getRefreshRate = getattr(self.backend, 'getRefreshRate', None)
+            rate = getRefreshRate() if callable(getRefreshRate) else None
+            if rate is None or rate <= 0:
+                rate = 60  # assume a flat panel?
+        self.monitorFramePeriod = 1.0 / rate
+        self.refreshThreshold = self.monitorFramePeriod * 1.2
+
     def getActualFrameRate(self, nIdentical=10, nMaxFrames=100,
                            nWarmUpFrames=10, threshold=1, infoMsg=None):
         """Measures the actual frames-per-second (FPS) for the screen.
 
         This is done by waiting (for a max of `nMaxFrames`) until
         `nIdentical` frames in a row have identical frame times (std dev below
-        `threshold` ms).
+        `threshold` ms). When a consistent frame rate is measured,
+        `monitorFramePeriod` and `refreshThreshold` are updated accordingly.
 
         Parameters
         ----------
@@ -4965,6 +4976,9 @@ class Window():
                 scrStr = "" if screen is None else " (%i)" % screen
                 msg = "Screen{} actual frame rate measured at {:.2f}Hz"
                 logging.exp(msg.format(scrStr, rate))
+
+            self._monitorFrameRate = rate
+            self._setMonitorFramePeriod(rate)
 
             return rate
 

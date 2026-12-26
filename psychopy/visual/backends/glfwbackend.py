@@ -791,6 +791,19 @@ class GLFWBackend(BaseBackend):
 
         return self._displayLinkMacOS.getFutureFlipTimestamp()
 
+    def getRefreshRate(self):
+        """Nominal refresh rate (in Hz) of the display this window is on, as
+        reported by the operating system, or ``None`` if unavailable.
+        """
+        monitor = getattr(self, '_monitor', None)
+        if not monitor:
+            return None
+        try:
+            vidmode = glfw.get_video_mode(monitor)
+        except Exception:
+            return None
+        return self._validateRefreshRate(getattr(vidmode, 'refresh_rate', None))
+
     @_requiresOpenWindow
     def swapBuffers(self, flipThisFrame=True):
         """Performs various hardware events around the window flip and then

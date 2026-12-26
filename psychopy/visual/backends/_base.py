@@ -189,6 +189,24 @@ class BaseBackend(ABC):
         """
         return None
 
+    def getRefreshRate(self):
+        """Nominal refresh rate (in Hz) of the display this window is on, as
+        reported by the operating system, or ``None`` if unavailable.
+        """
+        return None
+
+    @staticmethod
+    def _validateRefreshRate(rate):
+        """Return ``float(rate)`` if ``rate`` is a plausible finite refresh
+        rate in Hz, otherwise ``None``.
+        """
+        if (isinstance(rate, (int, float))
+                and not isinstance(rate, bool)
+                and np.isfinite(rate)
+                and rate > 1):
+            return float(rate)
+        return None
+
     @attributeSetter
     def gamma(self, gamma):
         """Set the gamma table for the graphics card

@@ -883,3 +883,82 @@ class TestMultisampleFBO:
         h, w = pixels.shape[:2]
         assert (pixels[h // 2, w // 2] == 255).all(), "center not drawn"
         assert (pixels[1, 1] == 0).all(), "aperture did not mask the corner"
+
+
+class TestWindowFramePeriod:
+    """`monitorFramePeriod` and `refreshThreshold` initialization and updates."""
+
+    WIN_SIZE = (64, 64)
+
+    @pytest.mark.parametrize('osRate,expectedRate', [
+        (120.0, 120.0),
+        (None, 60.0),
+    ])
+    def test_checkTiming_false_uses_os_refresh_rate_or_60hz(
+            self, monkeypatch, osRate, expectedRate):
+        from psychopy.visual.backends.pygletbackend import PygletBackend
+
+        monkeypatch.setattr(PygletBackend, 'getRefreshRate', lambda self: osRate)
+        win = visual.Window(
+            size=self.WIN_SIZE, winType='pyglet', checkTiming=False,
+            allowGUI=False, autoLog=False)
+        try:
+            assert win._monitorFrameRate is None
+            assert win.monitorFramePeriod == pytest.approx(1.0 / expectedRate)
+            assert win.refreshThreshold == pytest.approx(
+                (1.0 / expectedRate) * 1.2)
+        finally:
+            win.close()
+
+    def test_getActualFrameRate_updates_period_and_threshold(self, monkeypatch):
+        from psychopy.visual.backends.pygletbackend import PygletBackend
+
+        monkeypatch.setattr(PygletBackend, 'getRefreshRate', lambda self: 60.0)
+        win = visual.Window(
+            size=self.WIN_SIZE, winType='pyglet', checkTiming=False,
+            allowGUI=False, autoLog=False)
+        try:
+            assert win._monitorFrameRate is None
+            assert win.monitorFramePeriod == pytest.approx(1.0 / 60.0)
+
+            def fakeFlip():
+                if win.recordFrameIntervals:
+                    win.frameIntervals.append(1.0 / 144.0)
+
+            monkeypatch.setattr(win, 'flip', fakeFlip)
+            rate = win.getActualFrameRate(
+                nIdentical=5, nMaxFrames=20, nWarmUpFrames=2)
+
+            assert rate == pytest.approx(144.0)
+            assert win._monitorFrameRate == pytest.approx(144.0)
+            assert win.monitorFramePeriod == pytest.approx(1.0 / 144.0)
+            assert win.refreshThreshold == pytest.approx((1.0 / 144.0) * 1.2)
+        finally:
+            win.close()
+
+    def test_getActualFrameRate_failure_preserves_existing_period(
+            self, monkeypatch):
+        from psychopy.visual.backends.pygletbackend import PygletBackend
+
+        monkeypatch.setattr(PygletBackend, 'getRefreshRate', lambda self: 120.0)
+        win = visual.Window(
+            size=self.WIN_SIZE, winType='pyglet', checkTiming=False,
+            allowGUI=False, autoLog=False)
+        try:
+            intervals = [0.005, 0.025, 0.004, 0.030, 0.003, 0.040]
+
+            def unstableFlip():
+                if win.recordFrameIntervals:
+                    win.frameIntervals.append(intervals.pop(0))
+
+            monkeypatch.setattr(win, 'flip', unstableFlip)
+            rate = win.getActualFrameRate(
+                nIdentical=5, nMaxFrames=len(intervals), nWarmUpFrames=0,
+                threshold=0.1)
+
+            assert rate is None
+            assert win._monitorFrameRate is None
+            assert win.monitorFramePeriod == pytest.approx(1.0 / 120.0)
+            assert win.refreshThreshold == pytest.approx((1.0 / 120.0) * 1.2)
+        finally:
+            win.close()

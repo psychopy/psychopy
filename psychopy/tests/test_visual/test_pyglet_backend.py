@@ -246,3 +246,25 @@ def test_pyglet_display_change(monkeypatch):
         monkeypatch.undo()
         win.backend.onResize(200, 150)
         win.close()
+
+
+@skip_under_vm(reason="Pyglet doesn't work on (macOS) virtual machine")
+def test_pyglet_get_refresh_rate(win, monkeypatch):
+    """`PygletBackend.getRefreshRate` returns valid OS refresh rates and
+    `None` when unavailable or invalid."""
+    from types import SimpleNamespace
+
+    rate = win.backend.getRefreshRate()
+    assert rate is None or (isinstance(rate, float) and rate > 1)
+
+    screen = win.winHandle.screen
+    monkeypatch.setattr(screen, 'get_mode', lambda: SimpleNamespace(rate=119.88))
+    assert win.backend.getRefreshRate() == pytest.approx(119.88)
+
+    for badRate in (0, 1, None, float('nan')):
+        monkeypatch.setattr(
+            screen, 'get_mode', lambda r=badRate: SimpleNamespace(rate=r))
+        assert win.backend.getRefreshRate() is None
+
+    monkeypatch.setattr(screen, 'get_mode', lambda: None)
+    assert win.backend.getRefreshRate() is None
