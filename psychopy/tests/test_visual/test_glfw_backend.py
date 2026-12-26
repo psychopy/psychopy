@@ -180,3 +180,33 @@ def test_glfw_fullscreen_keeps_display_mode_macos(how):
             assert glfw.get_window_attrib(handle, glfw.DECORATED)
     finally:
         win.close()
+
+
+@skip_under_vm(reason="GLFW doesn't work on (macOS) virtual machine")
+def test_glfw_get_refresh_rate(monkeypatch):
+    """`GLFWBackend.getRefreshRate` returns valid OS refresh rates and `None`
+    when unavailable or invalid."""
+    from types import SimpleNamespace
+    import glfw
+    from psychopy.visual.window import Window
+
+    win = Window((128, 128), winType='glfw', checkTiming=False, autoLog=False)
+    try:
+        rate = win.backend.getRefreshRate()
+        assert rate is None or (isinstance(rate, float) and rate > 1)
+
+        monkeypatch.setattr(
+            glfw, 'get_video_mode',
+            lambda m: SimpleNamespace(refresh_rate=144))
+        assert win.backend.getRefreshRate() == pytest.approx(144.0)
+
+        for badRate in (0, 1, None):
+            monkeypatch.setattr(
+                glfw, 'get_video_mode',
+                lambda m, r=badRate: SimpleNamespace(refresh_rate=r))
+            assert win.backend.getRefreshRate() is None
+
+        monkeypatch.setattr(glfw, 'get_video_mode', lambda m: None)
+        assert win.backend.getRefreshRate() is None
+    finally:
+        win.close()

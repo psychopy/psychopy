@@ -547,6 +547,19 @@ class PygletBackend(BaseBackend):
 
         return self._displayLinkMacOS.getFutureFlipTimestamp()
 
+    def getRefreshRate(self):
+        """Nominal refresh rate (in Hz) of the display this window is on, as
+        reported by the operating system, or ``None`` if unavailable.
+        """
+        screen = getattr(self.winHandle, 'screen', None)
+        if screen is None:
+            return None
+        try:
+            mode = screen.get_mode()
+        except Exception:
+            return None
+        return self._validateRefreshRate(getattr(mode, 'rate', None))
+
     def swapBuffers(self, flipThisFrame=True):
         """Performs various hardware events around the window flip and then
         performs the actual flip itself (assuming that flipThisFrame is true)
