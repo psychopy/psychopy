@@ -1876,6 +1876,15 @@ class SettingsComponent:
             )
         buff.writeIndentedLines(code % self.params)
 
+        # allow standalone routines to inject code into saveData
+        for entry in self.exp.flow.getUniqueEntries():
+            if (
+                hasattr(entry, "writeSaveDataCode")
+                and not getattr(entry, "disabled", False)
+                and "PsychoPy" in getattr(entry, "targets", ())
+            ):
+                entry.writeSaveDataCode(buff)
+
         # Exit function def
         buff.setIndentLevel(-1, relative=True)
         buff.writeIndentedLines("\n")
@@ -2037,6 +2046,16 @@ class SettingsComponent:
             "logging.flush()\n"
             )
         buff.writeIndentedLines(code)
+
+        # allow standalone routines to inject code into endExperiment
+        for entry in self.exp.flow.getUniqueEntries():
+            if (
+                hasattr(entry, "writeEndCode")
+                and not getattr(entry, "disabled", False)
+                and "PsychoPy" in getattr(entry, "targets", ())
+            ):
+                entry.writeEndCode(buff)
+
         # Exit function def
         buff.setIndentLevel(-1, relative=True)
         buff.writeIndentedLines("\n")
