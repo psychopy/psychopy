@@ -264,6 +264,19 @@ class BaseStandaloneRoutine:
     def writeExperimentEndCodeJS(self, buff):
         return
 
+    def writeSaveDataCode(self, buff):
+        """Write code to be inserted into the generated `saveData` function."""
+        return
+
+    def writeEndCode(self, buff):
+        """Write code to be inserted into the generated `endExperiment` function.
+
+        Unlike `writeExperimentEndCode`, which runs at the end of `run()`, code
+        written here executes inside `endExperiment()` during both normal
+        completion and early termination.
+        """
+        return
+
     def getType(self):
         return self.__class__.__name__
 
