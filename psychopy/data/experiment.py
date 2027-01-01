@@ -260,7 +260,7 @@ class ExperimentHandler(_ComparisonMixin, FileSaveMixin):
 
     def addData(self, name, value, row=None, priority=None):
         """
-        Add the data with a given name to the current experiment.
+        Add a value to the current entry or to a completed entry.
 
         Typically the user does not need to use this function; if you added
         your data to the loop and had already added the loop to the
@@ -279,6 +279,18 @@ class ExperimentHandler(_ComparisonMixin, FileSaveMixin):
             # end of trial - move to next line in data output
             exp.nextEntry()
 
+        If a stimulus annotation arrives after the trial ends, specify the
+        completed row it belongs to. For example, a tone can be annotated
+        while a flash trial is in progress::
+
+            exp.addData('cue', 'tone')
+            exp.nextEntry()
+            exp.addData('cue', 'flash')
+            exp.addData('modality', 'https://w3id.org/sstim/vocab#modalityAuditory', row=-1)
+
+        Here the modality is saved with the tone. The flash remains in the
+        current entry until the next call to ``nextEntry()``.
+
         Parameters
         ----------
         name : str
@@ -286,7 +298,9 @@ class ExperimentHandler(_ComparisonMixin, FileSaveMixin):
         value : any
             Value to add
         row : int or None
-            Row in which to add this data. Leave as None to add to the current entry.
+            Index into the completed entries, starting at 0. Negative indices
+            count back from the last completed entry (``-1``). Leave as
+            ``None`` to write to the current entry.
         priority : int
             Priority value to set the column to - higher priority columns appear nearer to the start of
             the data file. Use values from `constants.priority` as landmark values:
@@ -623,8 +637,8 @@ class ExperimentHandler(_ComparisonMixin, FileSaveMixin):
 
     def nextEntry(self):
         """Calling nextEntry indicates to the ExperimentHandler that the
-        current trial has ended and so further addData() calls correspond
-        to the next trial.
+        current trial has ended. Further addData() calls write to the next
+        trial unless a completed row is specified.
         """
         this = self.thisEntry
         # fetch data from each (potentially-nested) loop
