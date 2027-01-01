@@ -212,6 +212,27 @@ class TestDataSave():
             # try to save
             self.save_csv(encoding=encoding)
 
+    def test_add_data_to_completed_rows(self):
+        """Late annotations belong to the selected rows even with a trial in progress."""
+        auditory = 'https://w3id.org/sstim/vocab#modalityAuditory'
+        visual = 'https://w3id.org/sstim/vocab#modalityVisual'
+        self.exp.addData('cue', 'tone')
+        self.exp.nextEntry()
+        self.exp.addData('cue', 'flash')
+        self.exp.nextEntry()
+        self.exp.addData('cue', 'catch')
+
+        self.exp.addData('modality', visual, row=-1)
+        self.exp.addData('modality', auditory, row=0)
+        self.exp.nextEntry()
+
+        self.compare_csv((
+            "thisRow.t,notes,cue,modality\n"
+            f",,tone,{auditory}\n"
+            f",,flash,{visual}\n"
+            ",,catch,\n"
+        ))
+
     def test_mutable_values(self):
         """
         Test that mutable values (e.g. a list) can be saved
