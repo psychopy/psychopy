@@ -1,4 +1,7 @@
+import pytest
+
 from . import BaseComponentTests
+from psychopy.experiment import CodeGenerationException
 from psychopy.experiment.components.joystick import JoystickComponent
 
 
@@ -39,3 +42,16 @@ class TestJoystickComponent(BaseComponentTests):
                 assert polls == wantPoll, (
                     f"Joystick {'polled' if polls else 'not polled'} in frame loop when {case}"
                 )
+
+    def test_invalid_allowed_buttons_error(self):
+        """
+        Test that the error for an invalid list of allowed buttons says what is wrong, and not
+        only which Component it is about.
+        """
+        comp, rt, exp = self.make_minimal_experiment()
+        comp.params['allowedButtons'].val = "1, 2,, 3"
+
+        with pytest.raises(CodeGenerationException) as err:
+            exp.writeScript(target="PsychoPy")
+
+        assert str(err.value) == f"{comp.name}: Allowed buttons list is invalid."
