@@ -38,7 +38,9 @@ class CodeGenerationException(Exception):
         self.message = message
 
     def __str__(self):
-        return "{}: ".format(self.source, self.message)
+        if not self.message:
+            return str(self.source)
+        return "{}: {}".format(self.source, self.message)
 
 
 def canBeNumeric(inStr):
